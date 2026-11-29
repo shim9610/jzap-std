@@ -3821,6 +3821,160 @@ and the drop of a charge stay stated; (b) a trusted specification of the two
 `Drop` bodies, which `--no-cheating` refuses in the product crate and which
 would be a new trust item; (c) stop unit 2 here.
 
+### Ledger proof with pinned Drop bodies
+
+Owner direction of 2026-11-29 ("드롭에 있는 부분만 명세로 작성해서 증명에
+주입하면안됨?? ... 해싱해서 바뀌면 기계검사 알림오게하고"): leave the two `Drop`
+bodies unverified, verify a model of each whose executable statements are the
+`Drop` body token for token, pin both by hash, and verify the other ledger
+methods directly with ghost (`with`) arguments under `verus_keep_ghost`.
+Verus 0.2026.11.02.8bf68ee, Z3 4.16.0, Rust 1.95.0.
+
+Stopped at the first blocker: under `--no-cheating` the pinned Verus refuses
+every function that declares a ghost `with` argument. Nothing was committed
+to `src/`, `scripts/` or `tools/`: the work-in-progress tree was saved under
+`target/verification/i16/unit2/pinned/` (local, `wip.patch`, sha256
+`0e0f116d...`) and the files were restored, so `git diff 319b5c4 -- src scripts
+tools` is empty and no machine-code comparison was needed or made. The
+restored tree's `local-budget` target passes with `--no-cheating` (301
+obligations, 13 s).
+
+| Step | Result |
+| --- | --- |
+| 1. Ledger methods with ghost `with` arguments, `LedgerCell` with a vstd `PCell` permission under `verus_keep_ghost` | Written (not committed); verifies only without `--no-cheating`, see below |
+| 2. Models of the two `Drop` bodies | Written (not committed); same |
+| 3. Hash pin (scanner table, controls) | Not written: nothing to pin while the models do not verify under `--no-cheating` |
+| 4. Binding tables for the wrapper (`caller_bindings.py`) and the certificate run | Not done (stopped at step 1); the scanner consequence of the wrapper reported under "Ledger cell wrapper" is unchanged |
+| 5. `storage::deallocate` and one owner | Not attempted |
+
+**The blocker.** In attribute mode, a function with `#[verus_spec(with
+Tracked(x): ..)]` is expanded into a verified copy (`_VERUS_VERIFIED_f`, with
+the ghost parameters) and a copy under the original name for unverified
+callers, which the macro marks `external_body` with `requires false` and a
+`panic!` body. `--no-cheating` rejects every `external_body`. Minimal
+reproduction (`probe/q1.rs`): one function with a `with` argument and one
+verified caller verifies (2 verified, 0 errors) without `--no-cheating`, and
+fails with "`external_body`/`assume_specification` not allowed with
+`--no-cheating`" at the callee with it. On the work-in-progress tree the
+`local-budget` command with `--no-cheating` stops with a VIR error before
+verifying (13 errors: one per function with a `with` clause, 12 sites:
+`LedgerCell::new`, `get`, `set`, `occupied`, `reserved`, `available`,
+`reserve`, `release`, `Reservation::commit`, the model of `new`, the two
+`Drop` models). A ghost argument given as a real `Tracked` parameter (as
+vstd's `PCell::borrow` takes it) has no such copy. Rust 1.95 accepts
+`#[cfg(verus_keep_ghost)]` on a parameter and on a call argument
+(`probe/s2.rs` compiles), but then every caller in the crate, the unverified
+ones included (`Accounting::release`, the storage functions and the two
+`Drop` bodies), would pass the argument under the cfg, which changes the text
+of those callers and of the `Drop` bodies; whether Verus accepts such a
+parameter in attribute mode under `--no-cheating` was not tried. The ledger
+methods take `&self`, so the ghost state cannot travel in a field either.
+Every route therefore needs an owner decision.
+
+**What the work-in-progress proof shows, outside the acceptance mode.** Run
+with the same `local-budget` command but without `--no-cheating`
+(`dvnc.py`, local), the whole crate verifies: 327 verified, 0 errors (9 s; the
+unchanged tree has 301). This is not a pass and moves nothing; it shows that
+the specification closes once the `with` copies are admitted:
+
+- `LedgerGhost` (verification-only file `src/budget/ledger_ghost.rs` in the
+  patch) holds the two `PointsTo<usize>` permissions and two vstd
+  `GhostMapAuth<nat, usize>` authorities, `pending` and `charged`; a token
+  is a `GhostPointsTo<nat, usize>` of one entry (obtainable only by an insert
+  into the authority). `MemoryBudget::wf(g)`: the permissions are those of
+  the two words, `occupied == sum(charged)` and
+  `limit == occupied + available + sum(pending)`, hence
+  `occupied + available <= limit`.
+- `reserve` returns a pending token of exactly `bytes` (on `Ok`) and leaves
+  the ledger unchanged on `Err`; `commit` consumes the reservation token and
+  returns a charge token of the same bytes; `release` requires a charge
+  token of exactly `bytes` and consumes it; the getters return
+  `sum(charged)`, `sum(pending)` and the available word. Each keeps `wf`.
+- The two `Drop` models: `Reservation` cancel consumes the reservation token
+  and credits exactly its bytes to `available`; `Charge` drop consumes the
+  charge token through `release`. The model bodies are the `Drop` bodies
+  with only `#[verus_spec(with ..)]` call attributes and `proof!` blocks
+  added.
+
+Two further tool facts surfaced and were handled in the patch; both would be
+part of any later design:
+
+- *`const fn` with ghost arguments.* `MemoryBudget::new` and
+  `LedgerCell::new` are `const fn`. This Verus version compiles a ghost
+  return value of a `const fn` incorrectly (the erased copy keeps the tuple
+  return type, E0308), and it does not erase a nested
+  `cfg_attr(verus_keep_ghost, verus_spec(with ..))` call attribute in the
+  erased copy of a `const fn` (E0425 on the ghost name). The patch passes the
+  permissions out through a tracked `&mut` slot and verifies a model of the
+  body of `MemoryBudget::new` like the two `Drop` bodies. That would be a
+  third pinned body, beyond the owner direction (which named the `Drop`
+  bodies only); it needs owner approval before it is used.
+- *`core::mem::forget`.* `commit` and `retain` call it; vstd has no
+  specification. The patch adds a source-checked `assume_specification` with
+  no postcondition to `tools/direct-verus/std-specs.rs` (and its entry in
+  `scripts/verus_std_specs.py`, bound to the Rust 1.95 core declaration and
+  its documentation line "without running its destructor"). It is a new
+  trusted entry of the existing kind.
+
+Controls on the work-in-progress proof, run in the same mode (without
+`--no-cheating`; each edit restored after its run; `controls.py`, local):
+
+| Control | Result |
+| --- | --- |
+| `release` without the charge-token precondition | rejected (326 verified, 1 error) |
+| `Charge` drop model releases `bytes + 1` | rejected (326, 1) |
+| `Reservation` cancel model credits `bytes + 1` | rejected (326, 1) |
+| changed invariant (`limit == occupied + available`) | rejected (323, 4) |
+| `ensures false` added to the `Charge` drop model | rejected (326, 1) |
+| `commit` records the new token as pending instead of charged | rejected (326, 1) |
+| changed `Drop` body, changed model body, changed pin (hash) | not run: no scanner was written |
+
+The trusted items the design would add, none of which is in effect:
+
+- the injected `Drop` facts: each `Drop` body is the pinned text; Rust runs
+  `drop` at most once per value, with its fields intact, and not after
+  `mem::forget` (compiler item "the compiler, `core` and `alloc` behave as
+  documented"); so the verified model's specification stands for the `Drop`.
+  It is a new item: rule D pins one guarded store in a parsed function body,
+  and its text does not cover a pinned `Drop` body and model;
+- the correspondence of the two cfg forms of `LedgerCell` (the trusted fact
+  of the ledger cell wrapper approval) and vstd's `PCell` and `GhostMapAuth`
+  specifications (vstd);
+- the `mem::forget` entry above;
+- if used, the pinned body of `MemoryBudget::new`.
+
+What could be reclassified: nothing in this step. Had the proof passed under
+`--no-cheating` with the pins, `ledger_reserve`, `ledger_commit`,
+`ledger_cancel` and `ledger_release` (their `wf` and token premises),
+`reserved`, `reserve`, `commit`, `cancel` and `release` (the numeric
+invariant inside `wf`) and the Kani row's assumed invariant would have their
+premises proved for the local ledger, under the basis `direct-source` for the
+directly verified methods and a new pinned-model basis (not rule D) for the
+cancel and charge-drop rows; `allocation_credit`, `reallocation_credit`,
+`released_credit` and `transferred_credit` would still need the storage
+owner's retained charge (`owns(l, c)`), and `concurrent_commit_preserves_tokens`
+the concurrent ledger. No status was changed.
+
+Options that would need an owner decision: (a) accept, for this target only,
+the macro-generated `external_body` copies of `with` functions, checked by a
+scanner that every `external_body` in the expanded crate is such a copy
+(`requires false`, `panic!` body, a verified `_VERUS_VERIFIED_` sibling), which
+means running it without `--no-cheating`; (b) real ghost parameters under
+`#[cfg(verus_keep_ghost)]` with cfg-only arguments at every caller, including
+the two `Drop` bodies (cfg-only text in those bodies and in the unverified
+callers; not tried in Verus); (c) a newer Verus, if it verifies `with`
+functions under `--no-cheating` (not checked; the version is pinned); (d) stop
+the ledger proof here.
+
+Runs (raw outputs local under `target/verification/i16/unit2/pinned/`):
+probes `probe/p1.rs` to `p9.rs`, `q1.rs` (each under 3 s), `s1.rs` and
+`s2.rs` (plain rustc 1.95); the
+work-in-progress `local-budget` runs `dv1` to `dv5` (`--no-cheating`:
+compile errors while the patch was adjusted (vstd path, the `const fn` forms),
+the missing `mem::forget` specification, then the `external_body` refusal), `nc1`, `nc2` (without `--no-cheating`; `nc2` 327 verified, 0
+errors), `nc3` (`--no-cheating`, 13 errors); the six controls (57 s in all);
+the restored-tree baseline (`--no-cheating`, PASS, 301). Nothing timed out.
+
 ### Decisions for the owner
 
 1. **Charge ownership.** It is an invariant across owners. Options:

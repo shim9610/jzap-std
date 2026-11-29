@@ -31,7 +31,7 @@ TARGETS={
     'fixed-bplus':dict(entry='src/lib.rs',minimum=279,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Actual FixedTree assemble/summarize/summarize_branch validation and find/floor_slot/leaf_slot/leaf_rank lookup for every pool content, child ID and key order in both Verus word domains. The type invariant established by assemble (children precede their parent one level lower, root last) bounds every unchecked pool, child, leaf, value and summary-slot access. Key comparisons arrive as closures whose results are not assumed; core::hint::select_unpredictable is the one specification imported from tools/direct-verus/std-specs.rs. The unverified try_new/get wrappers only allocate and build those closures.'),
     'bplus-partial':dict(entry='src/lib.rs',minimum=287,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Actual partial-key pass core (pass_over) for every key count, progress recorded by an earlier pass and closure reply in both Verus word domains: every recorded check holds for the completions and is kept by the pass, a requested key is unattached, and an answer is the specification over the completions (refusals only for invalid nodes). The comparison closures built from order_keys/order_fence/order_query and the PartialKey laws for PrefixKey are checked by Kani; the fence admission prologue and child lookup in the unverified pass wrapper are covered by tests and Kani.'),
     'integer':dict(entry='src/lib.rs',minimum=162,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Original TryArithmetic implementations: mathematical add/sub/mul value and exact overflow contracts for all 12 integer types, with no input restriction. Original checked division/remainder bodies and companion annotated kernels are also verified; Generic Checked add/sub/mul and the Vec length/growth kernels have direct contracts; wrapping/division/remainder forwarding semantics have separate actual-Rust Kani checks.'),
-    'local-budget':dict(entry='src/lib.rs',composition='tools/direct-verus/local-budget.rs',minimum=150,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Actual local-budget pending, admission, credit and retirement functions with all-word contracts; logical ownership ledger calls their compiler-generated dual specifications. Cell/RAII transitions and ownership framing have actual-Rust Kani checks.'),
+    'local-budget':dict(entry='src/lib.rs',composition='tools/direct-verus/local-budget.rs',minimum=330,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Actual local-budget pending, admission, credit and retirement functions with all-word contracts; logical ownership ledger calls their compiler-generated dual specifications. The MemoryBudget ledger methods (new, occupied, reserved, available, reserve, release, Reservation::commit, Charge::retain) are verified directly with ghost parameters under cfg(verus_keep_ghost): occupied is the sum of the live charge tokens and limit equals occupied + available + the live reservation tokens. The two Drop bodies are verified through models pinned by scripts/pinned_drop.py. LedgerCell over PCell stands for Cell<usize> (trusted correspondence).'),
     'vec-geometry':dict(entry='src/lib.rs',composition='tools/direct-verus/vec-adapters.rs',minimum=167,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Original Vec required_len and growth_capacity, including checked addition, exact Capacity errors, inclusive/exclusive endpoint normalization and the shared range validator for every machine-word input. Native callers preserve getter order. Caller memory and edit loops remain separate.'),
     'vec-flatten':dict(entry='src/lib.rs',composition='tools/direct-verus/vec-adapters.rs',minimum=169,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Original flattened shape admission for every word-sized length, capacity, element limit, array width and element size under the original physical layout precondition, including exact refusal and unchanged allocation bytes.'),
     'vec-queries':dict(entry='src/lib.rs',composition='tools/direct-verus/vec-adapters.rs',minimum=182,sources=sorted(str(p.relative_to(ROOT)) for p in (ROOT/'src').rglob('*.rs')),scope='Original Unlimited/LengthLimit methods and bounded subtraction in either word domain. Original owner queries run through Kani at arbitrary valid ZST length/capacity/limit states and both sealed length policies; physical nonzero-element storage is separate.'),
@@ -66,6 +66,11 @@ def arithmetic_scope(root):
 
 def run_target(root,out,name,binary,expect_failure=False):
     target=TARGETS[name];out.mkdir(parents=True,exist_ok=True)
+    # The ledger's two Drop bodies are verified through pinned models.
+    pinned=None
+    if name=='local-budget' and not expect_failure:
+        import pinned_drop
+        pinned=pinned_drop.check(root)
     command=[binary,target['entry'],'--crate-type','lib','--crate-name','direct_product','--edition=2024',
         '--cfg','feature="alloc"',
         '--no-cheating','--output-json']
@@ -96,7 +101,8 @@ def run_target(root,out,name,binary,expect_failure=False):
     if not passed:raise RuntimeError('Unexpected direct verification result for '+name+': '+str(verdict)+'; see '+str(out))
     return dict(target=name,command=command,cwd=str(root),scope=target['scope'],exit_code=result.returncode,
         verification=verdict,verus=data['verus'],sources={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in target['sources']},
-        stdout=str(out/(name+'.stdout.json')),stderr=str(out/(name+'.stderr.log')))
+        stdout=str(out/(name+'.stdout.json')),stderr=str(out/(name+'.stderr.log')),
+        **({'pinned_drop':pinned} if pinned else {}))
 def verify(root=ROOT,out=None,targets=None,mutations=False):
     root=Path(root).resolve();out=Path(out or ROOT/'target/verification/direct-verus').resolve();out.mkdir(parents=True,exist_ok=True)
     (out/'summary.json').unlink(missing_ok=True)

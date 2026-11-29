@@ -17,69 +17,226 @@ pub use concurrent::{
 };
 mod ledger_cell;
 use ledger_cell::LedgerCell;
+#[cfg(verus_keep_ghost)]
+pub(crate) mod ledger_ghost;
+#[cfg(verus_keep_ghost)]
+use ledger_ghost::{LedgerGhost, LedgerOpening, Token};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 #[cfg(all(kani, jzap_loop_contracts))]
 #[path = "budget_proofs.rs"]
 mod panic_proofs;
 #[derive(Debug)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct MemoryBudget {
     limit: usize,
     occupied: LedgerCell,
     available: LedgerCell,
 }
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl MemoryBudget {
-    pub const fn new(limit: usize) -> Self {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(opening)@.empty(),
+        ensures r.fresh(final(opening)@), r.spec_limit() == limit,
+    ))]
+    pub const fn new(
+        limit: usize,
+        #[cfg(verus_keep_ghost)] opening: &mut Tracked<LedgerOpening>,
+    ) -> Self {
         Self {
             limit,
-            occupied: LedgerCell::new(0),
-            available: LedgerCell::new(limit),
+            occupied: LedgerCell::new(
+                0,
+                #[cfg(verus_keep_ghost)]
+                opening,
+            ),
+            available: LedgerCell::new(
+                limit,
+                #[cfg(verus_keep_ghost)]
+                opening,
+            ),
         }
     }
     pub const fn limit(&self) -> usize {
         self.limit
     }
     #[inline]
-    pub fn occupied(&self) -> usize {
-        self.occupied.get()
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(g@),
+        ensures r as nat == g@.charged_sum(),
+    ))]
+    pub fn occupied(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {
+        self.occupied.get(
+            #[cfg(verus_keep_ghost)]
+            g,
+        )
     }
     #[inline]
-    pub fn reserved(&self) -> usize {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(g@),
+        ensures r as nat == g@.reserved_sum(),
+    ))]
+    pub fn reserved(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {
         // Invariant: occupied + available <= limit; the rest is reserved.
-        let available = self.available.get();
-        budget_numeric::pending(self.limit, self.occupied.get(), available)
+        let available = self.available.get(
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        budget_numeric::pending(
+            self.limit,
+            self.occupied.get(
+                #[cfg(verus_keep_ghost)]
+                g,
+            ),
+            available,
+        )
     }
     #[inline]
-    pub fn available(&self) -> usize {
-        self.available.get()
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(g@),
+        ensures r == g@.available_value(),
+    ))]
+    pub fn available(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {
+        self.available.get(
+            #[cfg(verus_keep_ghost)]
+            g,
+        )
     }
     #[inline]
-    pub fn reserve(&self, bytes: usize) -> Result<Reservation<'_>, Error> {
-        let available = budget_numeric::reserve(self.available(), bytes)?;
-        self.available.set(available);
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(old(g)@), old(token)@.is_none(),
+        ensures self.wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            final(g)@.charged@ == old(g)@.charged@,
+            match r {
+                Ok(res) => bytes <= old(g)@.available_value() && res.of(self, bytes)
+                    && final(token)@.is_some()
+                    && final(g)@.pending_token(final(token)@.unwrap(), bytes)
+                    && final(g)@.reserved_sum() == old(g)@.reserved_sum() + bytes as nat,
+                Err(_) => bytes > old(g)@.available_value() && final(g)@ == old(g)@
+                    && final(token)@.is_none(),
+            },
+    ))]
+    pub fn reserve(
+        &self,
+        bytes: usize,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: &mut Tracked<Option<Token>>,
+    ) -> Result<Reservation<'_>, Error> {
+        let available = budget_numeric::reserve(
+            self.available(
+                #[cfg(verus_keep_ghost)]
+                g,
+            ),
+            bytes,
+        )?;
+        self.available.set(
+            available,
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let tracked t = g.borrow_mut().add_pending(bytes);
+            *token.borrow_mut() = Some(t);
+        }
         Ok(Reservation {
             budget: self,
             bytes,
         })
     }
     #[inline]
-    pub(crate) fn release(&self, bytes: usize) {
-        self.occupied
-            .set(budget_numeric::retire(self.occupied.get(), bytes));
-        self.available
-            .set(budget_numeric::credit(self.available.get(), bytes));
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires self.wf(old(g)@), old(g)@.charge_token(token@, bytes),
+        ensures self.wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            final(g)@.pending@ == old(g)@.pending@,
+            final(g)@.charged@ == old(g)@.charged@.remove(token@.key()),
+            final(g)@.charged_sum() + bytes as nat == old(g)@.charged_sum(),
+    ))]
+    pub(crate) fn release(
+        &self,
+        bytes: usize,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: Tracked<Token>,
+    ) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow().charge_bound(token.borrow(), bytes);
+        }
+        self.occupied.set(
+            budget_numeric::retire(
+                self.occupied.get(
+                    #[cfg(verus_keep_ghost)]
+                    g,
+                ),
+                bytes,
+            ),
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        self.available.set(
+            budget_numeric::credit(
+                self.available.get(
+                    #[cfg(verus_keep_ghost)]
+                    g,
+                ),
+                bytes,
+            ),
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow_mut().remove_charge(token.get(), bytes);
+        }
     }
 }
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Reservation<'a> {
     budget: &'a MemoryBudget,
     bytes: usize,
 }
 impl<'a> Reservation<'a> {
     #[inline]
-    pub fn commit(self) -> Charge<'a> {
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.held(old(g)@, token@), old(charge_token)@.is_none(),
+        ensures self.spec_budget().wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            r.of(self.spec_budget(), self.spec_bytes()),
+            final(charge_token)@.is_some(),
+            final(g)@.charge_token(final(charge_token)@.unwrap(), self.spec_bytes()),
+            final(g)@.pending@ == old(g)@.pending@.remove(token@.key()),
+            final(g)@.charged_sum() == old(g)@.charged_sum() + self.spec_bytes() as nat,
+            final(g)@.reserved_sum() + self.spec_bytes() as nat == old(g)@.reserved_sum(),
+    ))]
+    pub fn commit(
+        self,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: Tracked<Token>,
+        #[cfg(verus_keep_ghost)] charge_token: &mut Tracked<Option<Token>>,
+    ) -> Charge<'a> {
         let bytes = self.bytes;
-        self.budget
-            .occupied
-            .set(budget_numeric::credit(self.budget.occupied.get(), bytes));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow().pending_bound(token.borrow(), bytes);
+        }
+        self.budget.occupied.set(
+            budget_numeric::credit(
+                self.budget.occupied.get(
+                    #[cfg(verus_keep_ghost)]
+                    g,
+                ),
+                bytes,
+            ),
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow_mut().remove_pending(token.get(), bytes);
+            let tracked t = g.borrow_mut().add_charge(bytes);
+            *charge_token.borrow_mut() = Some(t);
+        }
         let charge = Charge {
             budget: self.budget,
             bytes,
@@ -92,19 +249,28 @@ impl<'a> Reservation<'a> {
 impl Drop for Reservation<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.budget.available.set(budget_numeric::credit(
-            self.budget.available.get(),
-            self.bytes,
-        ));
+        self.budget.available.set(
+            budget_numeric::credit(
+                self.budget.available.get(
+                    #[cfg(verus_keep_ghost)]
+                    &Tracked::assume_new(),
+                ),
+                self.bytes,
+            ),
+            #[cfg(verus_keep_ghost)]
+            &mut Tracked::assume_new(),
+        );
     }
 }
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Charge<'a> {
     budget: &'a MemoryBudget,
     bytes: usize,
 }
 impl Charge<'_> {
     #[cfg(feature = "alloc")]
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) fn retain(self) {
         core::mem::forget(self);
     }
@@ -112,7 +278,142 @@ impl Charge<'_> {
 impl Drop for Charge<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.budget.release(self.bytes);
+        self.budget.release(
+            self.bytes,
+            #[cfg(verus_keep_ghost)]
+            &mut Tracked::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            Tracked::assume_new(),
+        );
+    }
+}
+// Verification build only: the ledger predicate, the token relations and the
+// models of the two `Drop` bodies (docs/premise-proofs.md, unit 2, "Ledger
+// proof with real ghost parameters"; the `Drop` bodies and their models are
+// pinned by scripts/pinned_drop.py).
+#[cfg(verus_keep_ghost)]
+verus! {
+impl MemoryBudget {
+    pub closed spec fn spec_limit(&self) -> usize { self.limit }
+    /// The ledger predicate: the permissions are those of the two words,
+    /// `occupied` is the sum of the live charge tokens and
+    /// `limit == occupied + available + (sum of the live reservation tokens)`,
+    /// hence `occupied + available <= limit`.
+    pub closed spec fn wf(&self, g: LedgerGhost) -> bool {
+        g.occupied_id == self.occupied.id() && g.available_id == self.available.id()
+        && g.ghost_wf()
+        && self.limit as nat == g.occupied_value() as nat + g.available_value() as nat
+            + g.reserved_sum()
+    }
+    /// The two permissions handed out by `new`.
+    pub closed spec fn fresh(&self, o: LedgerOpening) -> bool {
+        o.first.is_some() && o.second.is_some()
+        && o.first.unwrap().id() == self.occupied.id() && *o.first.unwrap().value() == 0
+        && o.second.unwrap().id() == self.available.id()
+        && *o.second.unwrap().value() == self.limit
+    }
+    /// Opens the ghost ledger of a budget fresh from `new`.
+    pub proof fn open_ledger(&self, tracked o: LedgerOpening) -> (tracked g: LedgerGhost)
+        requires self.fresh(o),
+        ensures self.wf(g), g.reserved_sum() == 0, g.charged_sum() == 0,
+            g.available_value() == self.spec_limit(), g.occupied_value() == 0,
+    {
+        let tracked LedgerOpening { first, second } = o;
+        let tracked mut occupied = first.tracked_unwrap();
+        let tracked available = second.tracked_unwrap();
+        occupied.is_exclusive(&available);
+        LedgerGhost::open(occupied, available)
+    }
+    /// The balance stated by the ledger predicate.
+    pub proof fn ledger_balance(&self, g: LedgerGhost)
+        requires self.wf(g),
+        ensures self.spec_limit() as nat
+                == g.occupied_value() as nat + g.available_value() as nat + g.reserved_sum(),
+            g.occupied_value() as nat == g.charged_sum(),
+    {
+    }
+}
+impl<'a> Reservation<'a> {
+    pub closed spec fn spec_budget(&self) -> &'a MemoryBudget { self.budget }
+    pub closed spec fn spec_bytes(&self) -> usize { self.bytes }
+    /// This reservation is of `bytes` in `budget`.
+    pub open spec fn of(&self, budget: &MemoryBudget, bytes: usize) -> bool {
+        self.spec_budget() == budget && self.spec_bytes() == bytes
+    }
+    /// The ledger is well formed and `t` is this reservation's token.
+    pub open spec fn held(&self, g: LedgerGhost, t: Token) -> bool {
+        self.spec_budget().wf(g) && g.pending_token(t, self.spec_bytes())
+    }
+}
+impl<'a> Charge<'a> {
+    pub closed spec fn spec_budget(&self) -> &'a MemoryBudget { self.budget }
+    pub closed spec fn spec_bytes(&self) -> usize { self.bytes }
+    pub open spec fn of(&self, budget: &MemoryBudget, bytes: usize) -> bool {
+        self.spec_budget() == budget && self.spec_bytes() == bytes
+    }
+    /// The ledger is well formed and `t` is this charge's token.
+    pub open spec fn held(&self, g: LedgerGhost, t: Token) -> bool {
+        self.spec_budget().wf(g) && g.charge_token(t, self.spec_bytes())
+    }
+}
+}
+// Models of the two `Drop` bodies: with every `#[cfg(verus_keep_ghost)]`
+// argument and `proof!` statement removed, each model body is its `Drop` body
+// token for token (checked by scripts/pinned_drop.py). Only the ghost
+// arguments differ: the model passes the caller's ghost ledger and token,
+// the unverified `Drop` passes `Tracked::assume_new()`.
+#[cfg(verus_keep_ghost)]
+#[verus_verify]
+impl Reservation<'_> {
+    #[verus_spec(
+        requires old(self).held(old(g)@, token@),
+        ensures old(self).spec_budget().wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            final(g)@.charged@ == old(g)@.charged@,
+            final(g)@.pending@ == old(g)@.pending@.remove(token@.key()),
+            final(g)@.reserved_sum() + old(self).spec_bytes() as nat == old(g)@.reserved_sum(),
+            final(g)@.available_value() as int
+                == old(g)@.available_value() as int + old(self).spec_bytes() as int,
+    )]
+    pub(crate) fn drop_model(&mut self, g: &mut Tracked<LedgerGhost>, token: Tracked<Token>) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow().pending_bound(token.borrow(), self.bytes);
+        }
+        self.budget.available.set(
+            budget_numeric::credit(
+                self.budget.available.get(
+                    #[cfg(verus_keep_ghost)]
+                    g,
+                ),
+                self.bytes,
+            ),
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow_mut().remove_pending(token.get(), self.bytes);
+        }
+    }
+}
+#[cfg(verus_keep_ghost)]
+#[verus_verify]
+impl Charge<'_> {
+    #[verus_spec(
+        requires old(self).held(old(g)@, token@),
+        ensures old(self).spec_budget().wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            final(g)@.pending@ == old(g)@.pending@,
+            final(g)@.charged@ == old(g)@.charged@.remove(token@.key()),
+            final(g)@.charged_sum() + old(self).spec_bytes() as nat == old(g)@.charged_sum(),
+    )]
+    pub(crate) fn drop_model(&mut self, g: &mut Tracked<LedgerGhost>, token: Tracked<Token>) {
+        self.budget.release(
+            self.bytes,
+            #[cfg(verus_keep_ghost)]
+            g,
+            #[cfg(verus_keep_ghost)]
+            token,
+        );
     }
 }
 /// Budget choice is always explicit. Unmetered still reports allocator refusal.
@@ -209,7 +510,13 @@ impl<'a> Accounting<'a> {
         match self {
             Self::Unmetered => Ok(None),
             Self::Local(b) => b
-                .reserve(bytes)
+                .reserve(
+                    bytes,
+                    #[cfg(verus_keep_ghost)]
+                    &mut Tracked::assume_new(),
+                    #[cfg(verus_keep_ghost)]
+                    &mut Tracked::assume_new(),
+                )
                 .map(|r| Some(AccountingReservation::Local(r))),
             #[cfg(target_has_atomic = "ptr")]
             Self::Concurrent(b) => b
@@ -221,7 +528,13 @@ impl<'a> Accounting<'a> {
     pub(crate) fn release(self, bytes: usize) {
         match self {
             Self::Unmetered => {}
-            Self::Local(b) => b.release(bytes),
+            Self::Local(b) => b.release(
+                bytes,
+                #[cfg(verus_keep_ghost)]
+                &mut Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                Tracked::assume_new(),
+            ),
             #[cfg(target_has_atomic = "ptr")]
             Self::Concurrent(b) => b.release(bytes),
         }
@@ -238,7 +551,14 @@ impl<'a> AccountingReservation<'a> {
     #[inline]
     pub(crate) fn commit(self) -> AccountingCharge<'a> {
         match self {
-            Self::Local(r) => AccountingCharge::Local(r.commit()),
+            Self::Local(r) => AccountingCharge::Local(r.commit(
+                #[cfg(verus_keep_ghost)]
+                &mut Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                &mut Tracked::assume_new(),
+            )),
             #[cfg(target_has_atomic = "ptr")]
             Self::Concurrent(r) => AccountingCharge::Concurrent(r.commit()),
         }

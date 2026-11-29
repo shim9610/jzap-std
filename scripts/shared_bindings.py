@@ -19,10 +19,10 @@ PHASES = {('src/budget.rs', '&P', 'budget'): ['{P::budget(self)}'],
  # transition. Actual heap kernels and compiled domain controls check its use.
  ('src/budget.rs', "Accounting<'a>", 'same_domain'): ['{match(self,other){(Self::Unmetered,Accounting::Unmetered)=>true,(Self::Local(a),Accounting::Local(b))=>core::ptr::eq(a,b),#[cfg(target_has_atomic="ptr")](Self::Concurrent(a),Accounting::Concurrent(b))=>core::ptr::eq(a,b),_=>false,}}'],
  ('src/budget.rs', "Accounting<'a>", 'is_metered'): ['{!matches!(self,Self::Unmetered)}'],
- ('src/budget.rs', "Accounting<'a>", 'release'): ['{matchself{Self::Unmetered=>{}Self::Local(b)=>b.release(bytes),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.release(bytes),}}'],
- ('src/budget.rs', "Accounting<'a>", 'reserve'): ['{matchself{Self::Unmetered=>Ok(None),Self::Local(b)=>b.reserve(bytes).map(|r|Some(AccountingReservation::Local(r))),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.reserve(bytes).map(|r|Some(AccountingReservation::Concurrent(r))),}}'],
+ ('src/budget.rs', "Accounting<'a>", 'release'): ['{matchself{Self::Unmetered=>{}Self::Local(b)=>b.release(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]Tracked::assume_new()),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.release(bytes),}}'],
+ ('src/budget.rs', "Accounting<'a>", 'reserve'): ['{matchself{Self::Unmetered=>Ok(None),Self::Local(b)=>b.reserve(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]&mutTracked::assume_new()).map(|r|Some(AccountingReservation::Local(r))),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.reserve(bytes).map(|r|Some(AccountingReservation::Concurrent(r))),}}'],
  ('src/budget.rs', "AccountingCharge<'_>", 'retain'): ['{matchself{Self::Local(c)=>c.retain(),#[cfg(target_has_atomic="ptr")]Self::Concurrent(c)=>c.retain(),}}'],
- ('src/budget.rs', "AccountingReservation<'a>", 'commit'): ['{matchself{Self::Local(r)=>AccountingCharge::Local(r.commit()),#[cfg(target_has_atomic="ptr")]Self::Concurrent(r)=>AccountingCharge::Concurrent(r.commit()),}}'],
+ ('src/budget.rs', "AccountingReservation<'a>", 'commit'): ['{matchself{Self::Local(r)=>AccountingCharge::Local(r.commit(#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]Tracked::assume_new(),#[cfg(verus_keep_ghost)]&mutTracked::assume_new())),#[cfg(target_has_atomic="ptr")]Self::Concurrent(r)=>AccountingCharge::Concurrent(r.commit()),}}'],
  ('src/budget.rs', "Budget<'_>", 'budget'): ['{match*self{Budget::Limited(b)=>Accounting::Local(b),Budget::Unmetered=>Accounting::Unmetered,}}'],
  ('src/budget.rs', "ConcurrentBudget<'_>", 'budget'): ['{Accounting::Concurrent(self.0)}'],
  ('src/budget.rs', 'MemoryBudget', 'limit'): ['{self.limit}'],
@@ -41,15 +41,21 @@ PHASES = {('src/budget.rs', '&P', 'budget'): ['{P::budget(self)}'],
  ('src/budget/concurrent.rs', "ConcurrentReservation<'_>", 'drop'): ['{self.budget.release(self.bytes);}'],
  ('src/budget/concurrent.rs', "ConcurrentReservation<'a>", 'bytes'): ['{self.bytes}'],
  ('src/budget/concurrent.rs', "ConcurrentReservation<'a>", 'commit'): ['{letcharge=ConcurrentCharge{budget:self.budget,bytes:self.bytes,};core::mem::forget(self);charge}'],
- ('src/budget/owned.rs', 'OwnedBudget', 'available'): ['{self.ledger().available()}'],
+ ('src/budget/owned.rs', 'OwnedBudget', 'available'): ['{self.ledger().available(#[cfg(verus_keep_ghost)]&Tracked::assume_new())}'],
  ('src/budget/owned.rs', 'OwnedBudget', 'budget'): ['{Accounting::Local(self.ledger())}'],
  ('src/budget/owned.rs', 'OwnedBudget', 'ledger'): ['{self.inner.as_ref()}'],
  ('src/budget/owned.rs', 'OwnedBudget', 'limit'): ['{self.ledger().limit()}'],
- ('src/budget/owned.rs', 'OwnedBudget', 'occupied'): ['{self.ledger().occupied()}'],
- ('src/budget/owned.rs', 'OwnedBudget', 'reserve'): ['{self.ledger().reserve(bytes)}'],
- ('src/budget/owned.rs', 'OwnedBudget', 'reserved'): ['{self.ledger().reserved()}'],
+ ('src/budget/owned.rs', 'OwnedBudget', 'occupied'): ['{self.ledger().occupied(#[cfg(verus_keep_ghost)]&Tracked::assume_new())}'],
+ ('src/budget/owned.rs', 'OwnedBudget', 'reserve'): ['{self.ledger().reserve(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]&mutTracked::assume_new())}'],
+ ('src/budget/owned.rs', 'OwnedBudget', 'reserved'): ['{self.ledger().reserved(#[cfg(verus_keep_ghost)]&Tracked::assume_new())}'],
  ('src/budget/owned.rs', 'OwnedBudget', 'try_clone'): ['{Ok(Self{inner:crate::rc::Rc::try_clone(&self.inner)?,})}'],
- ('src/budget/owned.rs', 'OwnedBudget', 'try_new'): ['{crate::rc::Rc::try_new(MemoryBudget::new(limit)).map(|inner|Self{inner}).map_err(|rejected|rejected.error)}'],
+ ('src/budget/owned.rs', 'OwnedBudget', 'try_new'): ['{crate::rc::Rc::try_new(MemoryBudget::new(limit,#[cfg(verus_keep_ghost)]&mutTracked::assume_new())).map(|inner|Self{inner}).map_err(|rejected|rejected.error)}'],
+ # The ledger cell wrapper (src/budget/ledger_cell.rs): the real-build
+ # forwarding bodies and the two Debug bodies (real build and Verus build).
+ ('src/budget/ledger_cell.rs', 'LedgerCell', 'new'): ['{Self(Cell::new(value))}'],
+ ('src/budget/ledger_cell.rs', 'LedgerCell', 'get'): ['{self.0.get()}'],
+ ('src/budget/ledger_cell.rs', 'LedgerCell', 'set'): ['{self.0.set(value)}'],
+ ('src/budget/ledger_cell.rs', 'LedgerCell', 'fmt'): ['{fmt::Debug::fmt(&self.0,f)}', '{f.write_str("LedgerCell")}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'available'): ['{self.ledger().available()}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'budget'): ['{Accounting::Concurrent(self.ledger())}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'ledger'): ['{self.inner.as_ref()}'],
@@ -397,7 +403,12 @@ def check(root=ROOT, state_rows=None):
     # or unadmitted credit changes from inheriting this certificate.
     for row in rows:
         if row['kind']=='body' and (row['file']=='src/shared/count.rs' or row['file'].startswith('src/budget/') or row['context'].startswith('Accounting') or (row['file']=='src/budget.rs' and row['context']=='MemoryBudget' and row['function']=='limit')):
-            if row['file']=='src/budget/owned.rs' or (row['file']=='src/budget.rs' and row['context']=='MemoryBudget'):
+            if row['file']=='src/budget/ledger_cell.rs':
+                # The wrapper's forwarding bodies belong to the local ledger
+                # transitions, not to the concurrent ledger; bound like the
+                # wrapper's store in caller_bindings (`ledger_release`).
+                bindings.append(dict(site=row,contract='ledger_release',role='ledger-cell-forwarding'))
+            elif row['file']=='src/budget/owned.rs' or (row['file']=='src/budget.rs' and row['context']=='MemoryBudget'):
                 contract='shared_count_credit' if row['function']=='try_clone' else 'shared_layout_extent' if row['function']=='try_new' else 'shared_typed_transfer'
                 if row['function']=='reserve':
                     contract='kani:budget::panic_proofs::reservation_and_commit_preserve_every_valid_state' if row['context']=='OwnedBudget' else 'kani:budget::concurrent::proofs::actual_concurrent_reservation_commit_and_cancel'

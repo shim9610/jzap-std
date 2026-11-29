@@ -416,10 +416,21 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       ('src/boxed/call.rs','drop'):('released_credit',['self.policy.budget().release(self.bytes)']),
       ('src/boxed/owned.rs','try_from_std_in'):('allocation_credit',['policy.budget().reserve(layout.size())','r.commit().retain()','r.commit()']),
       ('src/boxed/slice.rs','try_from_std_vec_in'):('allocation_credit',['policy.budget().reserve(new.size())','r.commit().retain()','r.commit()']),
-      ('src/budget.rs','reserve'):('ledger_reserve',['self.available.set(available)']),
-      ('src/budget.rs','release'):('ledger_release',['self.occupied.set(budget_numeric::retire(self.occupied.get(),bytes))','self.available.set(budget_numeric::credit(self.available.get(),bytes))']),
-      ('src/budget.rs','commit'):('ledger_commit',['self.budget.occupied.set(budget_numeric::credit(self.budget.occupied.get(),bytes))']),
-      ('src/budget.rs','drop'):('ledger_cancel',['self.budget.available.set(budget_numeric::credit(self.budget.available.get(),self.bytes))','self.budget.release(self.bytes)']),
+      # The `#[cfg(verus_keep_ghost)]` arguments exist only in the Verus build
+      # (rule F) and are pinned here verbatim: the ledger methods take the
+      # ghost ledger and tokens there; the unverified Drop bodies pass
+      # `Tracked::assume_new()` (docs/premise-proofs.md, unit 2).
+      ('src/budget.rs','reserve'):('ledger_reserve',['self.available.set(available,#[cfg(verus_keep_ghost)]g)']),
+      ('src/budget.rs','release'):('ledger_release',['self.occupied.set(budget_numeric::retire(self.occupied.get(#[cfg(verus_keep_ghost)]g),bytes),#[cfg(verus_keep_ghost)]g)','self.available.set(budget_numeric::credit(self.available.get(#[cfg(verus_keep_ghost)]g),bytes),#[cfg(verus_keep_ghost)]g)']),
+      ('src/budget.rs','commit'):('ledger_commit',['self.budget.occupied.set(budget_numeric::credit(self.budget.occupied.get(#[cfg(verus_keep_ghost)]g),bytes),#[cfg(verus_keep_ghost)]g)']),
+      ('src/budget.rs','drop'):('ledger_cancel',['self.budget.available.set(budget_numeric::credit(self.budget.available.get(#[cfg(verus_keep_ghost)]&Tracked::assume_new()),self.bytes),#[cfg(verus_keep_ghost)]&mutTracked::assume_new())','self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]Tracked::assume_new())']),
+      # The verification-only models of the two Drop bodies (pinned to them by
+      # scripts/pinned_drop.py) carry the same two calls with ghost arguments.
+      ('src/budget.rs','drop_model'):('ledger_cancel',['self.budget.available.set(budget_numeric::credit(self.budget.available.get(#[cfg(verus_keep_ghost)]g),self.bytes),#[cfg(verus_keep_ghost)]g)','self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]g,#[cfg(verus_keep_ghost)]token)']),
+      # The one store of the ledger cell wrapper: `Cell::set` of the value its
+      # caller computed. It is reached from all four ledger transitions and is
+      # bound to `ledger_release`, the transition that writes both words.
+      ('src/budget/ledger_cell.rs','set'):('ledger_release',['self.0.set(value)']),
       ('src/storage.rs','allocate_impl'):('allocation_credit',['budget.reserve(layout.size())','r.commit().retain()','r.commit()']),
       ('src/storage.rs','deallocate'):('released_credit',['budget.release(layout.size())']),
       ('src/storage.rs','reallocate'):('reallocation_credit',['budget.reserve(new.size())','reservation.commit().retain()','reservation.commit()','budget.release(old.size())']),
@@ -490,7 +501,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
     # fields and alternate factories cannot inherit an existing certificate.
     factories={
       ('Buffer','new') : ('empty_buffer',dict(ptr='NonNull::dangling()',len='Checked::new(0)',cap='Checked::new(0)',layout='Layout::new::<[T;0]>()',policy='policy')),
-      ('MemoryBudget','new'):('ledger_new',dict(limit='limit',occupied='Cell::new(0)',available='Cell::new(limit)')),
+      ('MemoryBudget','new'):('ledger_new',dict(limit='limit',occupied='LedgerCell::new(0,#[cfg(verus_keep_ghost)]opening,)',available='LedgerCell::new(limit,#[cfg(verus_keep_ghost)]opening,)')),
       ('MemoryBudget','reserve'):('ledger_reserve',dict(budget='self',bytes='bytes')),
       ('Reservation','commit'):('ledger_commit',dict(budget='self.budget',bytes='bytes')),
       ('CallRelease','new'):('transferred_credit',dict(policy='policy',bytes='bytes')),
@@ -642,7 +653,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
     # The sealed built-in policies and scoped references retain their identity. A new policy implementation
     # must establish its own fixed-limit/accounting-identity contract.
     budget=(root/'src/budget.rs').read_text()
-    assert 'letavailable=budget_numeric::reserve(self.available(),bytes)?;' in compact(budget),'unbound local admission result'
+    assert 'letavailable=budget_numeric::reserve(self.available(#[cfg(verus_keep_ghost)]g,),bytes,)?;' in compact(budget),'unbound local admission result'
     assert compact(block(budget,'mod sealed'))=='pubtraitSealed{}implSealedforsuper::Budget<\'_>{}implSealedforsuper::Unmetered{}#[cfg(feature="alloc")]implSealedforsuper::OwnedBudget{}#[cfg(all(feature="alloc",target_has_atomic="ptr"))]implSealedforsuper::OwnedConcurrentBudget{}impl<P:super::AllocationPolicy>Sealedfor&P{}#[cfg(target_has_atomic="ptr")]implSealedforsuper::ConcurrentBudget<\'_>{}'
     limited_policy=budget[budget.index("impl AllocationPolicy for Budget<'_>"):]
     unmetered_policy=budget[budget.index('impl AllocationPolicy for Unmetered'):]

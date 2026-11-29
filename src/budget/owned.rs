@@ -5,6 +5,8 @@
 //! allocation failure explicitly. Policy cloning acquires a fallible Rc/Arc credit.
 use super::{Accounting, AllocationPolicy, MemoryBudget, Reservation};
 use crate::{Error, TryClone};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// Single-threaded, owning budget policy. Its ledger is shared through fallible Rc.
 /// The ledger allocation is separate from the requested-byte limit.
@@ -14,9 +16,13 @@ pub struct OwnedBudget {
 }
 impl OwnedBudget {
     pub fn try_new(limit: usize) -> Result<Self, Error> {
-        crate::rc::Rc::try_new(MemoryBudget::new(limit))
-            .map(|inner| Self { inner })
-            .map_err(|rejected| rejected.error)
+        crate::rc::Rc::try_new(MemoryBudget::new(
+            limit,
+            #[cfg(verus_keep_ghost)]
+            &mut Tracked::assume_new(),
+        ))
+        .map(|inner| Self { inner })
+        .map_err(|rejected| rejected.error)
     }
     #[inline]
     pub fn ledger(&self) -> &MemoryBudget {
@@ -28,19 +34,34 @@ impl OwnedBudget {
     }
     #[inline]
     pub fn occupied(&self) -> usize {
-        self.ledger().occupied()
+        self.ledger().occupied(
+            #[cfg(verus_keep_ghost)]
+            &Tracked::assume_new(),
+        )
     }
     #[inline]
     pub fn reserved(&self) -> usize {
-        self.ledger().reserved()
+        self.ledger().reserved(
+            #[cfg(verus_keep_ghost)]
+            &Tracked::assume_new(),
+        )
     }
     #[inline]
     pub fn available(&self) -> usize {
-        self.ledger().available()
+        self.ledger().available(
+            #[cfg(verus_keep_ghost)]
+            &Tracked::assume_new(),
+        )
     }
     #[inline]
     pub fn reserve(&self, bytes: usize) -> Result<Reservation<'_>, Error> {
-        self.ledger().reserve(bytes)
+        self.ledger().reserve(
+            bytes,
+            #[cfg(verus_keep_ghost)]
+            &mut Tracked::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            &mut Tracked::assume_new(),
+        )
     }
 }
 impl TryClone for OwnedBudget {

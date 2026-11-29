@@ -1427,4 +1427,58 @@ class VeriFastTests(unittest.TestCase):
         with self.assertRaises(ValueError):plan('btree',['verifast'],ROOT/'target/probe')
 
 
+class PinnedDropTests(unittest.TestCase):
+    """The two ledger Drop bodies stand for their verified models only while pinned."""
+    def setUp(self):
+        import pinned_drop
+        self.pd=pinned_drop
+        self.source=(ROOT/'src/budget.rs').read_text()
+
+    def run_on(self,text,pins=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp)/'src').mkdir()
+            (Path(tmp)/'src/budget.rs').write_text(text)
+            return self.pd.check(Path(tmp),pins)
+
+    def test_repository_drop_bodies_match_their_pinned_models(self):
+        report=self.pd.check(ROOT)
+        self.assertEqual([r['type'] for r in report['models']],['Reservation','Charge'])
+        tokens={r['type']:r['executable_tokens'] for r in report['models']}
+        self.assertEqual(tokens['Charge'],'self.budget.release(self.bytes);')
+        self.assertEqual(tokens['Reservation'],'self.budget.available.set(budget_numeric::credit(self.budget.available.get(),self.bytes));')
+
+    def test_each_defect_is_refused(self):
+        drop=self.pd.drop_item(self.source,'Reservation')[0]
+        model=self.pd.model_item(self.source,'Charge')[0]
+        defects={
+            'changed Drop body':self.source.replace(drop,drop.replace('self.bytes,','self.bytes + 1,')),
+            'changed model body':self.source.replace(model,model.replace('        self.budget.release(','        let _x = self.bytes;\n        self.budget.release(')),
+            'model with assume_new':self.source.replace(model,model.replace('            g,\n','            &mut Tracked::assume_new(),\n',1)),
+            'second Drop impl':self.source+"\nimpl Drop for Charge<'_> {}\n",
+        }
+        for name,text in defects.items():
+            self.assertNotEqual(text,self.source,name)
+            with self.assertRaises(AssertionError,msg=name):self.run_on(text)
+        # A changed body with an updated pin still fails the token comparison.
+        changed=defects['changed Drop body']
+        pins={k:dict(v) for k,v in self.pd.PINS.items()}
+        pins['Reservation']['drop']=self.pd.sha(self.pd.drop_item(changed,'Reservation')[0])
+        with self.assertRaises(AssertionError):self.run_on(changed,pins)
+        # A changed pin fails on the unchanged source.
+        pins={k:dict(v) for k,v in self.pd.PINS.items()};pins['Charge']['model']='0'*64
+        with self.assertRaises(AssertionError):self.run_on(self.source,pins)
+        self.assertEqual(len(self.run_on(self.source)['models']),2)
+
+    def test_ghost_stripping_removes_only_cfg_arguments_and_proof_blocks(self):
+        body='f(a, #[cfg(verus_keep_ghost)] g); #[cfg(verus_keep_ghost)] proof! { x(); } h(#[cfg(verus_keep_ghost)] &mut T::assume_new(), b)'
+        stripped,removed=self.pd.strip_ghost(body)
+        self.assertEqual(self.pd.tokens(stripped),'f(a);h(b)')
+        self.assertEqual(removed,['g','&mut T::assume_new()'])
+
+    def test_local_budget_target_runs_the_pin_check(self):
+        text=(ROOT/'scripts/verify_direct_verus.py').read_text()
+        self.assertIn("if name=='local-budget' and not expect_failure:",text)
+        self.assertIn('pinned=pinned_drop.check(root)',text)
+
+
 if __name__=='__main__':unittest.main()

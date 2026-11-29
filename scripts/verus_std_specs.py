@@ -31,6 +31,16 @@ ENTRIES = {
         ],
         ensures="r == if condition { true_val } else { false_val },",
     ),
+    # No postcondition: the entry only lets verified code call `forget`; the
+    # specification text is the whole declaration.
+    "core::mem::forget::<T>": dict(
+        core="mem/mod.rs",
+        declaration="pub const fn forget<T>(t: T)",
+        documentation=[
+            '/// Takes ownership and "forgets" about the value **without running its destructor**.',
+        ],
+        ensures="pub assume_specification<T>[ core::mem::forget::<T> ](t: T);",
+    ),
 }
 
 

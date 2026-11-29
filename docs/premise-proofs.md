@@ -2715,3 +2715,32 @@ unproved), four rows moved from `unproved` to stated in both columns: the
 scratch summary on disk now lists its Kani harnesses as verified (it was a run
 without `--kani`), so the rows of the two bounded scratch scenarios count as
 stated. The certificate itself was not run.
+
+### `kani::loop_modifies` on the Scratch loop (approved by the owner on 2026-11-29): stopped
+
+The owner approved `kani::loop_modifies` on 2026-11-29 ("승인") as part of the
+approved `cfg(kani)`-only loop contract attributes, under the machine-code
+identity check. Tried from `5b90b5c` in the working tree, the loop body
+unchanged:
+
+```
+#[cfg_attr(all(kani, jzap_loop_contracts), kani::loop_invariant(original <= guard.owner.len() && guard.owner.len() <= new_len && guard.owner.capacity() == on_entry(guard.owner.capacity())))]
+#[cfg_attr(all(kani, jzap_loop_contracts), kani::loop_modifies(&guard.owner.len))]
+```
+
+Harness `borrowed::loops::closure_resize_with_init_preserves_the_invariant`
+(the helper `closure_scratch` and harness of the earlier attempt, no
+assumption), run alone (Kani 0.68.0, CBMC 6.11.0, CaDiCaL, `--object-bits 10`):
+**failed** in 4.4 s. The two write-set instrumentation failures of the inferred
+set (`car_set_insert`) and the exit assertions no longer fail; the failures are
+11 "Check that .. is assignable" checks for places the explicit set does not
+name: `slot`, `val`, `self->initialized` (the `InitSlot` flag, written inside
+`InitSlot` methods) and the compiler temporaries `var_39`, `var_48`, `var_49`,
+`var_50`, `var_58`, `var_75` (three checks). `slot` and `val` are declared
+inside the loop body and the temporaries have no source name, so neither can be
+named in an attribute placed on the loop (the same limit as unit 1 step 7,
+task A). The `get_mut` stub adds locals of its own and was not combined with
+it. Stopped here, as instructed; the working-tree changes were reverted (diff
+and harness kept locally under `target/verification/i16/unit8/kept/`). No
+product file, script or status changed, and the row counts are those of the
+table above. No machine-code comparison was made.

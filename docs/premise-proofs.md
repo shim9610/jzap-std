@@ -286,7 +286,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
-| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Stopped (below): borrowed `Scratch` is a distinct owner, `ScratchBuf` a wrapper of its one Vec word. The `Scratch` closure does not close: the approved `cfg(kani)` loop invariant on `try_resize_with_init` fails in Kani's write-set instrumentation; it verifies in a disposable copy only with a changed loop body, and a harness-side stub of `get_mut` (approved 2026-11-29) does not change that; no newer Kani or CBMC exists. Steps 2 and 3 (approved 2026-11-29): rule C (`instantiated-kani+trust`) is implemented; `ScratchBuf` is closed as a wrapper of Vec; `scratch_cloned_caller` and `scratch_copy_caller` are split per owner, and their ScratchBuf rows (3) move to `instantiated-kani+local` (1) and `instantiated-kani+trust` (2). The 7 contracts keep their `Scratch` rows, all stated while `Scratch` is not closed. No non-proof product file changed |
+| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Not started |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
 
@@ -2820,3 +2820,113 @@ mutable-reference argument, `<[MaybeUninit<T>]>::get_mut`, and the unsafe
 probe diff and Verus logs are kept locally under
 `target/verification/i16/unit8/verus-probe/`. No machine-code comparison was
 needed.
+
+### Rule D applied: the borrowed Scratch closes (approved by the owner on 2026-11-29)
+
+The owner approved rule D (`guarded-store`, text in "Rule" above, committed
+before the implementation) on 2026-11-29 ("가로 하자"). No non-proof product
+file changed: `git diff 8d4b2be -- src ':!src/**/*proofs.rs'` is empty; the
+loop of `Scratch::try_resize_with_init` carries no attribute.
+
+**How each condition is checked** (`scripts/guarded_store.py`, `check`):
+
+| Condition | Mechanical check |
+| --- | --- |
+| 1. Immutable bound | `capacity()` and `len()` are pinned as whole definitions; the struct text is pinned; in `src/scratch.rs` and the non-proof files under `src/scratch/` (no `#[path]` except proof files) every member access `.storage` is the receiver of `len`, `as_ptr`, `as_mut_ptr`, `get_mut` or `get_unchecked`; the only literal is `Self { storage, len: Checked::new(0) }` in `new`; the scanner inventory has no write, compound write, mutable borrow or pattern binding of `storage`, and no other literal sets it |
+| 2. Dominating admission | the comment-stripped body is pinned by sha256 (`264e74e4..`); a statement splitter parses it into top-level statements; exactly one is the expression statement `geometry::admitted_end(0, new_len, self.capacity()).ok_or(InitError::Storage(Error::Capacity))?;`, before the loop; no earlier statement loops, has a label or stores; the signature (pinned) has `new_len: usize` without `mut`; `new_len` is never rebound (`let new_len`), assigned or mutably borrowed; `let guard = Rollback { owner: self, original, };` is bound once, between admission and loop, never `mut`, never assigned, `*guard.owner` never replaced, and the body has no `mem::swap`, `replace` or `take` |
+| 3. Loop guard and value | exactly one top-level `while guard.owner.len() < new_len { .. }`; its body's first two statements are `let index = guard.owner.len();` and `let next = geometry::initialized_next(index, new_len);`, its last is `guard.owner.len = Checked::new(next);`; that store is the only length write in the function and occurs nowhere else; `index` and `next` are not rebound in between |
+| 4. Arithmetic | the `verus_spec` texts of `admitted_end` and `initialized_next` are pinned; `guarded_store_step` (`tools/direct-verus/scratch-slice.rs`, pinned) calls both product kernels and is verified in the direct target `scratch-slice` (`minimum` 10): `index < new_len` and a `Some` admission give `next == index + 1 <= new_len <= cap` |
+| 5. Scope | `SITES` has exactly this key; `check` refuses any other |
+
+**Controls** (`guarded_store.controls`, each a change in a disposable copy,
+checked with the body hash off except for the hash control; 11 of 11
+detected): the admission removed; moved after the loop; its result ignored
+(`let _ = ..;` without `?`); `new_len` rebound between the guard and the loop;
+the stored value `add(index, 2)`; a write `self.storage = &mut []`; a call of
+`split_off_first_mut` on the field; a second store; a changed body (hash);
+a changed kernel specification; a changed `guarded_store_step`. Solver
+controls in `verify_direct_verus.py --target scratch-slice --mutations` (5 of 5
+detected): the existing four kernel mutations, among them `initialized_next`
+returning `add(index, 2)` and the admission comparison reversed, and a new one,
+`guarded_store_step` admitting `index` instead of `new_len`.
+
+**`OWNERS['Scratch']`** (words `storage`, `len`; invariant
+`owner.len.get() <= owner.storage.len()`, pinned; helper `closure_scratch`, a
+dangling `&mut [MaybeUninit<()>]` of any length, assuming only the invariant;
+a borrow or pattern binding of a Scratch word fails the script):
+
+| Site | Disposition |
+| --- | --- |
+| `new` literal | harness `borrowed::closure_constructor_establishes_the_invariant` |
+| `try_push`, `pop`, `truncate`, `copy_admitted`, `try_resize` stores | harnesses `borrowed::closure_{push,pop,truncate,extend_copy,resize}_..` |
+| `try_resize_with_init` loop store | `guarded-store` (rule D) |
+
+Six solver controls in the `scratch-closure` group (each store or the
+literal publishing a wrong length, the truncate guard weakened), 6 of 6
+detected; `FOUNDATION_CONTROLS = 188`. Closure controls
+(`owner_closure.py --controls`, 26 of 26): the rule D site mapped to
+`uncovered` (Scratch not closed), an added `kani::assume` in the push harness
+(Scratch not closed), an unmapped store, the admission ignored (the script
+fails on the body pin), a `&mut self.storage` (the script fails).
+
+| Owner | Closed at `T = ()` | Dispositions |
+| --- | --- | --- |
+| `Scratch` | yes | 6 harness, 1 guarded-store |
+
+**Contracts.** Rule C with owner `Scratch` (no wrapper):
+`scratch_prefix_caller` (invariant `len<=s.cap`, trust `raw_valid(s)`),
+`scratch_push_caller`, `scratch_truncate_caller` (`old<=cap`),
+`scratch_resize_init_caller` (trust `raw_valid(s)`, `s.cap==cap`) and
+`scratch_copy_caller` (those two and the five source conjuncts) are
+`instantiated-kani+trust`; `scratch_cloned_caller` (`start<=cap` only) is
+`instantiated-kani+local`. The split now accepts the owner invariant's
+conjuncts in any position, each exactly once. Reading recorded here: rule A
+(1) asks for the rule B pairing in the closure; Scratch has no allocation, its
+contracts use no `paired_storage` conjunct, and the storage validity is the
+rule C trust conjunct, so the pairing clause has nothing to apply to.
+`scratch_pop_caller` stays stated (`0<len` from the `is_empty` guard in `pop`).
+Unit-test controls: Scratch not closed, a row in another function or in
+`Scratch<'a, u8>`, a listed storage conjunct dropped from the trust list, the
+owner invariant missing, and the rule D table and controls
+(`test_guarded_store_rule_refuses_each_defect`).
+
+**Run**, one at a time:
+
+- `python3 scripts/guarded_store.py --controls`: pass, 12 s, 11 of 11.
+- `python3 scripts/owner_closure.py --controls`: pass, 126 s; Buffer, Vec,
+  VecDeque, Scratch, BinaryHeap and ScratchBuf closed; 26 of 26.
+- `python3 scripts/verify_direct_verus.py --target scratch-slice --mutations`:
+  pass, 10 s; 10 verified, 0 errors; 5 of 5 controls.
+- `python3 scripts/verify_source.py --group scratch-closure --mutations`: pass,
+  643 s; 8 of 8 harnesses (the six Scratch harnesses 0.04 s to 2.7 s), 9 of 9
+  controls.
+- `python3 scripts/verify_scratch_slice.py --kani --mutations`: pass, 257 s,
+  `complete=True`, 367 verified and 0 errors.
+- `python3 scripts/verify_owner_protocol.py --mutations`: pass, 1,306 s, 65
+  results, `source_closure_complete`, no reused prerequisite, bindings 480
+  unchanged.
+- `python3 scripts/test_verify.py`: 72 OK. `cargo fmt --all --check`: clean.
+
+Not run: `cargo test` and clippy (no non-proof product file changed),
+`scripts/source_certificate.py`, `scripts/verify_panic_paths.py`,
+`scripts/verify_wrapping_memory.py`, Miri; no machine-code comparison (no
+product file changed).
+
+**Row counts** (`counts.py`, local copy as above):
+
+| Disposition | `8d4b2be` | `56208c9` | Now |
+| --- | ---: | ---: | ---: |
+| solver-and-source-connected | 105 | 105 | 105 |
+| instantiated-kani | 38 | 38 | 38 |
+| instantiated-kani+local | 37 | 38 | 39 |
+| instantiated-kani+trust | — | 2 | 14 |
+| trust-boundary | 0 | 0 | 0 |
+| premise-stated-not-proved | 987 | 984 | 971 |
+| unproved | 14 | 14 | 14 |
+| total | 1,181 | 1,181 | 1,181 |
+
+Against `56208c9`, 13 rows moved, all in `src/scratch.rs`: 12 to
+`instantiated-kani+trust` (prefix 2, push 1, truncate 2, resize_init 3,
+copy 4) and 1 to `instantiated-kani+local` (cloned). Of the 18 rows of the
+seven contracts, 16 are accepted; the 2 `pop` rows stay stated. The
+certificate itself was not run.

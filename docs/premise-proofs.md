@@ -286,6 +286,10 @@ build compiles.
    proved with it is reported under the basis its proof meets, with the
    trusted fact listed.
 
+Status: step 1 (the wrapper, no specification) applied in `fff97e3` and
+byte-identical; the Verus specification was not added, because the ledger
+design stops at the two `Drop` impls (unit 2, "Ledger cell wrapper").
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),
@@ -3762,6 +3766,60 @@ tree (`unbound accounting call` for `('src/budget/ledger_cell.rs', 'set')`)
 until the two tables are updated. The certificate was not run. No binding
 table was changed: binding the forwarding store to a contract, or exempting
 it, is a decision for the owner.
+
+**Step 2: the Verus specification. Stopped before touching the product.**
+Minimal crates (local, `target/verification/i16/unit2/cellwrap/verus/`, each
+built as a plain library with `rustc` too, so the cfg-off form compiles) first
+checked the pieces the ledger needs:
+
+| Probe | What it checks | Verus result |
+| --- | --- | --- |
+| V2 | The wrapper: under `verus_keep_ghost` only, `LedgerCell` holds a vstd `PCell<usize>` and its `get`/`set` declare `with Tracked(perm)` (attribute `verus_spec`); an attribute-style caller passes the permission with `#[cfg(verus_keep_ghost)] proof_with!(..)` before an unchanged call text. Without the cfg it is `Cell<usize>` with plain `get`/`set` | 3 verified, 0 errors (0.9 s) |
+| V2F | V2 with `assert(false)` in the caller | 2 verified, 1 error (`assertion failed`) |
+| V2W | V2: read `a`, `set(a + 1)`, read `b`, `assert(a == b)` (the C3 unsoundness) | 2 verified, 1 error (`assertion failed`) |
+| V3 | An attribute-style `impl Drop` for a token with a tracked ghost field | refused: "a `Drop` implementation must be marked `opens_invariants none`" (and, once marked, `no_unwind`) |
+| V4 | `Drop` marked `opens_invariants none no_unwind` calling a `no_unwind` `release` that opens a `LocalInvariant` holding the ledger state | refused: "callee may open invariants that caller cannot" (1 verified, 1 error) |
+| V5 | `Drop` with a ghost parameter (`verus_spec(with Tracked(g): Tracked<&mut LedgerGhost> ..)`) | refused by the compiler: "method `_VERUS_VERIFIED_drop` is not a member of trait `Drop`" |
+
+So the wrapper part works and V2F/V2W show the permission form does not prove
+`false` or the C3 equality. In this form the trusted fact of the approval is
+the correspondence of the two cfg forms of `LedgerCell` (`Cell::new`/`get`/`set`
+in real builds, `PCell::new`/`borrow`/`replace` with the permission in the
+Verus build); vstd's `PCell` specifications are trusted as part of vstd.
+
+The ledger does not close in this form. Every ledger method takes `&self`, so
+the permissions of the two words and the token authority must reach each
+method either as a tracked argument (`with`) or from a `LocalInvariant` kept
+in a ghost field of `MemoryBudget` and opened inside the method. `Charge::drop`
+(`self.budget.release(self.bytes)`) and `Reservation::drop` (the `available`
+store) write the ledger, and Verus admits neither route for a `Drop` impl:
+it cannot take a ghost parameter (V5) and must be `opens_invariants none`, so
+it cannot call a method that opens the ledger invariant (V3, V4). Opening the
+invariant around the stores would also change the method bodies (an
+`open_local_invariant!` block around exec code), which rule F does not allow.
+The first blocker is therefore the two `Drop` impls, which are exactly the
+`ledger_cancel` rows and the end of every charge.
+
+Not done, as a consequence: no Verus specification, ghost field or
+`proof_with!` was added to `src/`; the ledger predicate and the tracked
+charge tokens (`occupied` as the sum of the live charges, the property of the
+VeriFast probe) were not written on the real source; `scripts/verify_direct_verus.py`
+was not changed or run; `storage::deallocate` and the owner chain (and what
+`Accounting<'_>` needs) were not attempted; the ledger controls (release
+without a charge, release of one extra byte, a changed invariant, a changed
+pinned source) were not run, as nothing was proved. A second identity check
+was not needed, since `src/` did not change after step 1.
+
+What could be reclassified: nothing. All 15 unit 2 contracts stay
+`premise-stated-not-proved`; no status, binding or script changed.
+
+Options that would need an owner decision: (a) leave the two `Drop` impls
+outside the Verus proof and thread the ledger state as a ghost argument
+through the other ledger methods and their callers, so that `ledger_reserve`,
+`ledger_commit` and `ledger_release` could be proved while `ledger_cancel`
+and the drop of a charge stay stated; (b) a trusted specification of the two
+`Drop` bodies, which `--no-cheating` refuses in the product crate and which
+would be a new trust item; (c) stop unit 2 here.
 
 ### Decisions for the owner
 

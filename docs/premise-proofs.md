@@ -206,7 +206,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
-| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Not started |
+| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Stopped (below): borrowed `Scratch` is a distinct owner, `ScratchBuf` a wrapper of its one Vec word. The `Scratch` closure does not close: the approved `cfg(kani)` loop invariant on `try_resize_with_init` fails in Kani's write-set instrumentation; it verifies in a disposable copy only with a changed loop body. No product file changed and no contract changed status. Six of the 7 rest on `raw_valid` of a borrowed slice (the core-semantics trust item) beside the owner invariant, which no approved rule accepts |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Not started |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
 
@@ -2340,3 +2340,147 @@ of the runs above, in which three `set_len` rows are rebound):
 The 37 moved rows are exactly the rows of the 11 heap contracts; the heap
 files have 37 `instantiated-kani+local` and 13 stated rows. The certificate
 itself was not run.
+
+## Unit 8: Scratch
+
+Stopped on 2026-11-29 at the first stop condition met ("a closure that does
+not close"). No product file changed: `git diff 8d4b2be -- src` is empty, and
+no script, binding or status changed. The design report
+(`target/verification/i16/designs/unit-8-no-product-change.md`, local) was
+written from reading the source and the scanner inventory; the runs are below.
+
+### The 7 contracts
+
+Maintained callers of `tools/memory-proof/scratch.verus.rs`, bound by
+`scripts/scratch_callers.py` `SITES` to 18 unsafe-site and state rows of
+`src/scratch.rs` and `src/scratch/owned.rs` (the scratch summary on disk, whose
+source hashes equal `verify_scratch_slice.REVIEWED` and this tree).
+
+| Contract | `requires` | Rows |
+| --- | --- | ---: |
+| `scratch_prefix_caller` | `raw_valid(s), len<=s.cap` | 2 (`Scratch::as_slice`, `as_mut_slice`) |
+| `scratch_push_caller` | `raw_valid(s), s.cap==cap, len<=cap` | 1 (`Scratch::try_push`) |
+| `scratch_pop_caller` | `raw_valid(s), s.cap==cap, 0<len, len<=cap` | 2 (`Scratch::pop`) |
+| `scratch_truncate_caller` | `raw_valid(s), s.cap==cap, old<=cap` | 2 (`Scratch::truncate`) |
+| `scratch_copy_caller` | `raw_valid(s), s.cap==cap, len<=cap`, `raw_valid(source)`, `source.cap==count`, equal size and align, `source` and `s` disjoint | 6 (`Scratch::copy_admitted` 3, `try_extend_copy`; `ScratchBuf::copy_admitted` 2) |
+| `scratch_cloned_caller` | `start<=cap` | 2 (`Scratch::try_extend_cloned`, `ScratchBuf::try_extend_cloned`) |
+| `scratch_resize_init_caller` | `raw_valid(s), s.cap==cap, len<=cap` | 3 (`Scratch::try_resize_with_init`) |
+
+### Two owners, checked from the source and the scanner inventory
+
+| Owner | Kind | Words | Sites |
+| --- | --- | --- | --- |
+| `Scratch<'a, T>` (`src/scratch.rs`) | a distinct owner: `storage: &'a mut [MaybeUninit<T>]`, `len: Checked<usize>`, both private; no Vec | numeric invariant `len <= storage.len()` | 1 literal (`new`; `from_bytes` calls it), 6 writes of `len` (`try_push`, `pop`, `truncate`, `copy_admitted`, the loop of `try_resize_with_init`, `try_resize`), no borrow, pattern binding or swap of a word; `Rollback` lends the whole owner and its drop calls `truncate`. `storage` is written only by the literal. `scratch::owned` can name the private fields and does not |
+| `ScratchBuf<T, P, L>` (`src/scratch/owned.rs`) | a wrapper of one Vec word: `values: Vec<T, P, L>`, private, visible only in `scratch::owned` | the Vec invariant of the field | 6 literals (`new`, `try_with_capacity_in`, `try_with_capacity_and_limit_in`, `from_vec`, `try_clone`, `try_clone_in`); no write, lend, pattern binding or swap of `values`; the Vec words change only through Vec methods (auto-reference calls) |
+
+### Which contracts could move under the approved bases
+
+`raw_valid(s)` for `Scratch` is the validity of the caller's safe slice in the
+field `storage` (for `from_bytes`, a cast of a safe `&mut [u8]` to
+`MaybeUninit<u8>`, which has the same layout): exactly the trust item
+"compiler/core: the validity of safe references and slices". Rule B does not
+apply to it: there is no allocation to pair.
+
+| Contract | Under the approved rules | Reason |
+| --- | --- | --- |
+| `scratch_cloned_caller` | could move after a per-owner split: the `Scratch` row to `instantiated-kani` (`start<=cap` is exactly `{len}<={cap}`), the `ScratchBuf` row to rule A as a new caller requiring the expanded Vec invariant only | needs `Scratch` closed (not achieved, below) and `ScratchBuf` closed as a wrapper |
+| `scratch_prefix_caller`, `scratch_push_caller`, `scratch_truncate_caller`, `scratch_resize_init_caller` | stay stated | the owner invariant plus `raw_valid(s)` of a borrowed slice, a trust-boundary conjunct; no approved rule accepts an owner invariant together with a trust item (`trust-boundary` needs the whole premise to be one item, `instantiated-kani` the invariant alone, rule A (ii) only the allocation pairing) |
+| `scratch_pop_caller` | stays stated | as above, plus the local fact `0<len`, established by the `is_empty` guard inside `pop`; rule A discharges by a verified caller or a precondition stub of a product callee at the row, and the callees at the rows are `core` functions |
+| `scratch_copy_caller` | stays stated | as above for the storage; the source premises are the safe `&[T]` argument and its disjointness from the `&mut` storage: the same trust item, not a local fact |
+
+### Run: the Scratch closure harnesses and the loop contract
+
+Harnesses at `T = ()`, written in `src/scratch/closure_proofs.rs` (included by
+`src/scratch/proofs.rs`) and run alone with
+`RUSTFLAGS="--cfg jzap_loop_contracts" cargo kani --lib --exact --solver cadical -Z loop-contracts --harness .. -Z unstable-options --cbmc-args --object-bits 10`
+(Kani 0.68.0, CBMC 6.11.0). The helper `closure_scratch` builds an owner over a
+dangling `&mut [MaybeUninit<()>]` of any length and any length word and assumes
+only `len <= storage.len()`; each harness asserts the invariant and the
+unchanged storage (length and address) on every return.
+
+| Harness | Site | Result | Solver time |
+| --- | --- | --- | ---: |
+| `closure_constructor_establishes_the_invariant` | the `new` literal, every storage length | verified | 0.05 s |
+| `closure_push_preserves_the_invariant` | `try_push` | verified | 0.40 s |
+| `closure_pop_preserves_the_invariant` | `pop` | verified | 0.15 s |
+| `closure_truncate_preserves_the_invariant` | `truncate`, `clear` | verified | 0.17 s |
+| `closure_extend_copy_preserves_the_invariant` | `copy_admitted` through `try_extend_copy` and `try_extend_cloned`, a source of every length | verified | 1.6 s |
+| `closure_resize_preserves_the_invariant` | `try_resize` (zero-sized copy path) | verified | 0.32 s |
+| `loops::closure_resize_with_init_preserves_the_invariant` | the loop store of `try_resize_with_init`, under the loop contract | **failed** | 5.6 s |
+| `loops::closure_resize_callers_preserve_the_invariant` | the same loop through `try_resize` and `try_extend_cloned` of a zero-sized type without a copy witness | **failed** | 13.8 s |
+
+The loop store needs the loop to run without a bound, so the approved
+`cfg(kani)` attribute was added to the product loop in the working tree:
+
+```
+#[cfg_attr(all(kani, jzap_loop_contracts), kani::loop_invariant(original <= guard.owner.len() && guard.owner.len() <= new_len))]
+```
+
+(the form of `Vec::try_resize_with_init`). Results of the loop harness:
+
+| Variant | Result |
+| --- | --- |
+| the attribute above | `__CPROVER_contracts_car_set_insert` fails ("ptr NULL or writable up to size", "CAR size is less than __CPROVER_max_malloc_size"); the exit assertions on the storage and the invariant fail (the inferred write set covers the slice length) |
+| with `&& guard.owner.capacity() == on_entry(guard.owner.capacity())` | the exit assertions pass; the two instrumentation checks still fail. The trace of the second (`--trace --property`) builds write-set targets at `NULL + 8` and `NULL + 16` on the early-return path |
+| the same, with an experimental `kani::assume(len < new_len && new_len <= cap)` in the harness (not admissible, to isolate the path) | the instrumentation checks still fail; the trace builds targets from pointers to an invalid object (`INVALID-1023`) at loop entry |
+| disposable copy: the first attribute, loop body taking the slot by `NonNull::new_unchecked(guard.owner.storage.as_mut_ptr().add(index).cast())` instead of `storage.get_mut(index).ok_or(..)?` | no instrumentation failure; the exit assertions fail (the slice length is not framed) |
+| disposable copy: that body and the `capacity() == on_entry(..)` attribute, no assumption | both loop harnesses verified (5.7 s, 18.2 s) |
+
+So the instrumentation failure follows the shape of the product loop body (the
+`get_mut(..).ok_or(..)?` form; the comparison is between the third and fourth
+rows above, the same attribute with only the body changed). The working-tree
+changes were reverted; the harness file, the disposable diff and the logs are
+kept locally under `target/verification/i16/unit8/`. No machine-code
+comparison was made: no product change is kept.
+
+### Not done
+
+Stopped before: `OWNERS['Scratch']` and `WRAPPERS['ScratchBuf']` in
+`scripts/owner_closure.py`, the ScratchBuf constructor harnesses, the
+per-owner split of `scratch_cloned_caller`, any status move, the registration
+of closure harnesses and their controls in `scripts/verify_source.py`, the
+exact-name selection of the four scratch model harnesses (needed before any
+harness is added under `scratch::proofs::`, which `verify_scratch_slice.py`
+and `verify.py` select by prefix with a pinned count of 4), and the checks of
+task step 4 (none was needed: no committed file other than this document
+changed).
+
+### Row counts
+
+Computed as in unit 7 (`counts.py`, local copy
+`target/verification/i16/unit8/counts/counts.py`, before with
+`premise_status.py` of `8d4b2be`, after with this tree, the same bindings on
+disk): identical, as no script or binding changed.
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| solver-and-source-connected | 105 | 105 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | 37 | 37 |
+| trust-boundary | 0 | 0 |
+| premise-stated-not-proved | 983 | 983 |
+| unproved | 18 | 18 |
+| total | 1,181 | 1,181 |
+
+The scratch summary on disk is from a run without `--kani`, so the four rows
+bound to the two bounded scratch scenarios count as `unproved` here (the
+bindings-only artifact noted in unit 1 step 9).
+
+### Decisions for the owner
+
+1. The `Scratch` loop store. Options: (a) a change of the loop body of
+   `Scratch::try_resize_with_init` (the disposable form above removes the
+   `get_mut` bounds check, so it changes behavior and machine code and is not
+   proof-only); (b) another Kani or CBMC version; (c) accept the site as
+   stated, leaving `Scratch` not closed. Without one of them no `Scratch` row
+   can move.
+2. A rule for a conjunct that is exactly the core-semantics trust item (a safe
+   slice field or argument: `raw_valid` of borrowed storage, the source of a
+   copy and its disjointness) beside a closed owner invariant. With it and (1),
+   `scratch_prefix_caller`, `scratch_push_caller`, `scratch_truncate_caller`,
+   `scratch_resize_init_caller` and the `Scratch` rows of
+   `scratch_copy_caller` would be candidates; `scratch_pop_caller` would also
+   need a discharge of `0<len` by a guard inside the function.
+3. Whether to proceed with the `ScratchBuf` wrapper and the split of
+   `scratch_cloned_caller` alone (the `ScratchBuf` row, 1 row) before (1) is
+   decided.

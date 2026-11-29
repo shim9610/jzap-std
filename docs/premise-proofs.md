@@ -206,7 +206,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
-| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Stopped (below): borrowed `Scratch` is a distinct owner, `ScratchBuf` a wrapper of its one Vec word. The `Scratch` closure does not close: the approved `cfg(kani)` loop invariant on `try_resize_with_init` fails in Kani's write-set instrumentation; it verifies in a disposable copy only with a changed loop body. No product file changed and no contract changed status. Six of the 7 rest on `raw_valid` of a borrowed slice (the core-semantics trust item) beside the owner invariant, which no approved rule accepts |
+| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Stopped (below): borrowed `Scratch` is a distinct owner, `ScratchBuf` a wrapper of its one Vec word. The `Scratch` closure does not close: the approved `cfg(kani)` loop invariant on `try_resize_with_init` fails in Kani's write-set instrumentation; it verifies in a disposable copy only with a changed loop body, and a harness-side stub of `get_mut` (approved 2026-11-29) does not change that; no newer Kani or CBMC exists. No product file changed and no contract changed status. Six of the 7 rest on `raw_valid` of a borrowed slice (the core-semantics trust item) beside the owner invariant, which no approved rule accepts |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Not started |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
 
@@ -2484,3 +2484,63 @@ bindings-only artifact noted in unit 1 step 9).
 3. Whether to proceed with the `ScratchBuf` wrapper and the split of
    `scratch_cloned_caller` alone (the `ScratchBuf` row, 1 row) before (1) is
    decided.
+
+### Continuation (owner decisions of 2026-11-29): the harness-side stub, stopped again
+
+The owner approved the three decisions on 2026-11-29 ("추천대로"), without
+option (a) (the raw-pointer loop body). Step 1 was a stub of
+`<[MaybeUninit<T>]>::get_mut` in the loop harnesses only (`-Z stubbing`), with
+core's documented semantics, under the approved `cfg(kani)` loop attribute
+`original <= guard.owner.len() && guard.owner.len() <= new_len && guard.owner.capacity() == on_entry(guard.owner.capacity())`
+in the working tree. The closure still does not close, so work stopped before
+steps 2 and 3 (the trust-conjunct rule and the ScratchBuf wrapper). No product
+file, script or status changed; the working-tree changes were reverted.
+
+The stub (the shape Kani 0.68 accepts for an inherent method of a generic
+impl: an associated function of a generic impl, so that its generics are an
+impl `T` and a method `I`):
+
+```rust
+struct SliceStub<T>(core::marker::PhantomData<T>);
+impl<T> SliceStub<T> {
+    fn get_mut<I>(slice: &mut [T], index: I) -> Option<&mut I::Output>
+    where
+        I: core::slice::SliceIndex<[T]>,
+    {
+        assert!(core::mem::size_of::<I>() == core::mem::size_of::<usize>());
+        let index: usize = unsafe { core::mem::transmute_copy(&index) };
+        let found: Option<&mut T> = if index < slice.len() {
+            Some(unsafe { &mut *slice.as_mut_ptr().add(index) })
+        } else {
+            None
+        };
+        unsafe { core::mem::transmute_copy(&core::mem::ManuallyDrop::new(found)) }
+    }
+}
+// on the harness: #[kani::stub(<[MaybeUninit<()>]>::get_mut, SliceStub::get_mut)]
+```
+
+| Attempt | Result |
+| --- | --- |
+| `#[kani::stub(<usize as core::slice::SliceIndex<[MaybeUninit<()>]>>::get_mut, ..)]` (the trait impl that core's `get_mut` calls) | Kani compiler panic: "Instance ... slice::index::{impl#2}::get_mut ... needs further instantiation" |
+| `core::slice::<impl [T]>::get_mut` | refused by the attribute parser ("not a path") |
+| `<[MaybeUninit<()>]>::get_mut` with a free generic function | refused: "Cannot stub ... Expected type `&mut [T]` for parameter 1, but found `&mut [T]`" |
+| the same with `SliceStub::get_mut` above, the index checked by `type_name` | stub applied; four new "Check that .. is assignable" failures (locals of the string comparison inside the loop) and the two write-set instrumentation failures |
+| `SliceStub::get_mut` as above (index checked by size) | stub applied; still `__CPROVER_contracts_car_set_insert` "ptr NULL or writable up to size" and "CAR size is less than __CPROVER_max_malloc_size" (5.5 s) |
+| diagnostic, disposable copy only: the stub, and `let Some(cell) = .. .get_mut(index) else { return Err(..) };` in place of `.ok_or(..)?` | the same two failures |
+
+The only variant that verified is the disposable raw-pointer body (above),
+which has no `Option<&mut MaybeUninit<T>>` local in the loop; the stub removes
+core's body of `get_mut` but not that local, and the let-else diagnostic
+removes `ok_or` but not that local. That the local is the cause is the
+difference between these runs, not a trace of the write-set construction.
+
+A newer verifier could not be tried: the latest tags are `kani-0.68.0` and
+`cbmc-6.11.0` (`git ls-remote` of both repositories on 2026-11-29; crates.io
+`kani-verifier` 0.68.0), the versions in use.
+
+The stub harness file and the logs are kept locally
+(`target/verification/i16/unit8/kept/closure_proofs_stub.rs`,
+`target/verification/i16/unit8/alone/s1.log` to `s7.log`, `kept/e4-letelse-stub.log`).
+Row counts are unchanged from the table above (no script, binding or status
+changed).

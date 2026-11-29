@@ -1377,11 +1377,53 @@ class VeriFastTests(unittest.TestCase):
         controls=json.loads((proof/'controls.json').read_text())
         self.assertTrue({'refinement','verifast','strip','identity'}<={c for row in controls for c in row['expect']})
 
+    def test_drop_lines_pin_each_range_and_require_a_cfg_attribute(self):
+        import hashlib
+        product='fn a() {}\n#[cfg(x)]\nfn b() {}\nfn c() {}\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp,manifest=self.fixture(tmp,'fn a() {}\nfn c() {}\n',product=product)
+            drop={'lines':[2,3],'sha256':hashlib.sha256(b'#[cfg(x)]\nfn b() {}\n').hexdigest()}
+            manifest['modules'][0]['original']={'kind':'product-drop-lines','drop':[drop]}
+            self.assertEqual(self.vf.original_side(manifest['modules'][0],tmp),b'fn a() {}\nfn c() {}\n')
+            drop['sha256']='0'*64
+            with self.assertRaises(self.vf.CheckError):self.vf.original_side(manifest['modules'][0],tmp)
+            drop.update(lines=[3,3],sha256=hashlib.sha256(b'fn b() {}\n').hexdigest())
+            with self.assertRaises(self.vf.CheckError):self.vf.original_side(manifest['modules'][0],tmp)
+
+    def test_rewrite_must_equal_the_listed_edits(self):
+        product="fn f(x: usize) {\n    g(x);\n}\nimpl Drop for S<'_> {}\n"
+        verified="fn f(x: usize) //@ req true;\n{\n    unsafe { g(x) };\n}\nimpl<'a> Drop for S<'a> {}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp,manifest=self.fixture(tmp,verified,product=product)
+            module=manifest['modules'][0]
+            module['desugar']=[{'old':"impl Drop for S<'_> {",'new':"impl<'a> Drop for S<'a> {"}]
+            module['verified']={'kind':'rewrite','stored':'verified/m.rs','edits':[{'old':'    g(x);\n','new':'    unsafe { g(x) };\n'}]}
+            sides=self.vf.assemble(tmp/'out',manifest,product_root=tmp,proof=tmp/'proof')
+            self.assertIn("impl<'a> Drop",sides['desugared']['m.rs'].decode())
+            self.assertTrue(self.vf.check_strip(manifest,sides)['m.rs']['passed'])
+            module['verified']['edits']=[]
+            self.assertFalse(self.vf.check_strip(manifest,sides)['m.rs']['passed'])
+
+    def test_budget_manifest_is_complete(self):
+        proof=ROOT/'tools/verifast/proofs/budget'
+        manifest=self.vf.load_manifest(proof)
+        self.assertEqual(manifest['trusted_lemmas'],[])
+        self.assertNotIn('-allow_assume',manifest['verifast_flags'])
+        for module in manifest['modules']:
+            self.assertFalse((proof/module['path']).exists(),'no copies of product files beside the manifest')
+        classes={f['class'] for f in manifest['functions']}
+        self.assertLessEqual(classes,{'verified','verified-rewrite-refined','skipped-specless','not-compiled'})
+        self.assertTrue(all(bool(f.get('vf_name'))==f['class'].startswith('verified') for f in manifest['functions']))
+        controls=json.loads((proof/'controls.json').read_text())
+        self.assertTrue({'refinement','verifast','strip','identity','mir','autotrait'}<={c for row in controls for c in row['expect']})
+
     def test_verifast_check_is_local_and_outside_the_profiles(self):
         from verify import QUICK
         self.assertNotIn('verifast',FULL);self.assertNotIn('verifast',QUICK)
         job=plan('all',['verifast'],ROOT/'target/probe')[0]
         self.assertEqual(job['command'][1],'tools/verifast/check.py');self.assertTrue((ROOT/job['command'][1]).is_file())
+        self.assertEqual(job['command'][-4:],['--proof','capacity','--proof','budget'])
+        self.assertEqual(plan('budget',['verifast'],ROOT/'target/probe')[0]['command'][-2:],['--proof','budget'])
         with self.assertRaises(ValueError):plan('btree',['verifast'],ROOT/'target/probe')
 
 

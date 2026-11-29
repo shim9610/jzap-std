@@ -1,6 +1,6 @@
 --- a/bin/rust/prelude.rsspec
 +++ b/bin/rust/prelude.rsspec
-@@ -37,6 +37,13 @@
+@@ -37,6 +37,30 @@
      req <(T1, T2, T3, T4)>.own(t, v);
      ens <T1>.own(t, v.0) &*& <T2>.own(t, v.1) &*& <T3>.own(t, v.2) &*& <T4>.own(t, v.3);
  
@@ -11,12 +11,44 @@
 +    req <T1>.own(t, v.0) &*& <T2>.own(t, v.1);
 +    ens <(T1, T2)>.own(t, v);
 +
++// JZAP-OVERLAY (trusted axiom; not in the VeriFast 26.10 prelude). The variance obligation of a
++// struct with a lifetime parameter casts each usize field with `upcast`; usize has no lifetime
++// or type parameter, so the cast is the identity. Needed by Reservation_own_mono and
++// Charge_own_mono (src/budget.rs). VeriFast does not prove it.
++lem upcast_usize(x: usize);
++    req true;
++    ens upcast::<usize, usize>(x) == x;
++
++// JZAP-OVERLAY (trusted axiom; aliasing model). A value of type &'a T is created by create_ref or
++// by a reborrow, and both leave it initialized for 'a; VeriFast 26.10's generated specification
++// of a `&'a T` parameter omits this fact, so a safe method cannot pass `self` on to another
++// `&self` method (the implicit reborrow requires it). Used only in the safety proof of
++// MemoryBudget::reserve (src/budget.rs), which calls self.available(). VeriFast does not prove it.
++lem shared_ref_param_initialized<T>(k: lifetime_t, t: thread_id_t, l: *T);
++    req [_](<T>.share(k, t, l));
++    ens [_]frac_borrow(k, ref_initialized_(l));
++
  lem close_tuple_4_own<T1, T2, T3, T4>(t: thread_id_t, v: (T1, T2, T3, T4));
      req <T1>.own(t, v.0) &*& <T2>.own(t, v.1) &*& <T3>.own(t, v.2) &*& <T4>.own(t, v.3);
      ens <(T1, T2, T3, T4)>.own(t, v);
 --- a/bin/rust/std/lib.rsspec
 +++ b/bin/rust/std/lib.rsspec
-@@ -188,6 +188,25 @@
+@@ -179,6 +179,14 @@
+         //@ ens result == self * other;
+         //@ on_unwind_ens false;
+         
++        // JZAP-OVERLAY (trusted; not in the VeriFast 26.10 std specs). usize::wrapping_add is
++        // called by arithmetic::bounded::wrapping_add. The postcondition restates the documented
++        // core semantics for the non-wrapping case; VeriFast does not check it.
++        fn wrapping_add(self: usize, other: usize) -> usize;
++        //@ req true;
++        //@ ens if self + other <= usize::MAX { result == self + other } else { true };
++        //@ on_unwind_ens false;
++
+         fn wrapping_sub(self: usize, other: usize) -> usize;
+         //@ req true;
+         //@ ens result == wrapping_sub_usize(self, other);
+@@ -188,6 +196,25 @@
          //@ req true;
          //@ ens result == (if self < other { 0 } else { self - other });
          //@ on_unwind_ens false;
@@ -42,7 +74,69 @@
          
      }
      
-@@ -1064,6 +1083,14 @@
+@@ -416,8 +443,13 @@
+     //@ ens thread_token(t);
+     //@ on_unwind_ens thread_token(t);
+     
++    // JZAP-OVERLAY (trusted; weakens the shipped `<T>.own(t, value)` requirement). forget runs no
++    // code on its argument and neither reads nor writes through it, so it needs no ownership of
++    // it. Needed because Reservation::commit and Charge::retain forget a token whose accounting
++    // the proof has already moved; with the shipped spec the moved token would have to be
++    // returned to forget. VeriFast does not check it.
+     fn forget<T>(value: T);
+-    //@ req thread_token(?t) &*& <T>.own(t, value);
++    //@ req thread_token(?t);
+     //@ ens thread_token(t);
+     //@ on_unwind_ens false;
+     
+@@ -923,6 +955,46 @@
+ 
+     struct Cell<T>;
+ 
++    /*@
++
++    // JZAP-OVERLAY (trusted; not in the VeriFast 26.10 std specs, where Cell<T> is opaque).
++    // Cell<T> is repr(transparent) over UnsafeCell<T>: Cell_value is the value it holds, its
++    // ownership is that of the value, and a shared reference to it needs no initialization
++    // (VeriFast already treats a shared reference to an UnsafeCell this way). Needed by the
++    // budget ledger (src/budget.rs). VeriFast does not check these.
++    fix Cell_value<T>(c: Cell<T>) -> T;
++
++    lem close_Cell_own<T>(t: thread_id_t, c: Cell<T>);
++        req <T>.own(t, Cell_value(c));
++        ens <Cell<T>>.own(t, c);
++
++    lem init_ref_Cell<T>(p: *Cell<T>);
++        req ref_init_perm(p, ?x);
++        ens ref_initialized(p);
++
++    @*/
++
++    impl<T> Cell<T> {
++
++        // JZAP-OVERLAY (trusted). Cell::new, Cell::get and Cell::set restate the documented
++        // core semantics; get and set act on the place the shared reference was derived from.
++        fn new(value: T) -> Cell<T>;
++        //@ req true;
++        //@ ens Cell_value(result) == value;
++        //@ on_unwind_ens false;
++
++        fn get<'a>(self: &'a Cell<T>) -> T;
++        //@ req [?f](*ref_origin(self) |-> ?c);
++        //@ ens [f](*ref_origin(self) |-> c) &*& result == Cell_value(c);
++        //@ on_unwind_ens false;
++
++        fn set<'a>(self: &'a Cell<T>, val: T);
++        //@ req *ref_origin(self) |-> ?c;
++        //@ ens *ref_origin(self) |-> ?c1 &*& Cell_value(c1) == val;
++        //@ on_unwind_ens false;
++
++    }
++
+ }
+ 
+ mod alloc {
+@@ -1064,6 +1136,14 @@
          @*/
          //@ on_unwind_ens false;
  
@@ -57,7 +151,7 @@
          fn repeat_packed<'a>(self: &'a Layout, n: usize) -> std::result::Result<Layout, LayoutError>;
          //@ req [?f](*self |-> ?l);
          /*@
-@@ -1652,7 +1679,11 @@
+@@ -1652,7 +1732,11 @@
          fn from_residual(residual: std::result::Result<std::convert::Infallible, E>) -> std::result::Result<T, F>;
          //@ req residual == std::result::Result::Err(?e0) &*& <E>.own(?t, e0);
          //@ ens result == std::result::Result::Err(?e1) &*& <F>.own(t, e1);

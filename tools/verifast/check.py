@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""Auxiliary VeriFast check of the Capacity subset crate (local only).
+"""Auxiliary VeriFast checks of the subset crates under proofs/ (local only).
 
-Steps, all required (exit status 1 on any failure):
+Proofs: capacity (Capacity<T> and layout::array) and budget (the local budget ledger).
+Steps per proof, all required (exit status 1 on any failure):
   setup     fresh unpack of the pinned VeriFast release with the trusted overlay
-  assemble  original and verified subset crates under target/verification/verifast/
-            from the current src/ and the stored annotated/rewritten files
+  assemble  original, desugared (budget only) and verified subset crates under
+            target/verification/verifast/<proof>/ from the current src/ and the stored files
   identity  every product file equals its pinned sha256; original-side files are
             the product bytes (or the pinned cut of them)
   strip     every annotations-only file equals its original side once VeriFast
-            comments (/*@ ... @*/, //@ ...) are removed, compared token by token
+            comments (/*@ ... @*/, //@ ...) are removed, compared token by token; a
+            rewrite with an `edits` list equals its desugared side with those edits
   inventory every `fn` of the subset is classified in the manifest
+  mir       (desugar only) the original and desugared crates have identical MIR
+  autotrait (budget only) the stable product toolchain confirms the negative impls
   verifast  VeriFast on the verified crate
-  refine    the refinement checker, original -> verified
-  kani      the Kani spec harnesses of layout::array on an assembled product copy
+  refine    the refinement checker, original (or desugared) -> verified
+  kani      (capacity only) the Kani spec harnesses of layout::array
   controls  negative controls; each must be rejected by the named check
 
 This is supplementary evidence. It does not change any certificate disposition
@@ -23,7 +27,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PROOF = HERE / 'proofs' / 'capacity'
+PROOFS = HERE / 'proofs'
+PROOF = PROOFS / 'capacity'
+PROOF_NAMES = ('capacity', 'budget')
 OUT_DEFAULT = ROOT / 'target' / 'verification' / 'verifast'
 # Exactly the flags of the evaluation spikes; -verbose 1 only adds the per-function log.
 VERIFAST_FLAGS = ['-skip_specless_fns', '-allow_assume', '-allow_dead_code']
@@ -203,7 +209,38 @@ def original_side(module, product_root):
         if sha256_bytes(b''.join(lines[last:])) != spec['dropped_sha256']:
             raise CheckError(f'{module["product"]}: the dropped part changed; re-review the cut')
         return b''.join(lines[:last])
+    if spec['kind'] == 'product-drop-lines':
+        lines = data.splitlines(keepends=True)
+        keep = [True] * len(lines)
+        previous = 0
+        for drop in spec['drop']:
+            first, last = drop['lines']
+            if not previous < first <= last <= len(lines):
+                raise CheckError(f'{module["product"]}: dropped ranges must be ordered and inside the file')
+            if not lines[first - 1].lstrip().startswith(b'#[cfg('):
+                raise CheckError(f'{module["product"]}:{first}: a dropped range must start with a #[cfg(..)] attribute')
+            if sha256_bytes(b''.join(lines[first - 1:last])) != drop['sha256']:
+                raise CheckError(f'{module["product"]}:{first}-{last}: the dropped lines changed; re-review the cut')
+            keep[first - 1:last] = [False] * (last - first + 1)
+            previous = last
+        return b''.join(line for line, kept in zip(lines, keep) if kept)
     raise CheckError('unknown original kind ' + spec['kind'])
+
+
+def apply_edits(text, edits, what):
+    """Apply exact, unique textual replacements (the manifest's desugar or rewrite edits)."""
+    for edit in edits:
+        if text.count(edit['old']) != 1:
+            raise CheckError(f'{what}: edit anchor not unique: {edit["old"][:60]!r}')
+        text = text.replace(edit['old'], edit['new'])
+    return text
+
+
+def desugared_side(module, product_root):
+    data = original_side(module, product_root)
+    if module.get('desugar'):
+        data = apply_edits(data.decode(), module['desugar'], module['product'] + ' desugar').encode()
+    return data
 
 
 def verified_side(module, product_root, proof):
@@ -215,17 +252,22 @@ def verified_side(module, product_root, proof):
     raise CheckError('unknown verified kind ' + spec['kind'])
 
 
+def has_desugar(manifest):
+    return any(module.get('desugar') for module in manifest['modules'])
+
+
 def assemble(out, manifest, product_root=ROOT, proof=PROOF):
-    """Write out/original/src and out/verified/src; return {side: {path: bytes}}."""
+    """Write out/<side>/src for original, desugared (if any) and verified; return {side: {path: bytes}}."""
     sides = {}
-    for side in ('original', 'verified'):
+    makers = {'original': original_side, 'desugared': desugared_side,
+              'verified': lambda m, r: verified_side(m, r, proof)}
+    for side in ('original',) + (('desugared',) if has_desugar(manifest) else ()) + ('verified',):
         base = out / side / 'src'
         if base.parent.exists():
             shutil.rmtree(base.parent)
         files = {manifest['root']['path']: (proof / manifest['root']['stored']).read_bytes()}
         for module in manifest['modules']:
-            files[module['path']] = (original_side if side == 'original' else
-                                     lambda m, r: verified_side(m, r, proof))(module, product_root)
+            files[module['path']] = makers[side](module, product_root)
         for rel, data in files.items():
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             (base / rel).write_bytes(data)
@@ -265,6 +307,17 @@ def check_strip(manifest, sides):
         same = annotation_only_equal(verified, original)
         if kind == 'annotations-only':
             results[module['path']] = dict(kind=kind, passed=same, detail=None if same else first_difference(verified, original))
+        elif module['verified'].get('edits') is not None:
+            # The rewrite must be exactly the listed edits of the desugared side.
+            base = sides.get('desugared', sides['original'])[module['path']].decode()
+            try:
+                expected = apply_edits(base, module['verified']['edits'], module['product'] + ' rewrite')
+                exact = annotation_only_equal(verified, expected)
+                detail = None if exact else first_difference(verified, expected)
+            except CheckError as error:
+                exact, detail = False, str(error)
+            results[module['path']] = dict(kind=kind, passed=exact, code_differs=True, edits=len(module['verified']['edits']),
+                                           detail=detail or 'listed edits only; connected by the refinement checker')
         else:
             results[module['path']] = dict(kind=kind, passed=True, code_differs=not same,
                                            detail='code rewrite; connected by the refinement checker')
@@ -274,7 +327,8 @@ def check_strip(manifest, sides):
 def check_inventory(manifest, sides):
     errors, listed = [], {}
     for entry in manifest['functions']:
-        listed[(entry['file'], entry['name'])] = entry['count']
+        key = (entry['file'], entry['name'])
+        listed[key] = listed.get(key, 0) + entry['count']
     found = {}
     for path, data in sides['original'].items():
         if path == manifest['root']['path']:
@@ -316,10 +370,11 @@ def run(cmd, cwd, log, timeout=1800, env=None):
 
 
 def run_verifast(bindir, crate, manifest, log):
-    cmd = [str(bindir / 'verifast'), *VERIFAST_FLAGS, '-verbose', '1', '-rustc_args', manifest['rustc_args'], 'src/lib.rs']
+    cmd = [str(bindir / 'verifast'), *manifest.get('verifast_flags', VERIFAST_FLAGS), '-verbose', '1',
+           '-rustc_args', manifest['rustc_args'], 'src/lib.rs']
     code, text, wall = run(cmd, crate, log)
     match = re.search(r'^0 errors found \((\d+) statements verified\)', text, re.M)
-    functions = sorted(set(re.findall(r"^\s*[\d.]+s: src/[^:]*: Verifying function '([^']+)'", text, re.M)))
+    functions = sorted(set(re.findall(r"^\s*[\d.]+s: src/[^:]*: Verifying function '(.+)'\s*$", text, re.M)))
     return dict(command=cmd, cwd=str(crate), exit=code, passed=code == 0 and match is not None,
                 statements=int(match.group(1)) if match else None, functions=functions, wall_seconds=wall,
                 log=str(log), error=None if match else next((l for l in text.splitlines() if re.search(r'\): error: ', l)),
@@ -331,8 +386,47 @@ def run_refinement(bindir, original, verified, manifest, log):
            str(original / 'src' / 'lib.rs'), str(verified / 'src' / 'lib.rs')]
     code, text, wall = run(cmd, original.parent, log)
     passed = code == 0 and 'No refinement errors found' in text
+    lines = [l for l in text.splitlines() if l.strip()]
+    error = next((l for l in lines if 'Fatal error' in l or 'error' in l.lower() and 'warning' not in l.lower()), lines[0] if lines else '')
     return dict(command=cmd, exit=code, passed=passed, wall_seconds=wall, log=str(log),
-                error=None if passed else next((l for l in text.splitlines() if l.strip()), '')[:300])
+                error=None if passed else error[:300])
+
+
+def rustc_cfg_args(manifest):
+    """The rustc arguments of the manifest as an argument list (quotes kept, as VeriFast passes them)."""
+    return manifest['rustc_args'].split()
+
+
+def mir_text(toolchain, crate, manifest, log):
+    """MIR of a subset crate, with the source spans of impl blocks (which shift when a header is desugared) removed."""
+    cmd = ['rustc', '+' + toolchain, *rustc_cfg_args(manifest), '--crate-type', 'lib', '-Zunpretty=mir',
+           '-o', str(log.with_suffix('.mir')), str(crate / 'src' / 'lib.rs')]
+    code, text, wall = run(cmd, crate, log)
+    if code != 0:
+        return None, cmd, wall
+    mir = log.with_suffix('.mir').read_text()
+    return re.sub(r'<impl at [^>]*>', '<impl>', mir.replace(str(crate) + '/', '')), cmd, wall
+
+
+def check_mir(out, manifest, log_dir, desugared=None):
+    toolchain = manifest['mir_toolchain']
+    original, cmd, wall0 = mir_text(toolchain, out / 'original', manifest, log_dir / 'mir-original.log')
+    desugared_mir, _, wall1 = mir_text(toolchain, desugared or out / 'desugared', manifest, log_dir / 'mir-desugared.log')
+    same = original is not None and desugared_mir is not None and original == desugared_mir
+    return dict(command=cmd, passed=same, functions=original.count('\nfn ') if original else None,
+                wall_seconds=round(wall0 + wall1, 2), error=None if same else 'MIR differs or a crate did not compile')
+
+
+def check_autotrait(out, manifest, log_dir, control=False):
+    probe = manifest['autotrait_probe']
+    cmd = ['rustc', '+' + probe['toolchain'], *rustc_cfg_args(manifest), '--cfg', probe['cfg'],
+           *(['--cfg', probe['control_cfg']] if control else []),
+           '--crate-type', 'lib', '--emit=metadata', '-o', str(log_dir / ('autotrait-control.rmeta' if control else 'autotrait.rmeta')),
+           str(out / 'original' / 'src' / 'lib.rs')]
+    log = log_dir / ('autotrait-control.log' if control else 'autotrait.log')
+    code, text, wall = run(cmd, out / 'original', log)
+    return dict(command=cmd, passed=code == 0, facts=probe['facts'], wall_seconds=wall, log=str(log),
+                error=None if code == 0 else next((l for l in text.splitlines() if l.startswith('error')), 'compile error'))
 
 
 def assemble_kani_crate(out, product_root=ROOT):
@@ -394,8 +488,9 @@ def write_crate(base, files):
     return base
 
 
-def run_controls(out, manifest, sides, bindir, log_dir):
-    controls = json.loads((PROOF / 'controls.json').read_text())
+def run_controls(out, manifest, sides, bindir, log_dir, proof=PROOF):
+    controls = json.loads((proof / 'controls.json').read_text())
+    refine_base = out / ('desugared' if 'desugared' in sides else 'original')
     results = []
     for control in controls:
         name = control['name']
@@ -415,21 +510,38 @@ def run_controls(out, manifest, sides, bindir, log_dir):
                 raise CheckError(f'control anchor not unique in {edit["path"]}')
             target.write_text(text.replace(edit['old'], edit['new']))
             assembled = out / 'controls' / name / 'assembled'
-            assemble(assembled, manifest, product_root=temp)
-            errors = check_identity(assembled, manifest, product_root=temp)
+            try:
+                assemble(assembled, manifest, product_root=temp, proof=proof)
+                errors = check_identity(assembled, manifest, product_root=temp)
+            except CheckError as error:
+                errors = [str(error)]
             row['identity'] = dict(passed=not errors, errors=errors)
+        elif control.get('desugar_edit'):
+            # Change the desugared side only; the MIR comparison must fail.
+            files = mutate(sides['desugared'], control['file'], control['old'], control['new'])
+            crate = write_crate(out / 'controls' / name / 'desugared', files)
+            mir = check_mir(out, manifest, log_dir, desugared=crate)
+            row['mir'] = dict(passed=mir['passed'], error=mir['error'])
+        elif control.get('autotrait'):
+            row['autotrait'] = check_autotrait(out, manifest, log_dir, control=True)
         else:
             files = mutate(sides['verified'], control['file'], control['old'], control['new'])
             crate = write_crate(out / 'controls' / name / 'verified', files)
             if 'strip' in control['expect']:
                 module = next(m for m in manifest['modules'] if m['path'] == control['file'])
-                same = annotation_only_equal(files[control['file']].decode(), sides['original'][control['file']].decode())
-                row['strip'] = dict(passed=same and module['verified']['kind'] == 'annotations-only')
+                if module['verified'].get('edits') is not None:
+                    expected = apply_edits(sides.get('desugared', sides['original'])[control['file']].decode(),
+                                           module['verified']['edits'], control['file'])
+                    same = annotation_only_equal(files[control['file']].decode(), expected)
+                else:
+                    same = (annotation_only_equal(files[control['file']].decode(), sides['original'][control['file']].decode())
+                            and module['verified']['kind'] == 'annotations-only')
+                row['strip'] = dict(passed=same)
             if 'verifast' in control['expect']:
                 vf = run_verifast(bindir, crate, manifest, log_dir / f'control-{name}-verifast.log')
                 row['verifast'] = dict(passed=vf['passed'], error=vf['error'], log=vf['log'])
             if 'refinement' in control['expect']:
-                rc = run_refinement(bindir, out / 'original', crate, manifest, log_dir / f'control-{name}-refinement.log')
+                rc = run_refinement(bindir, refine_base, crate, manifest, log_dir / f'control-{name}-refinement.log')
                 row['refinement'] = dict(passed=rc['passed'], error=rc['error'], log=rc['log'])
         row['rejected'] = all(not row[check]['passed'] for check in control['expect'])
         results.append(row)
@@ -450,14 +562,79 @@ def tool_versions(bindir):
 
 
 def overlay_items():
-    items = []
+    items, previous = [], ''
     for line in (HERE / 'std-spec-overlay.patch').read_text().splitlines():
-        m = re.match(r'^\+\s*(fn|lem)\s+(\w+)', line)
+        m = re.match(r'^\+\s*(fn|lem|fix)\s+(\w+)', line)
         if m:
-            items.append(('axiom ' if m.group(1) == 'lem' else 'spec of ') + m.group(2))
+            items.append({'lem': 'axiom ', 'fn': 'spec of ', 'fix': 'uninterpreted function '}[m.group(1)] + m.group(2))
         elif re.match(r'^\+\s*//@ on_unwind_ens typeid', line):
             items.append('from_residual: on_unwind_ens true replaced by typeid(E) != typeid(F)')
+        elif line.startswith('+') and previous.startswith('-') and 'own(t, value)' in previous:
+            items.append('forget: the <T>.own(t, value) requirement removed')
+        previous = line
     return items
+
+
+def check_proof(name, out, bindir, record, summary):
+    """All checks of one proof directory; results are recorded as '<name>:<check>'."""
+    proof = PROOFS / name
+    logs = out / 'logs'
+    logs.mkdir(parents=True)
+    rec = lambda check, ok, **data: record(name + ':' + check, ok, **data)
+    manifest = load_manifest(proof)
+    summary.setdefault('proofs', {})[name] = section = dict(
+        verifast_flags=dict(flags=manifest.get('verifast_flags', VERIFAST_FLAGS) + ['-verbose', '1'],
+                            rustc_args=manifest['rustc_args']))
+    sides = assemble(out, manifest, proof=proof)
+    rec('assemble', True, **{side: str(out / side) for side in sides})
+    errors = check_identity(out, manifest)
+    rec('identity', not errors, errors=errors)
+    strip = check_strip(manifest, sides)
+    rec('strip', all(r['passed'] for r in strip.values()), files=strip)
+    errors = check_inventory(manifest, sides)
+    rec('inventory', not errors, errors=errors)
+    errors = check_trusted_lemmas(manifest, sides)
+    rec('trusted-lemmas', not errors, errors=errors)
+    if 'desugared' in sides:
+        mir = check_mir(out, manifest, logs)
+        rec('mir-desugar', mir['passed'], **mir)
+    if manifest.get('autotrait_probe'):
+        probe = check_autotrait(out, manifest, logs)
+        rec('autotrait', probe['passed'], **probe)
+    vf = run_verifast(bindir, out / 'verified', manifest, logs / 'verifast.log')
+    entries = manifest['functions'] + manifest.get('root_functions', [])
+    expected = {f['vf_name'] for f in entries if f.get('vf_name')}
+    declared = set()
+    for data in sides['verified'].values():
+        for kind, body in lex(data.decode()):
+            if is_annotation(kind, body):
+                declared |= set(re.findall(r'\blem(?:_auto)?\s+([A-Za-z_][\w:]*)', body))
+    unexpected = [f for f in vf['functions'] if f not in expected and f.split('::')[-1] not in
+                  {d.split('::')[-1] for d in declared} and not GENERATED_LEMMA.search(f.split('::')[-1])]
+    missing = sorted(expected - set(vf['functions']))
+    vf.update(missing_expected=missing, unexpected=unexpected)
+    rec('verifast', vf['passed'] and not missing and not unexpected, **vf)
+    refine_base = out / ('desugared' if 'desugared' in sides else 'original')
+    rc = run_refinement(bindir, refine_base, out / 'verified', manifest, logs / 'refinement.log')
+    rec('refinement', rc['passed'], **rc)
+    kani = None
+    if manifest.get('kani'):
+        kani = run_kani(out, logs)
+        rec('kani-array-spec', kani['positive']['passed'], **kani['positive'])
+    controls = run_controls(out, manifest, sides, bindir, logs, proof=proof)
+    if kani:
+        controls.append(dict(name='kani-wrong-size-postcondition', description='Kani harness asserting size == count for u64',
+                             expect=['kani'], rejected=kani['negative']['rejected'], kani=kani['negative']))
+    rec('controls', all(c['rejected'] for c in controls), controls=controls)
+    coverage = []
+    for f in entries:
+        row = {'file': f.get('file', manifest['root']['path']), 'name': f['name'], 'count': f.get('count', 1),
+               'class': f['class'], 'note': f.get('note')}
+        if f.get('vf_name'):
+            row['vf_name'] = f['vf_name']; row['vf_verified'] = f['vf_name'] in vf['functions']
+        coverage.append(row)
+    section.update(coverage=coverage, derived_not_checked=manifest['derived_not_checked'],
+                   trusted_lemmas=manifest['trusted_lemmas'])
 
 
 def main():
@@ -466,17 +643,17 @@ def main():
     p.add_argument('--cache', type=Path, help='VeriFast cache directory (setup.py)')
     p.add_argument('--offline', action='store_true', help='use only the cached release archive')
     p.add_argument('--install-toolchain', action='store_true')
+    p.add_argument('--proof', action='append', choices=PROOF_NAMES, help='proof to check (repeatable; default: all)')
     a = p.parse_args()
     out = a.output.resolve()
     if not out.is_relative_to(ROOT / 'target'):
         p.error('keep generated output under the ignored target/ directory')
     if out.exists():
         shutil.rmtree(out)
-    logs = out / 'logs'
-    logs.mkdir(parents=True)
+    out.mkdir(parents=True)
     sys.path.insert(0, str(HERE))
     import setup as vf_setup
-    summary = dict(scope='Supplementary VeriFast evidence for a subset crate; not a certificate disposition.',
+    summary = dict(scope='Supplementary VeriFast evidence for subset crates; not a certificate disposition.',
                    source=dict(commit=subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True).stdout.strip(),
                                dirty=bool(subprocess.run(['git', 'status', '--porcelain', '--', 'src', 'tools/verifast'], cwd=ROOT,
                                                          capture_output=True, text=True).stdout.strip())),
@@ -493,50 +670,13 @@ def main():
     try:
         bindir = vf_setup.setup(a.cache, a.offline, a.install_toolchain)
         summary['tools'] = tool_versions(bindir)
-        summary['verifast_flags'] = dict(flags=VERIFAST_FLAGS + ['-verbose', '1'], rustc_args=load_manifest()['rustc_args'], effects=FLAG_EFFECTS)
+        summary['flag_effects'] = FLAG_EFFECTS
+        summary['trusted_overlay'] = dict(items=overlay_items(), patch=str(HERE / 'std-spec-overlay.patch'))
         record('setup', True, bindir=str(bindir))
-        manifest = load_manifest()
-        sides = assemble(out, manifest)
-        record('assemble', True, original=str(out / 'original'), verified=str(out / 'verified'))
-        errors = check_identity(out, manifest)
-        record('identity', not errors, errors=errors)
-        strip = check_strip(manifest, sides)
-        record('strip', all(r['passed'] for r in strip.values()), files=strip)
-        errors = check_inventory(manifest, sides)
-        record('inventory', not errors, errors=errors)
-        errors = check_trusted_lemmas(manifest, sides)
-        record('trusted-lemmas', not errors, errors=errors)
         save()
-        vf = run_verifast(bindir, out / 'verified', manifest, logs / 'verifast.log')
-        expected = {f['vf_name'] for f in manifest['functions'] if 'vf_name' in f}
-        declared = set()
-        for data in sides['verified'].values():
-            for kind, body in lex(data.decode()):
-                if is_annotation(kind, body):
-                    declared |= set(re.findall(r'\blem(?:_auto)?\s+([A-Za-z_][\w:]*)', body))
-        unexpected = [f for f in vf['functions'] if f not in expected and f.split('::')[-1] not in
-                      {d.split('::')[-1] for d in declared} and not GENERATED_LEMMA.search(f.split('::')[-1])]
-        missing = sorted(expected - set(vf['functions']))
-        vf.update(missing_expected=missing, unexpected=unexpected)
-        record('verifast', vf['passed'] and not missing and not unexpected, **vf)
-        rc = run_refinement(bindir, out / 'original', out / 'verified', manifest, logs / 'refinement.log')
-        record('refinement', rc['passed'], **rc)
-        kani = run_kani(out, logs)
-        record('kani-array-spec', kani['positive']['passed'], **kani['positive'])
-        controls = run_controls(out, manifest, sides, bindir, logs)
-        controls.append(dict(name='kani-wrong-size-postcondition', description='Kani harness asserting size == count for u64',
-                             expect=['kani'], rejected=kani['negative']['rejected'], kani=kani['negative']))
-        record('controls', all(c['rejected'] for c in controls), controls=controls)
-        coverage = []
-        for f in manifest['functions']:
-            row = {'file': f['file'], 'name': f['name'], 'count': f['count'], 'class': f['class'], 'note': f.get('note')}
-            if 'vf_name' in f:
-                row['vf_name'] = f['vf_name']; row['vf_verified'] = f['vf_name'] in vf['functions']
-            coverage.append(row)
-        summary['coverage'] = coverage
-        summary['derived_not_checked'] = manifest['derived_not_checked']
-        summary['trusted'] = dict(lemmas=manifest['trusted_lemmas'], overlay=overlay_items(),
-                                  overlay_patch=str(HERE / 'std-spec-overlay.patch'))
+        for name in a.proof or PROOF_NAMES:
+            check_proof(name, out / name, bindir, record, summary)
+            save()
     except (CheckError, OSError, subprocess.SubprocessError) as error:
         failures.append('error'); summary['error'] = str(error)
         print('FAIL error: ' + str(error), flush=True)

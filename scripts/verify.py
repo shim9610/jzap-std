@@ -58,7 +58,7 @@ CHECKS={
     'audit':'Locked dependency security/license checks', 'sbom':'CycloneDX software bill of materials',
     'link':'Concrete whole-library call graph; retained guards may need the certificate',
     'certificate':'Fresh global source/model/link composition and negative controls',
-    'verifast':'Auxiliary VeriFast proof of the Capacity subset crate (local only; supplementary, no disposition)',
+    'verifast':'Auxiliary VeriFast proofs of the Capacity and budget-ledger subset crates (local only; supplementary, no disposition)',
 }
 QUICK=['runner','format','tests','clippy']
 FULL=['runner','format','api','tests','release','overflow','clippy','docs','builds',
@@ -214,8 +214,9 @@ def plan(area,checks,out,test_targets=None):
         elif check=='verifast':
             # Local only: downloads the pinned VeriFast release to a cache outside the
             # repository. Not in QUICK or FULL; supplementary evidence (docs/verification/verifast.md).
-            if area not in ('all','foundation','vec'):raise ValueError('The VeriFast subset crate covers Capacity and layout::array; use --area all, foundation or vec.')
-            add(check,[sys.executable,'tools/verifast/check.py','--output',str(out/'verifast')],'auxiliary-subset-proof')
+            proofs={'all':['capacity','budget'],'foundation':['capacity','budget'],'vec':['capacity'],'budget':['budget']}
+            if area not in proofs:raise ValueError('The VeriFast subset crates cover Capacity/layout::array and the local budget ledger; use --area all, foundation, vec or budget.')
+            add(check,[sys.executable,'tools/verifast/check.py','--output',str(out/'verifast')]+[x for name in proofs[area] for x in ('--proof',name)],'auxiliary-subset-proof')
         elif check=='certificate':
             if area!='all':raise ValueError('The combined certificate is global. Use --area all --check certificate; partial checks cannot replace it.')
             script(check,'source_certificate.py','--output',str(out/'certificate'),kind='combined-model-source-link-evidence')

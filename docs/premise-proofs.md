@@ -3553,6 +3553,27 @@ The 7 unproved rows are the bindings-only artifact. One of them,
 contracts. It counts as unproved here because the direct-Verus summary on
 disk is a partial run. The certificate itself was not run.
 
+### VeriFast probe, auxiliary, no disposition change
+
+On owner request, VeriFast was tried for charge ownership
+([`docs/verification/verifast.md`](verification/verifast.md#budget-ledger-probe-issue-16-unit-2),
+subset crate `tools/verifast/proofs/budget/`). It is supplementary evidence:
+no row, contract or status in `premise_status.py` or the certificate moved,
+and no product file changed (`git diff 82811c0 -- src` is empty).
+
+| Step | Result |
+| --- | --- |
+| Local ledger | Verified for every word (LP64): `MemoryBudget`, `Reservation`, `Charge` get semantic types whose ledger holds `occupied + available <= limit` and ghost fractions standing for the reserved and charged bytes; `reserve`, `commit`, cancel, `retain`, `Drop for Charge` and the bare-count `release` (made `unsafe` on the verified side, precondition: a held charge of exactly those bytes) preserve it, and the tokens outside the ledger hold exactly the reserved and occupied bytes |
+| One bare-count site | Stopped: all seven sites go through `Accounting::release(self: Accounting<'a>, ..)`, and VeriFast 26.10 cannot specify a function with a parameter of an enum type with a lifetime argument. A non-product harness shows `commit`, `retain`, bare `release` at the `MemoryBudget` level (for `'static`) |
+| Concurrent ledger | Not attempted; the shipped atomic specs require `SeqCst`, the product uses `Relaxed` |
+| Controls | 8 of 8 rejected (release without a charge, commit of one extra byte, changed invariant, changed pinned source, and four checks of the structural changes) |
+
+Trusted additions (listed in the VeriFast document): `Cell` specs, a
+weakened `mem::forget`, `upcast_usize`, and the aliasing axiom
+`shared_ref_param_initialized`. The owner half of charge ownership (each
+bare-count site holds a retained charge of its bytes) stays unproved, so the
+decisions below are unchanged.
+
 ### Decisions for the owner
 
 1. **Charge ownership.** It is an invariant across owners. Options:

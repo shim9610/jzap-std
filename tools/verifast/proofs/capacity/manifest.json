@@ -2,6 +2,7 @@
   "name": "capacity",
   "description": "Subset crate for the VeriFast proof of Capacity<T> and layout::array for every T. Supplementary evidence only; it does not change any certificate disposition.",
   "rustc_args": "--edition=2024 --cfg feature=\"alloc\"",
+  "kani": true,
   "root": {
     "path": "lib.rs",
     "stored": "lib.rs",

@@ -1,0 +1,705 @@
+{
+  "name": "budget",
+  "description": "Subset crate for the VeriFast proof of the local budget ledger (MemoryBudget, Reservation, Charge): the ledger invariant and byte conservation for every word. Supplementary evidence only; it does not change any certificate disposition.",
+  "rustc_args": "--edition=2024 --cfg feature=\"alloc\"",
+  "verifast_flags": [
+    "-skip_specless_fns",
+    "-allow_dead_code"
+  ],
+  "root": {
+    "path": "lib.rs",
+    "stored": "lib.rs",
+    "kind": "subset-root",
+    "note": "New file, not a product file. Declares the product modules the ledger needs, a stand-in TryClone trait, three negative auto-trait impls (checked by the auto-trait probe) and the retained-charge harness. Used unchanged for both sides."
+  },
+  "root_functions": [
+    {
+      "name": "retained_charge_round_trip",
+      "class": "verified-harness",
+      "vf_name": "retained_charge_round_trip"
+    },
+    {
+      "name": "try_clone",
+      "class": "skipped-specless",
+      "note": "stand-in TryClone"
+    },
+    {
+      "name": "item",
+      "class": "not-compiled",
+      "note": "auto-trait probe only"
+    },
+    {
+      "name": "probe",
+      "class": "not-compiled",
+      "note": "auto-trait probe only"
+    }
+  ],
+  "autotrait_probe": {
+    "toolchain": "1.95.0",
+    "cfg": "jzap_vf_autotrait_probe",
+    "control_cfg": "jzap_vf_autotrait_control",
+    "facts": [
+      "MemoryBudget: !Sync",
+      "Reservation<'a>: !Send",
+      "Charge<'a>: !Send"
+    ]
+  },
+  "mir_toolchain": "nightly-2026-09-25",
+  "modules": [
+    {
+      "path": "arithmetic.rs",
+      "product": "src/arithmetic.rs",
+      "product_sha256": "4f3fc0ac9dddbdc45e923326dcb2d00759706bde86748971a40cbcd71c05ffda",
+      "original": {
+        "kind": "product"
+      },
+      "verified": {
+        "kind": "product"
+      }
+    },
+    {
+      "path": "arithmetic/checked.rs",
+      "product": "src/arithmetic/checked.rs",
+      "product_sha256": "225ee5995032d040c908d2541443ad4a86ee016fac73c99e5ab7f0977e8c7b91",
+      "original": {
+        "kind": "product-cut",
+        "keep_lines": [
+          1,
+          137
+        ],
+        "dropped_sha256": "fefa18aa699503e10ee412b74fd199faa36c27dfcd706ebb3e88bd9bffaecbff",
+        "reason": "Drops the trailing TryClone and TryCloneIn impls for Checked<T>; they name crate::clone and crate::budget, which are outside the subset."
+      },
+      "verified": {
+        "kind": "product"
+      }
+    },
+    {
+      "path": "arithmetic/bounded.rs",
+      "product": "src/arithmetic/bounded.rs",
+      "product_sha256": "de2df5f069488302be0e1171f979f69fd2eb45e9d5cd0cd5b165966c2587c187",
+      "original": {
+        "kind": "product"
+      },
+      "verified": {
+        "kind": "annotations-only",
+        "stored": "verified/arithmetic/bounded.rs",
+        "over": "src/arithmetic/bounded.rs"
+      }
+    },
+    {
+      "path": "budget.rs",
+      "product": "src/budget.rs",
+      "product_sha256": "f6cfaf2806bf5e31b9ec0468ee2dfbd43f3d5ff56222bae81b0f0a1c084fd9b6",
+      "original": {
+        "kind": "product-drop-lines",
+        "drop": [
+          {
+            "lines": [
+              2,
+              3
+            ],
+            "sha256": "7fd009d8dd628d44fcfe42fccf39b853599b03dfa4666a56a708a3ec341d68d1",
+            "reason": "admission module: used only by the concurrent ledger, which is cut"
+          },
+          {
+            "lines": [
+              4,
+              9
+            ],
+            "sha256": "59729290b12409e4c7d0c85977cf117154746789aad66ebd619f7066ecd854ce",
+            "reason": "owned module and its re-exports: OwnedBudget and OwnedConcurrentBudget hold Rc/Arc, outside the subset"
+          },
+          {
+            "lines": [
+              10,
+              11
+            ],
+            "sha256": "fc31fbea8ae47ea77a801541aaea5df01e086deb32a7e83f109df60a55c11da7",
+            "reason": "concurrent module: VeriFast 26.10 cannot build the default share predicate of ConcurrentBudget<'a>(pub &'a ConcurrentMemoryBudget) ('Calling a function with a shared reference type as a generic type argument is not yet supported')"
+          },
+          {
+            "lines": [
+              14,
+              17
+            ],
+            "sha256": "ced04f96823a986b114053f84d58bc6ec28b04e673645023bfed2eecc98b7221",
+            "reason": "re-export of the concurrent types"
+          },
+          {
+            "lines": [
+              128,
+              131
+            ],
+            "sha256": "7c5da17c269bd73c9d6d761637d6b4a436d078dffca6cd8ba54e128dc496c523",
+            "reason": "Sealed impls for OwnedBudget and OwnedConcurrentBudget (owned module cut)"
+          },
+          {
+            "lines": [
+              133,
+              134
+            ],
+            "sha256": "acde3c51df200801eeb2693d98b7e787b8aaba51d1f2478407007f34faf6a22a",
+            "reason": "Sealed impl for ConcurrentBudget (concurrent module cut)"
+          },
+          {
+            "lines": [
+              185,
+              186
+            ],
+            "sha256": "1b39f5bef595ce41942462f5eafbe115ad7b99dca803e2e4cdc31ae33d3c57e3",
+            "reason": "Accounting::Concurrent variant"
+          },
+          {
+            "lines": [
+              197,
+              198
+            ],
+            "sha256": "63969238225818712ac15b1f1445a167c6c1264fd039197ea5b6d67776b1769e",
+            "reason": "same_domain arm for Accounting::Concurrent"
+          },
+          {
+            "lines": [
+              213,
+              216
+            ],
+            "sha256": "5ebaff135c440e2d1f762127c302e8f63c8221ad8f5d8dacb015b8ee4f74e88a",
+            "reason": "Accounting::reserve arm for Accounting::Concurrent"
+          },
+          {
+            "lines": [
+              224,
+              225
+            ],
+            "sha256": "1c42b709a78c8e4fc08ba78b763d84f7365224d66a139db7364b88b4b84fcba4",
+            "reason": "Accounting::release arm for Accounting::Concurrent"
+          },
+          {
+            "lines": [
+              232,
+              233
+            ],
+            "sha256": "de6ad6eeddea169276b3f9030e3ce1b352b3387248b5f631fd37aaa1c472a48f",
+            "reason": "AccountingReservation::Concurrent variant"
+          },
+          {
+            "lines": [
+              241,
+              242
+            ],
+            "sha256": "c4c1a7cb5f182d4d5ff1fd6e9025c93ccebdd4aee803e0cfb42f4394b2c7f510",
+            "reason": "AccountingReservation::commit arm for Concurrent"
+          },
+          {
+            "lines": [
+              249,
+              250
+            ],
+            "sha256": "a1e558af56686403c8054631a110c90176d39cf2cb0066c66b84b870496fa5d5",
+            "reason": "AccountingCharge::Concurrent variant"
+          },
+          {
+            "lines": [
+              258,
+              259
+            ],
+            "sha256": "c676fea5c25f65eb0a4ef9375515ee0cb6efdfdd04381c8fe0804d96b05e0fab",
+            "reason": "AccountingCharge::retain arm for Concurrent"
+          },
+          {
+            "lines": [
+              263,
+              269
+            ],
+            "sha256": "ba51221fee46b11969f9f25f0d0b80c4d71987d5a157527faae33dc51231b93d",
+            "reason": "AllocationPolicy for ConcurrentBudget"
+          }
+        ],
+        "note": "Every dropped range starts with a #[cfg(..)] attribute; the kept items are those the product compiles for a target without pointer atomics, without the owned module."
+      },
+      "desugar": [
+        {
+          "old": "impl Drop for Reservation<'_> {",
+          "new": "impl<'a> Drop for Reservation<'a> {"
+        },
+        {
+          "old": "impl Charge<'_> {",
+          "new": "impl<'a> Charge<'a> {"
+        },
+        {
+          "old": "impl Drop for Charge<'_> {",
+          "new": "impl<'a> Drop for Charge<'a> {"
+        }
+      ],
+      "desugar_reason": "VeriFast 26.10 rejects a Drop impl whose type arguments are not its parameters ('A drop function for a struct type whose type arguments are not identical to its type parameters is not yet supported'), and the refinement checker rejects any change of an impl header. The three elided impl lifetimes are named; check.py shows that the MIR of the original and the desugared subset crate is identical (impl spans normalized), and the refinement checker connects the desugared side to the verified side.",
+      "verified": {
+        "kind": "rewrite",
+        "stored": "verified/budget.rs",
+        "over": "desugared side of src/budget.rs",
+        "edits": [
+          {
+            "old": "pub fn reserve(&self, bytes: usize) -> Result<Reservation<'_>, Error> {",
+            "new": "pub fn reserve<'a>(&'a self, bytes: usize) -> Result<Reservation<'a>, Error> {",
+            "reason": "names the elided lifetime, which the safety proof needs"
+          },
+          {
+            "old": "pub(crate) fn release(&self, bytes: usize) {",
+            "new": "pub(crate) unsafe fn release(&self, bytes: usize) {",
+            "reason": "VeriFast checks every safe function against its semantic type; the bare-count release is correct only when the caller holds a charge of exactly `bytes` in this ledger, which its type cannot express. As an unsafe function it gets that precondition (Charge_valid) and every verified caller must establish it"
+          },
+          {
+            "old": "        self.budget.release(self.bytes);\n",
+            "new": "        unsafe { self.budget.release(self.bytes) };\n",
+            "reason": "Charge::drop calls the now unsafe release"
+          },
+          {
+            "old": "            Self::Local(b) => b.release(bytes),",
+            "new": "            Self::Local(b) => unsafe { b.release(bytes) },",
+            "reason": "Accounting::release calls the now unsafe release; Accounting::release itself stays safe and is not verified"
+          }
+        ],
+        "reason": "Structural rewrite listed in `edits`; check.py checks that the verified side, with VeriFast comments removed, equals the desugared side with these edits, token for token. The refinement checker connects the desugared side to the verified side (its known limits: unwind paths and storage liveness are not compared)."
+      }
+    },
+    {
+      "path": "budget_numeric.rs",
+      "product": "src/budget_numeric.rs",
+      "product_sha256": "9af76383fd1a7163631b1dbd95bc589a36a409062218b37de5188e5a933ae47b",
+      "original": {
+        "kind": "product"
+      },
+      "verified": {
+        "kind": "annotations-only",
+        "stored": "verified/budget_numeric.rs",
+        "over": "src/budget_numeric.rs"
+      }
+    },
+    {
+      "path": "error.rs",
+      "product": "src/error.rs",
+      "product_sha256": "21f62e67b7fb448c80ddfbfe878b042952687565348a7b2ed6e6733886a444e3",
+      "original": {
+        "kind": "product"
+      },
+      "verified": {
+        "kind": "product"
+      }
+    }
+  ],
+  "functions": [
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "new",
+      "count": 1,
+      "class": "skipped-specless"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "get",
+      "count": 1,
+      "class": "skipped-specless"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "$operator",
+      "count": 1,
+      "class": "skipped-specless",
+      "note": "Macro-generated Add/Sub/Mul/Div/Rem operators."
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "view",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "math_new",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "obeys_add_spec",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "add_req",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "add_spec",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "obeys_sub_spec",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "sub_req",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "sub_spec",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "obeys_mul_spec",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "mul_req",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic/checked.rs",
+      "name": "mul_spec",
+      "count": 1,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "fmt",
+      "count": 3,
+      "class": "skipped-specless",
+      "note": "Display impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "from",
+      "count": 1,
+      "class": "skipped-specless"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "try_add",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "try_sub",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "try_mul",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "try_div",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "try_rem",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "wrap_add",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "wrap_sub",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "wrap_mul",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "try_wrap_div",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "try_wrap_rem",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "Trait declaration and macro-generated impls"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "numeric_value",
+      "count": 2,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "numeric_min",
+      "count": 2,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "numeric_max",
+      "count": 2,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "numeric_from_int",
+      "count": 2,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "arithmetic.rs",
+      "name": "numeric_identity",
+      "count": 2,
+      "class": "not-compiled",
+      "note": "verus_keep_ghost"
+    },
+    {
+      "file": "error.rs",
+      "name": "fmt",
+      "count": 1,
+      "class": "skipped-specless",
+      "note": "Display impl"
+    },
+    {
+      "file": "error.rs",
+      "name": "from",
+      "count": 1,
+      "class": "skipped-specless"
+    },
+    {
+      "file": "arithmetic/bounded.rs",
+      "name": "wrapping_add",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "arithmetic::bounded::wrapping_add"
+    },
+    {
+      "file": "arithmetic/bounded.rs",
+      "name": "wrapping_sub",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "arithmetic::bounded::wrapping_sub"
+    },
+    {
+      "file": "arithmetic/bounded.rs",
+      "name": "wrapping_mul",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "arithmetic::bounded::wrapping_mul"
+    },
+    {
+      "file": "budget_numeric.rs",
+      "name": "pending",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget_numeric::pending"
+    },
+    {
+      "file": "budget_numeric.rs",
+      "name": "reserve",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget_numeric::reserve"
+    },
+    {
+      "file": "budget_numeric.rs",
+      "name": "credit",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget_numeric::credit"
+    },
+    {
+      "file": "budget_numeric.rs",
+      "name": "retire",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget_numeric::retire"
+    },
+    {
+      "file": "budget.rs",
+      "name": "new",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget::MemoryBudget::new"
+    },
+    {
+      "file": "budget.rs",
+      "name": "limit",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget::MemoryBudget::limit"
+    },
+    {
+      "file": "budget.rs",
+      "name": "occupied",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget::MemoryBudget::occupied"
+    },
+    {
+      "file": "budget.rs",
+      "name": "reserved",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget::MemoryBudget::reserved"
+    },
+    {
+      "file": "budget.rs",
+      "name": "available",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget::MemoryBudget::available"
+    },
+    {
+      "file": "budget.rs",
+      "name": "reserve",
+      "count": 1,
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::MemoryBudget::reserve",
+      "note": "lifetime named (edit)"
+    },
+    {
+      "file": "budget.rs",
+      "name": "reserve",
+      "count": 1,
+      "class": "skipped-specless",
+      "note": "Accounting::reserve (closure in map; enum Accounting<'a> parameter, see release)"
+    },
+    {
+      "file": "budget.rs",
+      "name": "release",
+      "count": 1,
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::MemoryBudget::release",
+      "note": "unsafe on the verified side (edit); precondition Charge_valid"
+    },
+    {
+      "file": "budget.rs",
+      "name": "release",
+      "count": 1,
+      "class": "skipped-specless",
+      "note": "Accounting::release: VeriFast 26.10 rejects any spec of a function with a parameter of an enum type with a lifetime argument ('Lifetime arguments are not yet supported here'). Not verified; the seven bare-count sites reach the ledger through it"
+    },
+    {
+      "file": "budget.rs",
+      "name": "commit",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget::Reservation::<'a>::commit"
+    },
+    {
+      "file": "budget.rs",
+      "name": "commit",
+      "count": 1,
+      "class": "skipped-specless",
+      "note": "AccountingReservation::commit (enum with a lifetime argument)"
+    },
+    {
+      "file": "budget.rs",
+      "name": "drop",
+      "count": 1,
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::<budget::Reservation<'a> as core::ops::Drop>::drop",
+      "note": "Drop for Reservation (cancel); impl header desugared (MIR-checked)"
+    },
+    {
+      "file": "budget.rs",
+      "name": "drop",
+      "count": 1,
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::<budget::Charge<'a> as core::ops::Drop>::drop",
+      "note": "Drop for Charge; impl header desugared (MIR-checked); calls release in an unsafe block (edit)"
+    },
+    {
+      "file": "budget.rs",
+      "name": "retain",
+      "count": 1,
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::Charge::<'a>::retain",
+      "note": "impl header desugared (MIR-checked)"
+    },
+    {
+      "file": "budget.rs",
+      "name": "retain",
+      "count": 1,
+      "class": "skipped-specless",
+      "note": "AccountingCharge::retain (enum with a lifetime argument)"
+    },
+    {
+      "file": "budget.rs",
+      "name": "budget",
+      "count": 4,
+      "class": "skipped-specless",
+      "note": "AllocationPolicy::budget declaration and the impls for &P, Budget and Unmetered"
+    },
+    {
+      "file": "budget.rs",
+      "name": "try_clone",
+      "count": 2,
+      "class": "skipped-specless",
+      "note": "TryClone for Budget and Unmetered"
+    },
+    {
+      "file": "budget.rs",
+      "name": "same_domain",
+      "count": 1,
+      "class": "skipped-specless"
+    },
+    {
+      "file": "budget.rs",
+      "name": "is_metered",
+      "count": 1,
+      "class": "skipped-specless"
+    }
+  ],
+  "derived_not_checked": "Derived impls (Debug of MemoryBudget, Clone/Copy/Debug of Budget, Unmetered and Accounting, and the derives of the arithmetic and error types) are not specified and not checked.",
+  "trusted_lemmas": []
+}

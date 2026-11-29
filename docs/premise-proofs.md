@@ -259,6 +259,33 @@ are acceptable as long as the built binaries do not change.
 Status: not applied. The first probe (unit 2, "Verus ghost-state probe")
 stopped before any product file was touched.
 
+### Ledger cell wrapper (approved by the owner on 2026-11-29)
+
+Approved by the owner on 2026-11-29 for unit 2 ("해봐 바이너리 안바뀌나보게",
+"try it, to see whether the binary changes"). It is an exception for this
+unit, separate from rule F: unlike rule F, it changes product source that every
+build compiles.
+
+1. *Change.* The two ledger words of `MemoryBudget` (`occupied`, `available`)
+   become a crate-private wrapper `LedgerCell` (`src/budget/ledger_cell.rs`)
+   that in every build is a `#[repr(transparent)]` `Cell<usize>` with
+   `#[inline]` `new`, `get` and `set` forwarding to it and a `Debug` that
+   prints the inner `Cell`. No public API, no new runtime check or branch.
+   Under the Verus cfg only (`verus_keep_ghost`), `get` and `set` may take a
+   tracked permission, so that the ledger can carry tracked tokens.
+2. *Condition.* The built binaries do not change: the machine-code identity
+   check of rule F (2), and the `Debug` output and auto traits of
+   `MemoryBudget` unchanged.
+3. *Trusted fact.* Exactly one, under the trust item "the compiler, `core`
+   and `alloc` behave as documented": `core::cell::Cell<usize>` behaves as
+   documented: `Cell::new(v)` holds `v`, `get` returns the value of the last
+   `set` (or of `new`), and `Cell` is `!Sync`, so the value is only read and
+   written from one thread. It is stated where the verification build uses
+   it and nowhere else.
+4. *Scope.* Only the two `MemoryBudget` words. It is not a basis; a premise
+   proved with it is reported under the basis its proof meets, with the
+   trusted fact listed.
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),
@@ -3660,6 +3687,81 @@ under 5 s). Nothing timed out.
 
 What could be reclassified: nothing. All 15 unit 2 contracts stay
 `premise-stated-not-proved`.
+
+### Ledger cell wrapper
+
+Under the owner approval of 2026-11-29 ("Ledger cell wrapper" under Rule).
+Verus 0.2026.11.02.8bf68ee, Z3 4.16.0, Rust 1.95.0.
+
+**Step 1: the wrapper alone, no Verus specification.** `src/budget/ledger_cell.rs`
+(new) holds `LedgerCell(Cell<usize>)`, `#[repr(transparent)]`, with
+`#[inline]` `const fn new`, `get`, `set` and an `#[inline]` `Debug::fmt` that
+calls the inner `Cell`'s `Debug`. In `src/budget.rs` the import
+`use core::cell::Cell;` becomes `mod ledger_cell; use ledger_cell::LedgerCell;`,
+the two field types become `LedgerCell` and the two constructor expressions
+`LedgerCell::new(0)` and `LedgerCell::new(limit)`; every `get`/`set` call site is
+unchanged text. `src/budget_proofs.rs` (Kani fixture, `cfg(all(kani,
+jzap_loop_contracts))`) builds the fixture with `LedgerCell::new` instead of
+`Cell::new`; that file is compiled only by Kani, which was not run in
+this step.
+
+Two first drafts were measured and replaced; each changed bytes without
+changing any instruction:
+
+| Draft | Result (same directory as the base build) |
+| --- | --- |
+| wrapper and its two `impl` blocks inside `src/budget.rs` | 0 differing bodies, but one symbol renamed in `deque`, `binary_heap` and `scratch_slice`: `_RNvMs8_...Accounting7reserve` became `_RNvMsa_...` (the v0 impl-block index of the `budget` module shifts by two; the demangled name `<jzap::budget::Accounting>::reserve` is the same). `binary_heap` placed that function at another address (call displacements and later functions moved, `.eh_frame` changed); `deque` reordered GOT slots |
+| wrapper in a child module, `Debug::fmt` without `#[inline]` | no symbol renamed; `jzap-throughput-analysis`, `string`, `binary_heap`, `scratch_slice` byte-identical; `deque` 0 differing bodies but GOT slots and the symbol-table order changed (`core::fmt::builders::DebugStruct::{field,finish}` are resolved from another object) |
+| wrapper in a child module, `#[inline]` `Debug::fmt` (committed) | all five byte-identical, see below |
+
+Machine code of the committed form (`RUSTFLAGS="-C symbol-mangling-version=v0"`,
+`cargo build --release --bin deque --bin jzap-throughput-analysis --bin string
+--bin binary_heap --bin scratch_slice` in `tools/throughput-analysis`; base
+`git archive 72c1872` in `/home/user/cgC/w`, this tree in `/home/user/cgD/w`):
+
+| Executable | Bodies | Differing | One build only | New source built in the base directory vs base | Clean rebuild, same directory |
+| --- | ---: | ---: | ---: | --- | --- |
+| `deque` | 691 | 0 | 0 | byte-identical | byte-identical |
+| `jzap-throughput-analysis` | 834 | 0 | 0 | byte-identical | byte-identical |
+| `string` | 706 | 0 | 0 | byte-identical | byte-identical |
+| `binary_heap` | 645 | 0 | 0 | byte-identical | byte-identical |
+| `scratch_slice` | 573 | 0 | 0 | byte-identical | byte-identical |
+
+The base in its own directory was also rebuilt incrementally after the draft
+and is byte-identical to its first build. Across the two directories the raw
+v0 symbols differ only in the crate disambiguator hashes (Cargo derives them
+from the package path), as for every earlier comparison; the demangled names
+and normalized bodies are equal, and the same new source built in the base
+directory is byte-identical to the base. No symbol is renamed and no
+`LedgerCell` symbol exists in any of the five executables.
+
+`MemoryBudget` is unchanged as seen from outside: a program printing `{:?}`
+and `{:#?}` after `new`, `reserve`, `commit` and drop, `size_of` (24),
+`align_of` (8) and the auto traits (`Send` yes, `Sync` no, `Unpin` yes,
+`UnwindSafe` yes, `RefUnwindSafe` no) prints identical output against
+`72c1872` and against this tree. `tests/auto_traits.rs` (`facts!(MemoryBudget)
+== (true, false)`) passes.
+
+Checks: `bash scripts/verify.sh` (quick: runner, format, `cargo test
+--all-features` 462 passed, clippy `--all-features` and
+`--no-default-features` with `-D warnings`): PASS, 4 min 19 s. `cargo test
+--locked --offline` (default features, which are `alloc`): 450 passed, 0
+failed. `cargo build` default, `--no-default-features --features alloc` and
+`--no-default-features`: built.
+
+**Scanner consequence, not resolved.** The state-site scanner
+(`caller_bindings.inventory`) sees the change: the constructor field rows of
+`MemoryBudget::new` now read `LedgerCell :: new (0)` and
+`LedgerCell :: new (limit)`, and `src/budget/ledger_cell.rs` adds one
+`protocol_method` row (`self . 0 . set (value)` in `LedgerCell::set`) and four
+body rows; the other 105 budget rows are unchanged. `caller_bindings.check`
+pins `occupied='Cell::new(0)'` and `available='Cell::new(limit)'` in its
+factory table and asserts that every `protocol_method` row has an entry in its
+accounting table, so by reading the code the source certificate refuses this
+tree (`unbound accounting call` for `('src/budget/ledger_cell.rs', 'set')`)
+until the two tables are updated. The certificate was not run. No binding
+table was changed: binding the forwarding store to a contract, or exempting
+it, is a decision for the owner.
 
 ### Decisions for the owner
 

@@ -15,22 +15,23 @@ use crate::budget_numeric;
 pub use concurrent::{
     ConcurrentBudget, ConcurrentCharge, ConcurrentMemoryBudget, ConcurrentReservation,
 };
-use core::cell::Cell;
+mod ledger_cell;
+use ledger_cell::LedgerCell;
 #[cfg(all(kani, jzap_loop_contracts))]
 #[path = "budget_proofs.rs"]
 mod panic_proofs;
 #[derive(Debug)]
 pub struct MemoryBudget {
     limit: usize,
-    occupied: Cell<usize>,
-    available: Cell<usize>,
+    occupied: LedgerCell,
+    available: LedgerCell,
 }
 impl MemoryBudget {
     pub const fn new(limit: usize) -> Self {
         Self {
             limit,
-            occupied: Cell::new(0),
-            available: Cell::new(limit),
+            occupied: LedgerCell::new(0),
+            available: LedgerCell::new(limit),
         }
     }
     pub const fn limit(&self) -> usize {

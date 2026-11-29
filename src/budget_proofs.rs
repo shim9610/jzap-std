@@ -8,8 +8,8 @@ fn state() -> MemoryBudget {
     kani::assume(occupied <= limit && available <= limit - occupied);
     MemoryBudget {
         limit,
-        occupied: Cell::new(occupied),
-        available: Cell::new(available),
+        occupied: LedgerCell::new(occupied),
+        available: LedgerCell::new(available),
     }
 }
 

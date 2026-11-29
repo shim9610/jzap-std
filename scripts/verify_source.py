@@ -1079,6 +1079,19 @@ CONTROLS = [
      '            unsafe { core::sift_down(self.heap.data.as_mut_slice(), 0, len.get()) };',
      '            unsafe { core::sift_down(self.heap.data.as_mut_slice(), 0, crate::arithmetic::bounded::wrapping_add(len.get(), 1)) };',
      'collections::binary_heap::proofs::closure::local::closure_peek_drop_establishes_its_local_facts'),
+    # Issue #16, unit 7 (rule B): the pointer/capacity pairing in the closure.
+    ('closure-vec-empty-pairing', 'owner-metadata', 'src/vec.rs',
+     '            ptr: NonNull::dangling(),\n            len: Checked::new(0),\n            cap: crate::capacity::Capacity::empty(limit.max_len()),',
+     '            ptr: unsafe { NonNull::new_unchecked(NonNull::<T>::dangling().as_ptr().wrapping_byte_add(8)) },\n            len: Checked::new(0),\n            cap: crate::capacity::Capacity::empty(limit.max_len()),',
+     'vec::metadata_proofs::closure_empty_constructors_establish_the_invariant'),
+    ('closure-vec-sized-grow-pairing', 'vec-layout-growth', 'src/vec.rs',
+     '        self.ptr = ptr.cast();\n        self.cap = capacity;\n        Ok(())',
+     '        let _ = ptr;\n        self.cap = capacity;\n        Ok(())',
+     'vec::growth_proofs::sized::closure_reserve_preserves_the_invariant_of_every_sized_owner'),
+    ('closure-deque-sized-grow-pairing', 'deque-closure', 'src/deque.rs',
+     '        self.ptr = ptr;\n        self.cap = cap;\n        Ok(())',
+     '        let _ = ptr;\n        self.cap = cap;\n        Ok(())',
+     'deque::proofs::closure::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner'),
 ]
 CONTROLS_HARNESS = {name: harness for name, _group, _file, _old, _new, harness in CONTROLS}
 # Only negative controls use these small concrete counterexamples. Positive

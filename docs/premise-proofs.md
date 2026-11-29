@@ -56,8 +56,11 @@ wrap) is split into:
    `NonNull::dangling()` when `cap == 0` or `T` is zero-sized.
 
 In the models, (2) is the spec `paired_storage(s, cap, size)` and (1) is the
-one `external_body` lemma `allocation_item`; the lemma `paired_raw` derives
-`raw_valid(s)` from (1), (2) and the byte bound of the owner invariant. (2) is
+definition `from_allocation(s)` (the documented result of a successful
+allocation; the claim that the allocator's pointer satisfies it is the trust
+item, as for `raw_valid` before); the proved lemma `paired_raw` derives
+`raw_valid(s)` from (1), (2) and the byte bound of the owner invariant. (The
+composition runs with `--no-cheating`, so there is no axiom.) (2) is
 proved as part of the owner closure, reading the pointer only through reviewed
 getters (`Vec::as_ptr`, `VecDeque::probe_ptr`). What that proves, and for which
 instantiations, is recorded with the closure (unit 7, step B): at `T = ()` the
@@ -202,7 +205,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
-| 7 | Binary heap | 13 | Storage and length (on unit 1) | Done under the constraint (below): BinaryHeap is a wrapper of its one Vec word; `owner_closure.py` reports it closed with Vec (12 sites with a closure harness at `T = ()`, 4 handed to Vec methods or whole-value swaps); no contract moves: no heap `requires` is exactly the Vec invariant (each adds `raw_valid` storage and local index facts) and every row is in a heap function. Heap order is not a premise of any of the 13 |
+| 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Not started |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Not started |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
@@ -2144,3 +2147,196 @@ six model harnesses as verified, so the three rows bound to
 `kani:collections::binary_heap::proofs::actual_owner_pop_peek_and_drain_protocols`
 (a stated bounded scenario) are no longer counted as unproved (the
 bindings-only artifact noted in step 9). The certificate itself was not run.
+
+### Rules A and B applied (approved by the owner on 2026-11-28)
+
+The owner approved two rule changes on 2026-11-28 ("승인"); their text is in
+the "Rule" section above ("Extended acceptance and storage validity"). This
+step implements both and applies them to the 13 heap contracts.
+
+**Rule B in the closure.** The pointer/capacity pairing is part of the Vec and
+VecDeque closure invariants (Buffer is not changed: no Vec or heap contract
+uses its storage).
+
+| Where | What is asserted | Instantiation |
+| --- | --- | --- |
+| `vec::query_proofs::closure_invariant` | `size_of::<T>() != 0 && cap != 0 || as_ptr().addr() == align_of::<T>()` | every Vec closure harness (`T = ()`): the pointer of every reachable owner is the dangling pointer |
+| `deque::proofs::closure::closure_invariant` | the same through `probe_ptr` | every VecDeque closure harness (`T = ()`) |
+| `into_vec` harness, heap `closure_exit` | `as_ptr().addr() == align_of::<()>()` | `T = ()` |
+| `vec::growth_proofs::sized`, `deque::proofs::closure::sized` | the stubs allocate fresh distinct aligned addresses and record the one live allocation `(address, layout)`; `reallocate` and `deallocate` assert that they are given exactly that allocation; every exit asserts `cap == 0` (empty layout) gives the dangling pointer and otherwise the pointer and `layout::array::<T>(cap)` are the recorded allocation | `u8`, `u64`, `[u64; 200]`, a 64-aligned type, storage stubbed |
+
+What this proves: at `T = ()`, the owner's pointer is always the dangling
+pointer; on the sized capacity paths, the stored pointer is the one the
+(stubbed) allocator returned for exactly `layout::array::<T>(cap)`, and every
+reallocation and deallocation is handed that allocation. It does not prove
+anything about the real allocator beyond trust item (1), nor about sized
+paths other than the capacity paths.
+
+Two product loop invariants (approved `cfg(kani)` attributes) havoc the owner
+pointer, so they now restate the pairing at a zero-sized element:
+
+```
+// src/vec.rs, Vec::try_extend_fallible, appended to the existing invariant
+&& (core::mem::size_of::<T>() != 0 || guard.owner.as_ptr().addr() == core::mem::align_of::<T>())
+// src/deque/edit.rs, VecDeque::try_retain_mut, appended likewise
+&& (core::mem::size_of::<T>() != 0 || guard.owner.probe_ptr().addr() == core::mem::align_of::<T>())
+```
+
+Without them the two loop harnesses fail on the new exit assertion (run).
+An equality with `on_entry(...)` of the pointer was tried first and fails
+inside Kani's contract instrumentation (write-set insertion failures), with a
+pointer comparison and with `.addr()`; casts are not accepted by the
+attribute parser. `tools/panic-audit` (`OWNER_INVARIANTS`),
+`scripts/deque_callers.py` and the `verify_deque.py` review hash pin the new
+texts; `as_ptr` and `probe_ptr` were already reviewed getters.
+
+Machine code: the five benchmark executables (`deque`,
+`jzap-throughput-analysis`, `string`, `binary_heap`, `scratch_slice`) built
+with `RUSTFLAGS="-C symbol-mangling-version=v0"` from `git archive d83baab`
+and from this tree, in `/home/user/cgA/w` and `/home/user/cgB/w`: 691, 834,
+706, 645 and 573 function bodies, 0 differing and none present in one build
+only (`tools/perf-audit/codegen_diff.py`); rebuilt in the same directory after
+`cargo clean`, all five are byte-identical.
+
+**Rule B in the model.** `tools/memory-proof/binary-heap.verus.rs` defines
+`from_allocation(s)` (the documented result of a successful allocation:
+non-null, aligned, no address wrap; the trust item, as a definition rather
+than an axiom), `paired_storage(s, cap, size)` (`s.cap == cap`, `s.size ==
+size`, the compiler's alignment facts, and the dangling pointer at `cap == 0`
+or `size == 0`, else `from_allocation(s)`) and the lemma `paired_raw`, proved:
+`paired_storage` and `byte_valid(cap, size)` give `raw_valid(s)` and
+`size == 0 || cap <= isize::MAX`. The composition runs with `--no-cheating`,
+which refuses `external_body` and `uninterp`; the first draft used both and
+was refused, so the item is a definition.
+
+**Rule A for the heap.** The heap model is restated, with no product change:
+
+- The comparison oracles have no precondition: `pick(o, i)` reads an
+  arbitrary sequence (false past its end), so the `replies@.len() >= end`
+  conjuncts are gone; every comparison sequence is still one choice.
+- The callers the product enters with a Vec require the expanded Vec
+  invariant over the words of that Vec at the modeled point, `paired_storage`,
+  and their local facts only: `heap_push_caller` (`len > 0`),
+  `heap_pop_caller` (`len > 0`), `heap_peek_drop_caller` (`0 < len`,
+  `len <= vlen`), `heap_sorted_caller` (none). Four new maintained callers,
+  without rows, model the other product entries of the kernels:
+  `heap_from_vec_caller`, `heap_append_caller`, `heap_retain_repair_caller`,
+  `heap_extend_repair_caller`; their whole product bodies are pinned in
+  `scripts/heap_callers.py`.
+- `heap_rebuild_tail_caller` models both branches (the cost estimate that
+  picks one is an arbitrary choice: it never bounds memory).
+- Three rows that only call `core::set_len` (in `PeekMut::deref_mut`,
+  `PeekMut::drop` and `PeekMut::pop`) were bound by function name to
+  `heap_peek_caller`, `heap_peek_drop_caller` and `heap_pop_caller`, whose
+  models do not contain that call. They are now bound to the set_len protocol
+  harness (`actual_owner_pop_peek_and_drain_protocols`, stated), like the
+  other `set_len` sites.
+
+`scripts/local_acceptance.py` implements the rule and
+`premise_status.check_instantiated` calls it; `premise_status` has the
+disposition `instantiated-kani+local`, counted separately by
+`source_certificate.py`. The discharges:
+
+| Contract | Rows | Discharge |
+| --- | ---: | --- |
+| `heap_push_caller` | 1 | Kani: `closure_push_establishes_its_local_fact` runs `try_push` with `core::sift_up` replaced by a stub asserting `data.len() > 0` |
+| `heap_pop_caller` | 7 | Kani: `closure_pop_establishes_its_local_fact` runs `BinaryHeap::pop` and `PeekMut::pop` with `core::pop_nonempty` replaced by a stub asserting `data.len() > 0` |
+| `heap_peek_drop_caller` | 1 | Kani: `closure_peek_drop_establishes_its_local_facts` runs `PeekMut::drop` (after an optional `deref_mut`) with `core::sift_down` replaced by a stub asserting `0 < end && end <= data.len()` |
+| `heap_sorted_caller` | 2 | none needed: (i) and (ii) only |
+| `heap_sift_up_caller` | 4 | verified callers: `try_push` (`heap_push_caller`), `rebuild_tail` (`heap_rebuild_tail_caller`) |
+| `heap_descend_caller` | 7 | verified callers: `PeekMut::drop`, `into_sorted_vec`, `rebuild` |
+| `heap_sift_bottom_caller` | 7 | verified caller: `pop_nonempty` |
+| `heap_rebuild_caller` | 1 | verified callers: `from_vec` (`heap_from_vec_caller`), `rebuild_tail` |
+| `heap_rebuild_tail_caller` | 1 | verified callers: `try_append`, the two `Repair::drop` |
+| `heap_element_caller` | 4 | verified callers of `Hole::new` and `Hole::get`: `sift_up`, `sift_down`, `sift_bottom` |
+| `heap_move_caller` | 2 | verified callers of `Hole::move_to`: the same |
+
+The product call table (callee to calling function and count) is pinned and
+compared with the files; it is valid only for their reviewed sha256
+(`verify_binary_heap.REVIEWED`), which `check` also compares. Each Kani
+discharge is checked for: its group (`heap-closure`, an `EXTRA` invocation
+with `-Z stubbing`), admissibility by `owner_closure.admissible` (owner from
+`closure_heap`, no other assumption), the `#[kani::stub(..)]` attribute of
+the row's callee, the stub body as pinned text, and a call of the product
+function in the harness.
+
+Left stated: `heap_restore_caller` (`Hole::drop` runs as drop glue; there is
+no product call to a verified caller and no callee to stub) and
+`heap_peek_caller` (its rows are in `Deref::deref` and `DerefMut::deref_mut`,
+entered from user code; `0 < len` is the PeekMut guard invariant, which the
+rule's two discharge forms do not cover).
+
+**Units 1 and 4.** No contract qualifies without a restatement, so none moved.
+A mechanical survey of every stated contract whose maintained `requires`
+contains an owner-invariant conjunct (local, `target/verification/i16/unit7b/survey.txt`):
+
+| Group | Contracts | Why not |
+| --- | --- | --- |
+| VecDeque callers | every `deque_*_caller` | `raw_valid(s)`, not the rule B storage text; their local facts (`len < cap`, `index < len`, `len > 0`, ...) are at unsafe blocks inside the product function itself, with no product callee to stub and no verified maintained caller of the calling function |
+| Vec with callback premises | `initialized_operation`, `complete_splice`, `extend_operation`, `buffer_span`, `splice_fill_loop`, `retained_loop`, `dedup_loop`, `extract_next_loop`, `prefix_storage_connection` | `call_requires` of user callbacks: a trust-boundary premise, not a local fact of rule A |
+| Vec, inexact owner text | `clone_within_operation`, `owned_resize_operation`, `reservation_before_bulk_write`, `cursor_before_read`, `boxed_to_owner`, `resized_owner`, `checked_index_before_access`, `removal_before_moves`, `spare_view_before_slice`, `swap_remove_before_moves` | `len<=cap<=limit` without the byte bound, or `len<=cap` alone: not an accepted form of (i), and no discharge exists for the rest |
+| Two owners | `append_owner`, `exchanged_owners` | two owner invariants; the rule's (i) is one |
+| Guard states | `compaction_before_move`, `compaction_before_element`, `extraction_before_move`, `drain_before_tail_restore` | guard pair invariants, not local facts with a discharge |
+| Others | `commit_reserved_owner` (row in `src/clone.rs`), `raw_parts_owner` (public unsafe literal), `owner_remaining_limit`, `string_*`, `retain_*`, `concurrent_commit_preserves_tokens` | outside a Vec function, trust boundary, or another unit |
+
+**Run**, one at a time on this tree (Kani 0.68.0, CBMC 6.11.0, CaDiCaL):
+
+- Alone first: the changed loop harnesses (`closure_extend_fallible_...`,
+  `closure_iterator_entry_points_...`, deque `closure_retain_...`) failed on
+  the pairing assertion before the loop invariants were extended, and verify
+  after; the three precondition-stub harnesses verify (2.8 s, 1.0 s, 1.2 s),
+  their stub assertions are reached (status SUCCESS, not unreachable).
+- `python3 scripts/owner_closure.py --controls`: pass, 54 s; Buffer, Vec,
+  VecDeque and BinaryHeap closed; 15 of 15 controls detected.
+- `python3 scripts/verify_source.py --group G --mutations`, each pass:
+  `heap-closure` 698 s (4 + 3 stubbed harnesses, 9 of 9 controls; a first run
+  was invalidated by an edit of `verify_source.py` during it and was rerun),
+  `deque-closure` 1,222 s (24 controls), `owner-metadata` 1,890 s (37),
+  `vec-layout-growth` 2,415 s (19), `vec-compaction` 260 s (3),
+  `vec-splice-fill` 1,218 s (15), `vec-extraction` 82 s (2), `clone` 1,353 s
+  (8), `vec-element-loops` 1,748 s (6). Three new controls break the pairing
+  and are detected: the `empty` literal of Vec with a non-dangling pointer
+  (owner-metadata), and the pointer store of Vec `grow` and of VecDeque `grow`
+  removed (the sized harnesses).
+- `python3 scripts/verify_binary_heap.py --kani --mutations`: pass, 1,049 s,
+  `complete=True`; maintained callers 380 verified and 0 errors; 6 model
+  harnesses; 21 solver controls and 11 text controls (5 and 3 new), 9
+  compiled controls; 50 bindings.
+- `python3 scripts/verify_deque.py --kani --mutations`: pass, 629 s.
+- `python3 scripts/verify_owner_protocol.py --mutations`: pass, 1,343 s,
+  65 results, 566 verified and 0 errors, `source_closure_complete`, no reused
+  prerequisite; bindings 480 unchanged.
+- `cargo test --locked --offline --features std`: 462 passed, 0 failed.
+  Clippy (`verify.py --check clippy`) for the areas `vec`, `deque` and
+  `binary-heap`: pass. `cargo test` of `tools/panic-audit`: 6 passed.
+- `python3 scripts/test_verify.py`: 69 OK (the new rule-A controls: an extra
+  conjunct in an entry caller, a caller missing from the verified set, a
+  discharge harness out of its group, a weakened stub, a removed stub
+  attribute, a harness that no longer runs the product function, an added
+  assumption, a caller that no longer reaches the contract, an owner or the
+  wrapper not closed, rows outside the pinned functions including the
+  `PeekMut::pop` `set_len` block, and a new product call of a kernel).
+- `cargo fmt --all --check`: clean.
+
+Not run: `scripts/source_certificate.py`, `scripts/verify_panic_paths.py`,
+`scripts/verify_wrapping_memory.py`, Miri, the `buffer` and `layout` groups
+(their proof files did not change).
+
+**Row counts** (`counts.py`, local copy
+`target/verification/i16/unit7b/counts/counts.py`; before with
+`premise_status.py` of `171503b`, after with this tree; both on the bindings
+of the runs above, in which three `set_len` rows are rebound):
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| solver-and-source-connected | 105 | 105 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | — | 37 |
+| trust-boundary | 0 | 0 |
+| premise-stated-not-proved | 1,020 | 983 |
+| unproved | 18 | 18 |
+| total | 1,181 | 1,181 |
+
+The 37 moved rows are exactly the rows of the 11 heap contracts; the heap
+files have 37 `instantiated-kani+local` and 13 stated rows. The certificate
+itself was not run.

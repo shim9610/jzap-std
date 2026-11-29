@@ -290,7 +290,8 @@ above and is not a basis for any contract.
 A contract whose every row rests only on one of these items has the basis
 `trust-boundary` (approved on 2026-11-26), recorded in `premise_status.py`
 (`TRUST_BOUNDARY_ITEMS` is this list; `TRUST_BOUNDARY` maps a contract to one
-item). No contract has it yet (step 9).
+item). One contract has it: `string_raw_parts_caller` (unit 9, item "public unsafe caller"), checked by
+`premise_status.check_trusted`.
 
 ## Supplementary evidence
 
@@ -336,7 +337,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
-| 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through) (below): String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
+| 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
 
 Unit 1 comes first: it has the most rows (399) and String, BinaryHeap and
@@ -3244,3 +3245,117 @@ Decisions for the owner:
    `try_extract_if`, iterators) and the joint VecDeque site at `u8`.
 3. Whether to carry out item 2 (the `String::from_raw_parts` rebinding)
    independently of rule E.
+
+### The `String::from_raw_parts` row as `trust-boundary` (owner approval of 2026-11-29)
+
+The owner approved this rebinding independently of rule E. Rule E stays on
+hold, and no stub of a `core` reading function was added. No product file
+changed: `git diff 7698ac7 -- src` is empty.
+
+**Exact-name selection first.** `scripts/verify_string.py` runs the nine
+String model harnesses by exact name (`HARNESSES`, with `--exact`), and
+checks that the harnesses Kani reports are exactly these nine. The
+`string` Kani job of `scripts/verify.py` does the same
+(`STRING_MODEL_HARNESSES`) and keeps the options of its earlier prefix
+selection (no `--cbmc-args`). The unit test
+`test_string_model_harnesses_are_selected_by_exact_name` pins both. No
+harness was added under `string::proofs::`.
+
+**Contract.** The unsafe block `Vec::from_raw_parts(ptr, len, cap, policy,
+limit)` of the public unsafe `String::from_raw_parts` is bound to a new
+maintained caller in `tools/memory-proof/string.verus.rs` (it was bound to the
+UTF-8 contract):
+
+```
+spec fn string_raw_parts_contract(s:RawStorage,len:usize,cap:usize,limit:usize)->bool {
+    len<=cap && cap<=limit && raw_valid(s) && s.cap==cap && s.size==1 && s.align==1
+}
+fn string_raw_parts_caller(s:RawStorage,len:usize,cap:usize,limit:usize)
+    requires string_raw_parts_contract(s,len,cap,limit),
+    ensures len<=cap, cap<=limit, raw_valid(s),
+{
+}
+```
+
+The spec writes out the words and byte storage of the documented contract
+("All Vec::from_raw_parts allocation, initialized-prefix, limit and budget
+requirements apply. The initialized prefix must additionally be valid
+UTF-8."). Nothing in the library establishes that contract; its caller
+states it. `premise_status.TRUST_BOUNDARY` maps the contract to
+`public-unsafe-caller`. `premise_status.check_trusted`, run by
+`check_instantiated` (and so by the certificate), accepts it only when all of
+the following hold:
+
+- the maintained `requires` is exactly the one pinned conjunct
+  `string_raw_parts_contract(s,len,cap,limit)`;
+- the spec definition equals its pinned text;
+- `src/string/convert.rs` has the pinned signature
+  `pub unsafe fn from_raw_parts(ptr: NonNull<u8>, len: usize, cap: usize,
+  policy: P, limit: L) -> Self`;
+- every row of the contract is in `String::from_raw_parts`;
+- the item is in the fixed list, and every `TRUST_BOUNDARY` contract has a
+  pinned text.
+
+`source_certificate.obligations` also calls `check_instantiated` when any row
+is `trust-boundary`. The evidence of the stated UTF-8 entry names the
+rebinding. The UTF-8 invariant over every mutator stays stated, and no
+`as_mut_ptr` doc comment was added.
+
+**Controls.** The unit test `test_trust_boundary_contract_is_exactly_one_fixed_item`
+checks that each of the following is refused:
+
+- a second, unrelated conjunct (`string_raw_parts_contract(..), len>0`),
+  one placed before the item (`len<=cap, string_raw_parts_contract(..)`),
+  and the item replaced by `len<=cap`;
+- a changed spec (an added `len>0`);
+- the function made `pub(crate)`;
+- a row in `into_std`, in another file or in another impl;
+- an empty pinned table;
+- an item outside the fixed list.
+
+An unverified contract stays `unproved`. A Verus control in
+`verify_string.py`, `raw_parts_without_contract` (the `requires` removed),
+is detected: 366 verified and 1 error, against 367 and 0 for the model.
+
+**Run**, one at a time:
+
+- `python3 scripts/verify_string.py --kani --mutations`: pass, 336 s; the
+  model 367 verified and 0 errors; 8 solver controls (7 earlier and the new
+  one) and the compiled pointer control detected; the nine Kani harnesses by
+  exact name; 14 bindings, `from_raw_parts` bound to
+  `string_raw_parts_caller`.
+- `python3 scripts/verify_owner_protocol.py --mutations`: pass, 1,139 s;
+  65 results, `source_closure_complete`, no reused prerequisite; bindings
+  480, unchanged.
+- `python3 scripts/test_verify.py`: 74 tests, OK, 157 s.
+- `cargo fmt --all --check`: clean.
+
+Not run: `owner_closure.py --controls` and the `verify_source.py` groups
+(their inputs did not change: no owner, wrapper or harness was added),
+`scripts/source_certificate.py`, `scripts/verify_panic_paths.py`,
+`scripts/verify_wrapping_memory.py`, Miri, and `cargo test` and clippy (no
+non-proof Rust file changed). No machine-code comparison was needed: no
+product file changed.
+
+**Row counts.** `counts.py` against `59cc582`, using the bindings of the runs
+above; before, the rebound row is counted under its old contract:
+
+| Disposition | `59cc582` | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 105 | 105 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 0 | 1 |
+| premise-stated-not-proved | 978 | 977 |
+| unproved | 7 | 7 |
+| total | 1,181 | 1,181 |
+
+One row moved, the `String::from_raw_parts` block, from stated to
+`trust-boundary`. Against the earlier unit 9 table (971 stated, 14
+unproved), the 7 UTF-8 rows count as stated in both columns. The reason is
+that the string summary on disk now comes from a `--kani` run, which lists
+the Kani contract as verified (the bindings-only artifact). Of the 14 String
+rows, 1 is now `trust-boundary` and 13 are stated: UTF-8 6, push 2,
+replace 1, `retain_next` 2, `retain_restore` 1, `string_drain_restore` 1.
+The certificate itself was not run.

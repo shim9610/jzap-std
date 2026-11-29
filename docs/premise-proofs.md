@@ -227,6 +227,38 @@ Status: not applied. The first feasibility runs (unit 9, "Rule E: stopped at
 the first probes") found that Kani refuses a safe reference built on the
 stubbed storage, which the String methods need; see there.
 
+### Verification-only ghost state (approved by the owner on 2026-11-29)
+
+**F. Ghost fields and ghost state under the Verus cfg.** Approved by the owner
+on 2026-11-29 for unit 2. Ghost (verification-only) fields and ghost state may
+be added to product types and functions only when they exist solely under the
+Verus verification cfg (`verus_keep_ghost`, as the existing
+`cfg_attr(verus_keep_ghost, ...)` specifications do) and therefore vanish from
+every real build. The owner's reasoning: such additions are like comments and
+are acceptable as long as the built binaries do not change.
+
+1. *Form.* Only items, fields, parameters, attributes and blocks that are
+   compiled solely under `cfg(verus_keep_ghost)` or
+   `cfg_attr(verus_keep_ghost, ...)`: ghost or tracked fields, ghost or
+   tracked parameters, `proof!` blocks, specifications and spec or proof
+   functions.
+2. *Acceptance.* Every product file touched passes the machine-code identity
+   check: `tools/perf-audit/codegen_diff.py` on builds with
+   `RUSTFLAGS="-C symbol-mangling-version=v0"` of `deque`,
+   `jzap-throughput-analysis`, `string`, `binary_heap` and `scratch_slice`,
+   in build directories of equal path length, with 0 differing function
+   bodies, plus a byte-identical rebuild in the same directory. The normal
+   `cargo build` and `cargo test` are unaffected.
+3. *Still forbidden.* Runtime checks, clamps, refusal branches, reordering,
+   and any change visible in a build without `verus_keep_ghost` (a new
+   non-ghost field, type, parameter or call).
+4. *Scope.* The rule permits the additions; it is not a basis. A premise
+   proved with ghost state is reported under the basis its proof meets, and
+   the trusted specifications it needs are listed with the row.
+
+Status: not applied. The first probe (unit 2, "Verus ghost-state probe")
+stopped before any product file was touched.
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),
@@ -3573,6 +3605,61 @@ weakened `mem::forget`, `upcast_usize`, and the aliasing axiom
 `shared_ref_param_initialized`. The owner half of charge ownership (each
 bare-count site holds a retained charge of its bytes) stays unproved, so the
 decisions below are unchanged.
+
+### Verus ghost-state probe
+
+On owner request (2026-11-29), under rule F, Verus was tried for charge
+ownership on the real source: a tracked token per charge in the local
+`MemoryBudget` ledger (step 1), then one owner chain through
+`storage::deallocate` (step 2). Stopped at step 1. No product file, script,
+binding or status changed (`git diff d76dab5 -- src scripts` is empty), so no
+machine-code comparison was needed and none was made. Verus
+0.2026.11.02.8bf68ee, Z3 4.16.0, Rust 1.95.0.
+
+| Step | Result |
+| --- | --- |
+| 1. Ledger with tracked tokens on `src/budget.rs` | Stopped: Verus cannot read or write `core::cell::Cell` soundly, see below. No ghost field was added |
+| 2. `storage::deallocate` and one owner | Not attempted (step 1 failed). What `Accounting<'_>` needs in Verus was not tested |
+| 3. Extension assessment | Not attempted |
+| 4. Controls | Not applicable: nothing was proved. The probe outcomes below are themselves checked results |
+
+**What blocks step 1.** The ledger words are `Cell<usize>` and every
+transition reads and writes them through `&self`. In a copy of the tree with
+only `#[cfg_attr(verus_keep_ghost, verus_verify)]` on `MemoryBudget::release`,
+Verus (run like the `local-budget` target) reports `core::cell::Cell` and
+`Cell::get`/`Cell::set` as unsupported and suggests an
+`external_type_specification` and `assume_specification`s. vstd has no Cell
+specification (its cells are `PCell` and `InvCell`, which need a tracked
+permission). In Verus a shared reference is an immutable value, so no
+`assume_specification` of `Cell::get`/`set` can track the content. Four
+minimal crates (local, `target/verification/i16/unit2/verus-probe/cells/`):
+
+| Probe | Trusted specification of `Cell` | Verus result |
+| --- | --- | --- |
+| C1 | opaque type, `get` and `set` with no `ensures` | sound, but `release` fails: `precondition not satisfied` for `retire`'s `bytes <= current` (2 verified, 1 error). No ledger fact can reach a read value |
+| C2 | `get` with an added `Tracked<&Perm>` parameter, so that a ghost permission states the content | refused: `assume_specification requires function type signature to match ... exactly` |
+| C3 | `get ensures r == content(*c)` (uninterpreted view), `set` with no `ensures` | verifies `ensures a == b` for `a = c.get(); c.set(other); b = c.get()`; the compiled binary prints `a=0 b=1`. Unsound |
+| C4 | C3 plus `set ensures content(*c) == v` | verifies `ensures false` (1 verified, 0 errors). Unsound |
+
+So a ghost ledger over the real `Cell` fields has nothing to stand on: the only
+sound specification (C1) gives no value, and every specification that gives
+one is either refused (C2) or unsound (C3, C4). Rule F allows ghost fields and
+parameters, but a permission must be passed to `Cell::get` and `Cell::set`
+themselves, which `assume_specification` does not allow. Making the ledger
+words a type with a permission (vstd `PCell`, or a crate type whose methods
+take a tracked permission under `verus_keep_ghost`) changes the type of the
+fields in every build, which rule F does not permit; an `external_body`
+wrapper is refused by `--no-cheating` in the product crate, and
+`tools/direct-verus/std-specs.rs` admits only checked `assume_specification`
+entries. Each of these would need a new owner decision.
+
+Runs (local, raw outputs under `target/verification/i16/unit2/verus-probe/`):
+the unchanged `local-budget` target as a baseline (PASS, 301 obligations,
+26 s); the real-tree attempt (`out/a1-release-verify`, 3 s); C1 to C4 (each
+under 5 s). Nothing timed out.
+
+What could be reclassified: nothing. All 15 unit 2 contracts stay
+`premise-stated-not-proved`.
 
 ### Decisions for the owner
 

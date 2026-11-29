@@ -244,7 +244,7 @@ a radiation-induced bit flip can break any proved invariant (a length, a
 capacity, a pointer, a return address) and lead to undefined behavior; it is
 outside what this library can establish or detect. Deployments that must
 tolerate such faults (space-grade or long-running high-reliability systems)
-need hardware and system measures around the library: ECC memory and
+need hardware and system measures: ECC memory and
 scrubbing, redundant or lockstep processors, watchdogs and safe modes, or
 compiler-level hardening of the final program. This assumption is stated
 here, approved by the owner on 2026-11-29; it is not an item of the list

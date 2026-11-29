@@ -139,6 +139,57 @@ change the condition that the owner, or the owner and wrapper, are closed.
 Trusted and stated with every such row: the trust item, in addition to what
 rule A states.
 
+### Guarded store (approved by the owner on 2026-11-29)
+
+**D. `guarded-store`.** Approved by the owner on 2026-11-29 ("가로 하자"). It is
+a disposition of one owner-closure site, reported under its own name and
+never merged into `instantiated-kani`, `instantiated-kani+local`,
+`instantiated-kani+trust`, `trust-boundary` or a harness. `scripts/owner_closure.py`
+accepts a site as `guarded-store` only when it is listed in the pinned table
+`scripts/guarded_store.py` `SITES` (which holds exactly one site:
+`guard.owner.len = Checked::new(next)` in `Scratch::try_resize_with_init`,
+`src/scratch.rs`) and `guarded_store.check` establishes all of:
+
+1. *Immutable bound.* The bound of the owner invariant (`capacity()`) is a
+   getter whose whole definition is pinned and reads one field (`storage`).
+   In every non-proof file that can name the field (the owner's module and its
+   children; the field is private and those files include only proof files),
+   the field occurs only in the struct, in the one constructor literal, and as
+   the receiver of a method of a pinned list that cannot replace or shorten
+   it (`len`, `as_ptr`, `as_mut_ptr`, `get_mut`, `get_unchecked`); the scanner
+   inventory has no assignment, mutable borrow or pattern binding of it.
+2. *Dominating admission.* In a structural parse of the function body (whose
+   comment-stripped text is pinned by sha256), the body is a straight sequence
+   of top-level statements, and one of them, before the loop, is exactly the
+   expression statement `geometry::admitted_end(0, new_len, self.capacity())
+   .ok_or(..)?;`, which returns early unless the admission is `Some`. The
+   bound name `new_len` is an immutable parameter (no `mut` in the signature)
+   and is never assigned or mutably borrowed in the body; the owner is `self`,
+   moved into an immutable guard binding whose `owner` field is never assigned.
+   No statement before the admission contains the store, a loop or a label.
+3. *Loop guard and value.* The store is a top-level statement of the body of
+   the loop `while guard.owner.len() < new_len { .. }`, which is a top-level
+   statement after the admission. The loop body begins with
+   `let index = guard.owner.len();` and
+   `let next = geometry::initialized_next(index, new_len);`; `index` and
+   `next` are not reassigned; the store is the last statement of the loop body
+   and the only write of the length in the function.
+4. *Arithmetic, solver-proved on the product kernels.* The pinned
+   `verus_spec` texts of `geometry::admitted_end` and
+   `geometry::initialized_next` (`src/slice/geometry.rs`) are verified by the
+   direct Verus target `scratch-slice`, and the maintained function
+   `guarded_store_step` in its entry (`tools/direct-verus/scratch-slice.rs`,
+   pinned) calls both product kernels and proves, for every word, that
+   `admitted_end(0, new_len, cap) == Some(_)` and `index < new_len` give
+   `initialized_next(index, new_len) == index + 1 <= new_len <= cap`.
+5. *Scope.* Only the sites of the pinned table. Every other write and
+   constructor of the owner still needs its own harness.
+
+Trusted and stated with the site: the structural parse is of the pinned
+source text, not of MIR; the correspondence of the parsed statements to Rust
+semantics is the documented semantics of `?`, `while` and immutable bindings
+(compiler item of the fixed trust boundary).
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),

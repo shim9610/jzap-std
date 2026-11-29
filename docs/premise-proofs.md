@@ -190,6 +190,43 @@ source text, not of MIR; the correspondence of the parsed statements to Rust
 semantics is the documented semantics of `?`, `while` and immutable bindings
 (compiler item of the fixed trust boundary).
 
+### Whole-method closure of `Vec<u8>` on stubbed storage (approved by the owner on 2026-11-29)
+
+**E. `instantiated-kani@u8-stubbed`.** Approved by the owner on 2026-11-29
+("추천대로") for unit 9 (String). It is an instantiation of its own: it is
+reported under this name and never merged into the `T = ()` closure, into
+`instantiated-kani`, `instantiated-kani+local`, `instantiated-kani+trust`,
+`guarded-store` or `trust-boundary`.
+
+1. *Instantiation.* The owner `Vec<u8, P, L>` (and the wrapper String over
+   it) is closed by actual-Rust Kani harnesses that run whole product
+   methods at `u8` over every word of the owner, with the storage functions
+   and the memory operations the methods use replaced by harness-only stubs
+   (`-Z stubbing`, in modules compiled only under `--cfg jzap_closure_stubs`,
+   as for the sized capacity paths). The stubbed functions are the
+   allocator (`storage::allocate`), `storage::reallocate`,
+   `storage::deallocate`, and the memory operations of the methods
+   (`core::ptr::copy_nonoverlapping`, `core::ptr::copy`,
+   `core::ptr::write_bytes`, element reads and writes through `as_mut_ptr`,
+   pointer offsets, and the like).
+2. *Stub obligations.* The stubs record the one live allocation (address,
+   size) and assert that every access range lies inside the recorded
+   allocation, that `reallocate` and `deallocate` are given exactly that
+   allocation, and that no access follows a deallocation. The stub texts are
+   pinned in the scripts.
+3. *Trust.* The stubs rest only on the trust items "a successful allocation
+   or reallocation returns storage valid for the requested layout" and "the
+   compiler, `core` and `alloc` behave as documented".
+4. *Controls*, each detected: an access range off by one in a stub; a stub
+   that skips its bounds assertion; a defect injected in a `Vec<u8>` method;
+   a closure-table control (a site left uncovered leaves String not closed).
+5. *Scope.* Only `Vec<u8>` and the String wrapper. Everything rules A to D
+   state is unchanged.
+
+Status: not applied. The first feasibility runs (unit 9, "Rule E: stopped at
+the first probes") found that Kani refuses a safe reference built on the
+stubbed storage, which the String methods need; see there.
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),
@@ -299,7 +336,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
-| 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design (below): String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
+| 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through) (below): String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
 
 Unit 1 comes first: it has the most rows (399) and String, BinaryHeap and
@@ -3126,3 +3163,84 @@ certificate run with its Kani stage would count them as stated.
    with the basis `trust-boundary` (item "public unsafe caller").
 4. The UTF-8 invariant has no basis; the guard cursor states of `Retain` and
    `Drain` have none either.
+
+### Rule E: stopped at the first probes (owner approval of 2026-11-29)
+
+The owner approved the recommendations on 2026-11-29 ("추천대로"): rule E
+(text in "Rule" above, committed before any implementation), the rebinding of
+the `String::from_raw_parts` row, and the UTF-8 invariant out of scope. Work
+on rule E stopped at the stop condition "Kani cannot handle the stubbed
+storage". The stopping point is the probes below, made in a disposable copy
+of the tree (`git archive 48b105f`), one harness at a time (Kani 0.68.0,
+CBMC 6.11.0, `--object-bits 10`, `-Z stubbing`, `--cfg jzap_closure_stubs`).
+The probes were added to `mod sized` of `src/vec/growth_proofs.rs` and reuse its
+recording `allocate`/`reallocate`/`deallocate` stubs and its fixture
+`closure_sized_owner::<u8, _>` (a fake address recorded in `LIVE`). The probe
+diff and logs are kept locally under `target/verification/i16/unit9/probe/`.
+No file of the tree changed except this document. No product file, script,
+binding or status changed.
+
+| Probe | Stubs beyond storage | Result |
+| --- | --- | --- |
+| `Vec<u8>::try_extend_copy`, any owner, a source of any length built with `core::slice::from_raw_parts` on a fake address | `copy_nonoverlapping` (asserts the destination range inside `LIVE`) | failed: the pointer offset `ptr.add(len)` ("Kani does not support reasoning about pointer to unallocated memory"; "Offset result address must equal original pointer address plus offset"), and `from_raw_parts` in the harness ("dereference failure: pointer invalid"); 4.5 s |
+| the same, with the stub `<*mut u8>::add` → `wrapping_add` | `copy_nonoverlapping`, `add` | the offset failure is gone; the harness's own `from_raw_parts` still fails; 5.3 s |
+| the same, source built by `transmute::<(*const u8, usize), &[u8]>` (checked after: length and address) | `copy_nonoverlapping`, `add` | **verified**, cover satisfied (a successful growing copy of a nonempty source); 5.3 s |
+| `Vec<u8>::as_slice` on the fixture owner | `add` | failed: `core::slice::from_raw_parts` ("dereference failure: pointer invalid", `core/src/slice/raw.rs:139`); 0.8 s |
+| `String::truncate(at)` for any `at`, on a String over the fixture owner | `add`, `core::slice::from_raw_parts` (asserts the range inside `LIVE`, returns the fat pointer by `transmute`) | failed: `str::is_char_boundary` reads `self.as_bytes()[index]` (`core/src/str/mod.rs:396`): "dereference failure: pointer NULL / outside object bounds / dead object"; 1.5 s |
+
+What this shows:
+
+- Pointer arithmetic on the fake address works once the offset is stubbed,
+  and a method that only copies bytes between raw pointers (the
+  `try_extend_copy` probe) verifies over every word.
+- A safe reference on the stubbed storage does not. `Vec::as_slice` and
+  `as_mut_slice` build one with `core::slice::from_raw_parts(_mut)`, and Kani
+  checks that its pointer is valid. If that function is stubbed too, `core`
+  then reads the bytes through the reference by indexing a place (not a
+  call), and Kani finds no object there. The stubbed storage has no
+  contents.
+- The String methods read the owner bytes through such references in their
+  own bodies: `boundary` (`is_char_boundary`) in `truncate`, `try_split_off`,
+  `try_replace_range`, `try_insert(_str)`, `remove`, `try_extend_from_within`
+  and `try_drain`; `chars()` in `pop`, `remove`, `try_retain` and the `Drain`
+  iterator; `core::str::from_utf8` in `try_from_utf8`. On the `Vec<u8>` side,
+  the whole-method closure would also need every Vec site at `u8`, including
+  the methods that hand element references to callbacks or comparisons
+  (`try_retain_mut`, `try_dedup_by`, `try_extract_if`, the drain and splice
+  iterators, `try_clone`) and the VecDeque site `into_vec`, whose `T = ()`
+  harness assumes the VecDeque invariant.
+
+Going further would need stubs of `core` reading functions
+(`is_char_boundary`, `str::get`, `Chars::next`/`next_back`/`as_str`,
+`from_utf8`, slice construction), each returning an arbitrary result that
+includes the documented one, because the stubbed storage has no bytes. Those
+functions are not memory operations, and rule E lists only the allocator and
+memory operations. That is a rule beyond the one approved, so work stopped
+here.
+
+Not started, because work stopped first: rule E harnesses, stub pins and
+controls; the exact-name selection of the nine String model harnesses;
+`WRAPPERS['String']`; the push/replace restatements and their discharges;
+`string_drain_restore`; the rebinding of the `String::from_raw_parts` row
+(item 2 of the approval). The checks of the request (owner closure
+controls, `verify_source.py` groups, `verify_string.py --kani --mutations`,
+`verify_owner_protocol.py --mutations`, `test_verify.py`, `cargo fmt`) were
+not run. No committed file other than this document changed. Row counts are
+those of the table above (`counts.py` against `59cc582`: identical, no script
+or binding changed).
+
+Decisions for the owner:
+
+1. Whether rule E may also admit stubs of the `core` slice and `str` reading
+   functions that the String and Vec<u8> methods call (slice construction,
+   `is_char_boundary`, `str::get`, the `Chars` methods, `from_utf8`), each
+   returning an arbitrary value that includes the documented result and
+   asserting that its range lies inside the recorded allocation. The
+   String's length invariant does not depend on the byte contents. A
+   closure on these stubs would still not cover place reads inside `core`
+   bodies that are not stubbed.
+2. How the `Vec<u8>` closure treats the Vec methods that give element
+   references to user code (`try_retain_mut`, `try_dedup_by`,
+   `try_extract_if`, iterators) and the joint VecDeque site at `u8`.
+3. Whether to carry out item 2 (the `String::from_raw_parts` rebinding)
+   independently of rule E.

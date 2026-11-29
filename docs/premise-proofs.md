@@ -235,7 +235,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
-| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Stopped (below): borrowed `Scratch` is a distinct owner, `ScratchBuf` a wrapper of its one Vec word. The `Scratch` closure does not close: the approved `cfg(kani)` loop invariant on `try_resize_with_init` fails in Kani's write-set instrumentation; it verifies in a disposable copy only with a changed loop body, and a harness-side stub of `get_mut` (approved 2026-11-29) does not change that; no newer Kani or CBMC exists. No product file changed and no contract changed status. Six of the 7 rest on `raw_valid` of a borrowed slice (the core-semantics trust item) beside the owner invariant, which no approved rule accepts |
+| 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Stopped (below): borrowed `Scratch` is a distinct owner, `ScratchBuf` a wrapper of its one Vec word. The `Scratch` closure does not close: the approved `cfg(kani)` loop invariant on `try_resize_with_init` fails in Kani's write-set instrumentation; it verifies in a disposable copy only with a changed loop body, and a harness-side stub of `get_mut` (approved 2026-11-29) does not change that; no newer Kani or CBMC exists. Steps 2 and 3 (approved 2026-11-29): rule C (`instantiated-kani+trust`) is implemented; `ScratchBuf` is closed as a wrapper of Vec; `scratch_cloned_caller` and `scratch_copy_caller` are split per owner, and their ScratchBuf rows (3) move to `instantiated-kani+local` (1) and `instantiated-kani+trust` (2). The 7 contracts keep their `Scratch` rows, all stated while `Scratch` is not closed. No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Not started |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
 
@@ -2573,3 +2573,145 @@ The stub harness file and the logs are kept locally
 `target/verification/i16/unit8/alone/s1.log` to `s7.log`, `kept/e4-letelse-stub.log`).
 Row counts are unchanged from the table above (no script, binding or status
 changed).
+
+### Steps 2 and 3 (owner approval of 2026-11-29): rule C and the ScratchBuf wrapper
+
+The owner approved steps 2 and 3 independently of step 1 on 2026-11-29. Step 1
+(the `Scratch` loop) was not touched: the borrowed `Scratch` is not an owner of
+`scripts/owner_closure.py`, and its rows stay stated. No non-proof product file
+changed: `git diff 8d4b2be -- src ':!src/**/*proofs.rs'` is empty.
+
+**Rule C** (text in "Rule" above, committed before the implementation). In
+`scripts/local_acceptance.py` a contract entry may list `trust` conjuncts, each
+with one item of `premise_status.TRUST_BOUNDARY_ITEMS`; `split` refuses an
+item outside `ADMITTED_TRUST = ('core-semantics',)`, a listed conjunct that is
+missing or repeated, any other conjunct (as an undischarged local fact) and a
+repeated `paired_storage`. A contract with trust conjuncts has the disposition
+`instantiated-kani+trust` (`premise_status.INSTANTIATED_TRUST`), counted
+separately by `source_certificate.py` (`DISPOSITIONS`); each row carries the
+trust item in its evidence. `disposition` and `check` require Vec and the
+contract's own wrapper closed. Rule A's `paired_storage` is required only for a
+contract entry that uses the storage (`storage=False` for the clone caller);
+the rule text permits it at most once.
+
+**Exact-name selection.** `verify_scratch_slice.py` and the `scratch-slice`
+Kani job of `scripts/verify.py` run the four scratch model harnesses by exact
+name (`SCRATCH_MODEL_HARNESSES`), so that the closure harnesses under
+`scratch::proofs::closure` do not change their selection or count; a unit test
+pins both.
+
+**ScratchBuf as a wrapper of Vec.** `WRAPPERS['ScratchBuf']`: the struct is
+exactly `values: Vec<T, P, L>`, private, in `src/scratch/owned.rs`, which is the
+module's only file and includes none; no helper receives the field and no
+kernel is pinned (the heap-only kernel check is now per wrapper). Its six
+literals map to two harnesses in `src/scratch/closure_proofs.rs` (included by
+`src/scratch/proofs.rs` under `feature = "alloc"`), group `scratch-closure`
+(loop contracts on):
+
+| Harness (`scratch::proofs::closure::`) | Literals | Asserts | Solver time (alone) |
+| --- | --- | --- | ---: |
+| `closure_constructors_establish_the_invariant` | `new` (also `Default`, `TryDefault`), `try_with_capacity_in` (also `try_with_capacity`), `try_with_capacity_and_limit_in` (also `try_with_capacity_and_limit`), any request and limit word | the Vec invariant of the field and its zero-sized pairing (`as_slice().as_ptr()` is the dangling address) through the public getters; capacity at least the request; the limit | 3.1 s |
+| `closure_from_vec_and_copies_establish_the_invariant` | `from_vec` of every Vec under its invariant (helper `closure_vec_owner`, owner Vec), `try_clone`, `try_clone_in` (`Budget::Unmetered`), both length policies | the same, the copied length, capacity at least the source's, the limit, and `into_vec` | 37.0 s |
+
+Covers satisfied: a successful and a refused limited constructor, a nonempty
+`try_clone` and `try_clone_in` under each policy. Solver controls (each a
+product mutation in a disposable copy that must end in a counterexample):
+`closure-scratchbuf-limit` (the limited constructor passes the capacity as the
+limit), `closure-scratchbuf-clone-length` (`try_clone` drops the copy of the
+values), `closure-scratchbuf-clone-in-length` (`try_clone_in` resizes to 0).
+Closure controls (`owner_closure.py --controls`): Vec not closed (ScratchBuf
+not closed), an added `kani::assume` in the copies harness (ScratchBuf not
+closed, Vec closed), an unmapped lend `(&mut self.values).clear()`, a second
+field, a write of the field and an unmapped literal (each fails the script).
+`FOUNDATION_CONTROLS = 182`.
+
+| Owner | Closed at `T = ()` | Dispositions | Uses the invariant of |
+| --- | --- | --- | --- |
+| `ScratchBuf` (wrapper of Vec) | yes | 6 harness | Vec |
+
+**Per-owner splits** (`tools/memory-proof/scratch.verus.rs`,
+`scripts/scratch_callers.py`). The ScratchBuf rows are bound to two new
+maintained callers; the `Scratch` rows keep the old contracts.
+
+| New contract | `requires` | Rows | Basis |
+| --- | --- | ---: | --- |
+| `scratch_buf_cloned_caller` | `start<=cap<=limit, byte_valid(cap,size)` | 1 (`ScratchBuf::try_extend_cloned`) | `instantiated-kani+local` (rule A: (i) only) |
+| `scratch_buf_copy_caller` | `len<=cap<=limit, byte_valid(cap,size), paired_storage(s,cap,size)`, and the five source conjuncts `raw_valid(source)`, `source.cap==count`, `source.size==s.size`, `source.align==s.align`, the disjointness of `source` and `s` | 2 (`ScratchBuf::copy_admitted`) | `instantiated-kani+trust` (rule C: (i), (ii) and five conjuncts of `core-semantics`) |
+
+`scratch_buf_copy_caller` derives `raw_valid(s)` from the pairing with the
+proved lemma `paired_raw`. The scratch model repeats the three rule B
+definitions of the heap model (`from_allocation`, `paired_storage`,
+`paired_raw`); `local_acceptance.check_scratch` compares them as text and also
+pins the scratch files' review hashes, the whole-body correspondence and the
+binding of each split site. Three new Verus controls are detected: the copy
+without `paired_storage`, the copy without the disjointness, the clone without
+the `start <= index` test. Four existing control patterns were made unique
+(they now name their own function's context); their mutations are unchanged.
+
+Unit-test controls (`test_trust_rule_refuses_each_unsound_case`): an extra
+conjunct (`count>0`), a changed trust conjunct (`source.cap>=count`), a
+repeated trust conjunct, a repeated `paired_storage`, a trust conjunct listed
+under `allocator-storage`, `public-unsafe-caller` or a name outside the list,
+Vec or ScratchBuf not closed (in `check` and in `disposition`), a row in the
+borrowed `Scratch`, in another ScratchBuf function or in another file, a
+changed rule B definition and a split site bound back to the old contract:
+each is refused. The borrowed `Scratch` contracts stay stated.
+
+**Contracts.** Moved: the two new ScratchBuf contracts (3 rows). Left stated,
+with the reasons of the table above: `scratch_prefix_caller`,
+`scratch_push_caller`, `scratch_pop_caller`, `scratch_truncate_caller`,
+`scratch_resize_init_caller`, and the `Scratch` rows of `scratch_copy_caller`
+(4) and `scratch_cloned_caller` (1): `Scratch` is not closed (step 1). Rule C
+would apply to the copy and to the storage conjuncts once it is;
+`scratch_pop_caller` would still need a discharge of `0<len`, which rule C does
+not cover.
+
+**Run**, one at a time on this tree (Kani 0.68.0, CBMC 6.11.0, CaDiCaL):
+
+- The two harnesses alone (`cargo kani --lib --exact`, loop contracts on,
+  `--object-bits 10`): verified, 3.1 s and 37.0 s.
+- `python3 scripts/owner_closure.py --controls`: pass, 85 s; Buffer, Vec,
+  VecDeque, BinaryHeap and ScratchBuf closed; 21 of 21 controls detected.
+- `python3 scripts/verify_source.py --group scratch-closure --mutations`: pass,
+  607 s; 2 of 2 harnesses, 3 of 3 controls detected. (A first run was stopped
+  before its end because `cargo fmt` then changed the harness file; it was
+  rerun on the formatted tree.)
+- `python3 scripts/verify_scratch_slice.py --kani --mutations`: pass, 280 s,
+  `complete=True`; maintained callers 367 verified and 0 errors; 8 Kani
+  harnesses by exact name (4 scratch, 4 slice); 16 solver and 7 text controls
+  and 6 compiled controls detected; 25 bindings.
+- `python3 scripts/verify_owner_protocol.py --mutations`: pass, 1,306 s,
+  65 results, `source_closure_complete`, no reused prerequisite; bindings 480
+  (91 state writes, 10 lends, 132 constructor fields, 181 unsafe callers),
+  unchanged.
+- `python3 scripts/test_verify.py`: 71 OK. `cargo fmt --all --check`: clean.
+
+Not run: `cargo test` and clippy (no non-proof product file changed),
+`scripts/source_certificate.py`, `scripts/verify_panic_paths.py`,
+`scripts/verify_wrapping_memory.py`, Miri, the other `verify_source.py` groups
+(their files did not change). No machine-code comparison: no product file
+changed.
+
+**Row counts** (`counts.py`, local copy
+`target/verification/i16/unit8/counts/counts.py`; before with
+`premise_status.py` and `local_acceptance.py` of `8d4b2be` and the ScratchBuf
+rows under their names before the split, after with this tree; both on the
+bindings of the runs above):
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| solver-and-source-connected | 105 | 105 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | 37 | 38 |
+| instantiated-kani+trust | — | 2 |
+| trust-boundary | 0 | 0 |
+| premise-stated-not-proved | 987 | 984 |
+| unproved | 14 | 14 |
+| total | 1,181 | 1,181 |
+
+The 3 moved rows are exactly the ScratchBuf rows (`try_extend_cloned` 1,
+`copy_admitted` 2). Against the earlier unit 8 table (983 stated, 18
+unproved), four rows moved from `unproved` to stated in both columns: the
+scratch summary on disk now lists its Kani harnesses as verified (it was a run
+without `--kani`), so the rows of the two bounded scratch scenarios count as
+stated. The certificate itself was not run.

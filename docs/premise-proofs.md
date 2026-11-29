@@ -238,6 +238,18 @@ library invariant.
 - User callbacks return (they do not panic or abort) and satisfy the stated
   trait laws.
 
+Underneath the whole list, every proof also assumes that the hardware (CPU,
+memory, interconnect) executes the program correctly. A hardware fault such as
+a radiation-induced bit flip can break any proved invariant (a length, a
+capacity, a pointer, a return address) and lead to undefined behavior; it is
+outside what this library can establish or detect. Deployments that must
+tolerate such faults (space-grade or long-running high-reliability systems)
+need hardware and system measures around the library: ECC memory and
+scrubbing, redundant or lockstep processors, watchdogs and safe modes, or
+compiler-level hardening of the final program. This assumption is stated
+here, approved by the owner on 2026-11-29; it is not an item of the list
+above and is not a basis for any contract.
+
 A contract whose every row rests only on one of these items has the basis
 `trust-boundary` (approved on 2026-11-26), recorded in `premise_status.py`
 (`TRUST_BOUNDARY_ITEMS` is this list; `TRUST_BOUNDARY` maps a contract to one
@@ -2884,6 +2896,10 @@ conjuncts in any position, each exactly once. Reading recorded here: rule A
 (1) asks for the rule B pairing in the closure; Scratch has no allocation, its
 contracts use no `paired_storage` conjunct, and the storage validity is the
 rule C trust conjunct, so the pairing clause has nothing to apply to.
+The owner confirmed this reading on 2026-11-29: the validity of a borrowed
+`&mut [MaybeUninit<T>]` is guaranteed by the type system for every safe
+caller, and is broken only by undefined behavior that a caller's own `unsafe`
+code has already caused before the library runs.
 `scratch_pop_caller` stays stated (`0<len` from the `is_empty` guard in `pop`).
 Unit-test controls: Scratch not closed, a row in another function or in
 `Scratch<'a, u8>`, a listed storage conjunct dropped from the trust list, the

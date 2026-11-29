@@ -330,7 +330,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | # | Unit | Contracts | Invariant to prove | Status |
 | --- | --- | ---: | --- | --- |
 | 1 | Vec and Buffer owner | 59 | `len <= cap <= limit`, `byte_valid(cap)`; reservation and range results; Drain/hole and guard states tied to the owner | First attempt reverted (it changed the product). Under the constraint: step 1 done (contracts restated, no row closed); step 2 checked (no row closed: both candidates rest on a `requires` of the enclosing function); step 3 done (scanner pins borrows and pattern bindings, 10 rows bound, none closed); step 4 done (Buffer closure harnesses verified and registered; no contract changed status); step 5 done except L11 (Vec closure harnesses for the writers without a new loop invariant; the existing loop contract of `try_resize_with_init` does not verify here); step 6 done (sized capacity paths with stubbed storage, `[(); 1]`, a failing clone with bounded counts, `Capacity::for_slice`); step 7 done (task A: the loop contract of `try_resize_with_init` restated, L11 has its closure harness; task B: the splice leaves, the whole `try_finish` with a retained tail, IntoIter and the two whole-owner replacements); step 8 done for three loops (`try_resize_owned`, `try_extend_from_within`, `try_extend_fallible`: L16, L18, L19 and the iterator-driven extenders have closure harnesses) and not for two (the empty-tail loop of `try_finish`, the loop of `Buffer::collect_rest`); step 9 done (the Buffer lends have closure harnesses for a source without a bound; `scripts/owner_closure.py` reports Buffer closed and Vec not closed, blocked by the two `Vec::from_raw_parts` calls in `src/deque.rs`; four Buffer contracts are `instantiated-kani`); step 10 below |
-| 2 | Budget ledger | 15 | `occupied + available <= limit`, charge ownership | Not started |
+| 2 | Budget ledger | 15 | `occupied + available <= limit`, charge ownership | Stopped at the design (below): the ledger closure does not close. `occupied + available <= limit` holds after `commit`, cancel and `release` only for the bytes of a live entitlement. Seven product sites release a bare byte count taken from a charge retained by a storage owner of another unit, and no closure pairs an owner's layout and policy with a ledger charge. No contract moved, no file other than this document changed |
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
@@ -3359,3 +3359,222 @@ the Kani contract as verified (the bindings-only artifact). Of the 14 String
 rows, 1 is now `trust-boundary` and 13 are stated: UTF-8 6, push 2,
 replace 1, `retain_next` 2, `retain_restore` 1, `string_drain_restore` 1.
 The certificate itself was not run.
+
+## Unit 2: Budget ledger
+
+Stopped on 2026-11-29 at the stop condition "a closure that does not close".
+No product file changed: `git diff b58e17d -- src` is empty, and no script,
+binding or status changed. The design report
+(`target/verification/i16/designs/unit-2-no-product-change.md`, local) and the
+survey of the stated rows after unit 9
+(`target/verification/i16/designs/survey-after-unit-9.md`, local) were written
+from reading the source, the maintained contracts and the scanner inventory
+(`caller_bindings.inventory`, kept locally under `target/verification/i16/unit2/`).
+No solver was run.
+
+### Survey after unit 9
+
+The unit 9 counts method, rerun on this tree: 977 stated rows, by area and
+by the unit of their contract.
+
+| Area | Stated | Units of the contracts |
+| --- | ---: | --- |
+| `src/boxed*` | 122 | 2: 94, 1: 28 |
+| `src/init*` | 26 | 1: 26 |
+| `src/budget*` | 47 | 2: 28, 6: 18, 10: 1 |
+| `src/shared*`, `src/rc*` | 120 | 6: 120 |
+| hash | 111 | 5: 111 |
+| btree | 222 | 3: 221, 10: 1 |
+| `src/deque*` | 100 | 4: 85, 10: 15 |
+| `src/vec*` | 164 | 1: 148, 2: 16 |
+| `src/string*` | 13 | 9: 13 |
+| other | 52 | 1: 22, 2: 15, 10: 10, 7: 3, 8: 2 |
+
+Box and init are not units of their own, and no contract is specific to
+either:
+
+- **Box.** 94 of the 122 Box rows bind unit 2 contracts:
+  `transferred_credit` 65, `allocation_credit` 24, `reallocation_credit` 3
+  and `released_credit` 2. Their premise is the ledger invariant together with
+  charge ownership: the Box holds the charge that its layout and policy name.
+  The other 28 bind unit 1 contracts: `boxed_to_owner` 16 (the count and byte
+  bound of a Box slice that becomes a Vec), `cursor_before_read` 8 (the Span
+  cursor of the Box slice `IntoIter`), and `buffer_span` 2 and
+  `reservation_before_bulk_write` 2 (`Buffer`).
+- **init.** The 26 init rows bind unit 1 contracts:
+  `prefix_storage_connection` 23, `buffer_span` 2 and `admitted_cursor` 1.
+  Their premises are the destination extent supplied by the caller's storage
+  owner and returning callbacks, and for `admitted_cursor` the `requires` of
+  the directly verified `init::driver::run`. They do not depend on the
+  ledger.
+
+Of unit 2's 15 contracts, 10 have certificate rows (153 rows, all stated). The
+five adapters `reserved`, `reserve`, `commit`, `cancel` and `release` are the
+contracts of the modular-call entries of `src/budget_numeric.rs` in
+`verify_wrapping_memory.FAMILIES` and have no certificate row.
+
+### The 15 contracts
+
+| Contract | `requires` | Rows |
+| --- | --- | ---: |
+| `ledger_reserve` | `wf`, `bytes <= available`, a fresh key | 3 (`MemoryBudget::reserve`) |
+| `ledger_commit`, `ledger_cancel` | `wf`, the key pending | 3 (`Reservation::commit`), 2 (`Reservation::drop`, `Charge::drop`) |
+| `ledger_release` | `wf`, the key charged | 2 (`MemoryBudget::release`) |
+| `reserved`, `reserve` | `occupied + available <= limit` | modular entries only |
+| `commit`, `cancel` | the same and `bytes <= limit - available - occupied` | modular entries only |
+| `release` | the same and `bytes <= occupied` | modular entry only |
+| `allocation_credit` | `wf`, `bytes <= available`, a fresh key | 34 |
+| `reallocation_credit` | `owns(l, old)`, `new_bytes <= available`, a fresh key | 11 |
+| `released_credit` | `owns(l, c)` | 7 |
+| `transferred_credit` | `owns(l, c)`, the same policy and bytes | 73 |
+| `concurrent_commit_preserves_tokens` | `0 <= bytes <= reserved`, `reserved + occupied <= limit` | 17 |
+| `kani:budget::panic_proofs::reservation_and_commit_preserve_every_valid_state` | the fixture assumes `occupied + available <= limit` | 1 (`OwnedBudget::reserve`) |
+
+`wf` is the ghost ledger of `tools/direct-verus/budget-ledger.rs`:
+`occupied` is the sum of the live charges and `limit - occupied - available`
+the sum of the live reservations. `owns(l, c)` adds that the credit `c` is a
+live charge of `c.bytes` in that ledger. So every contract except `reserved`,
+`reserve` and the Kani row rests on charge ownership.
+
+### Owners
+
+Checked from the source and the scanner inventory:
+
+| Owner | Words | Constructor | Writes | Lends and swaps |
+| --- | --- | --- | --- | --- |
+| `MemoryBudget` (`src/budget.rs`) | `limit`, `occupied: Cell`, `available: Cell`, private | the `new` literal | five `Cell::set` stores, which the scanner records as `protocol_method` rows: `reserve` (`available`), `release` (`occupied`, `available`), `Reservation::commit` (`occupied`), `Reservation::drop` (`available`) | every `&self` method (a `&MemoryBudget` is a write capability). Holders: the tokens, `Budget::Limited`, `Accounting::Local`, `OwnedBudget::ledger()`. No swap or replacement in the product |
+| `ConcurrentMemoryBudget` (`src/budget/concurrent.rs`) | `limit`, `used: AtomicUsize`, private | `new` (two cfg variants) | the `compare_exchange` in `reserve` (after the directly verified `admit`) and the `fetch_sub` in `release` | `&self`. Holders: the tokens, `ConcurrentBudget`, `Accounting::Concurrent`, `OwnedConcurrentBudget::ledger()` |
+| `Reservation`, `Charge` and the concurrent tokens | `budget`, `bytes`, private, never written | one literal each (`reserve`, `commit`) | none | consumed by `commit`/`retain` (`mem::forget`) or `Drop`. A user `mem::forget` leaks budget and keeps the inequality |
+| `OwnedBudget`, `OwnedConcurrentBudget` (`src/budget/owned.rs`) | `inner: Rc<MemoryBudget>` / `Arc<ConcurrentMemoryBudget>`, private | `try_new`, `try_clone` | none | `ledger()`. They are not distinct ledger owners: the ledger words change only through the ledger methods, and the Rc/Arc counters are unit 6 |
+
+`MemoryBudget::release` (`pub(crate)`) is called by `Charge::drop` and by
+`Accounting::release`. Seven product sites call `Accounting::release` with a
+bare byte count:
+
+- `storage::deallocate` and `storage::reallocate` (the old size);
+- `CallRelease::drop` (built only by `pub unsafe fn CallRelease::new`);
+- `WeakRelease::drop` (`src/shared.rs`, the retired word);
+- `Vec::into_std`;
+- `BTreeMap::try_append` (two).
+
+The charges they release were retained by `r.commit().retain()` at eight
+sites: `storage::allocate_impl`, `storage::reallocate`, the std adoptions of
+Box, `Box<[T]>`, VecDeque and Vec, and `BTreeMap::try_append` (two).
+
+### Why the closure does not close
+
+| Transition | Keeps `occupied + available <= limit` |
+| --- | --- |
+| `new` | establishes it |
+| `reserve` | for every word (the kernel admits only `bytes <= available`) |
+| `Reservation::commit`, `Reservation::drop` | only if the token's bytes are still reserved |
+| `Charge::drop` | only if the charge's bytes are still occupied |
+| the seven bare-count releases | only if the calling owner still holds a retained charge of exactly those bytes in that ledger |
+
+The numeric invariant is not inductive on its own; it needs charge ownership.
+On the token side, charge ownership is an aggregate over the live tokens. The
+existing harness `every_other_owner_transition_preserves_existing_entitlements`
+has that one-holder-and-the-rest shape, but `owner_closure.py` closes per-owner
+word invariants and has no form for it. On the bare-count side, it is a fact
+about the storage owners of units 1, 3, 4, 5 and 6 and of Box: the owner
+holds a retained charge of `layout.size()` in the ledger its policy returns.
+No closure provides it:
+
+- the Vec, VecDeque, Buffer and wrapper closures run whole methods at
+  `T = ()` with `Unmetered`, where nothing is reserved;
+- the sized capacity harnesses stub `storage::allocate`, `reallocate` and
+  `deallocate`, so the ledger is not reached;
+- Box, the hash table, the B-tree and the shared allocations have no closure.
+
+A closure of the pairing would need `Budget::Limited` and sized elements at
+every storage site of those owners. That is beyond the approved
+instantiations.
+
+For the concurrent ledger, the same holds and interleavings add to it. Loom is
+execution evidence over the explored schedules and is not counted. All
+orderings are `Relaxed`, and each method makes at most one successful RMW, so
+the documented `core` behaviour gives the per-RMW effect. That a released byte
+count is still owned is a library invariant, not the `core-semantics` trust
+item.
+
+### Contracts: none moved
+
+All 15 stay `premise-stated-not-proved`:
+
+- the four `ledger_*`, `allocation_credit`, `commit`, `cancel` and `release`
+  need charge ownership;
+- `reallocation_credit`, `released_credit` and `transferred_credit` need
+  `owns(l, c)`, the storage owner's retained charge;
+- `concurrent_commit_preserves_tokens` needs charge ownership of the
+  concurrent ledger;
+- `reserved`, `reserve` and the Kani row need the numeric invariant, which is
+  not closed without charge ownership.
+
+No approved rule applies:
+
+- `instantiated-kani` and rules A and C need a closed owner. The
+  `instantiated-kani` row check also asks for a function of an owner generic
+  in its element, which `MemoryBudget` is not.
+- Rule D is a one-site table.
+- `trust-boundary` needs the whole premise to be one fixed item.
+
+### Not done
+
+Stopped before:
+
+- closure harnesses for the ledger owners and their deliberate-defect
+  controls;
+- `OWNERS` entries in `scripts/owner_closure.py`;
+- any status move and its unit-test controls;
+- the checks of the task. None was needed: no committed file other than this
+  document changed.
+
+No machine-code comparison was made, because no product file changed.
+
+### Row counts
+
+`counts.py` against `b58e17d` (local copy
+`target/verification/i16/unit2/counts/counts.py`, the bindings on disk):
+identical, as no script or binding changed.
+
+| Disposition | `b58e17d` | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 105 | 105 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| premise-stated-not-proved | 977 | 977 |
+| unproved | 7 | 7 |
+| total | 1,181 | 1,181 |
+
+The 7 unproved rows are the bindings-only artifact. One of them,
+`direct:budget-admit` in `src/budget/admission.rs`, is outside unit 2's 15
+contracts. It counts as unproved here because the direct-Verus summary on
+disk is a partial run. The certificate itself was not run.
+
+### Decisions for the owner
+
+1. **Charge ownership.** It is an invariant across owners. Options:
+   - (a) A storage-credit closure: each storage owner's invariant would state
+     that its `layout.size()` is a retained charge in the ledger of its
+     policy, closed at `Budget::Limited` with sized elements at every storage
+     site of Box, Vec, Buffer, VecDeque, the hash table, the B-tree and the
+     shared allocations. The ledger would also need a closure form for an
+     aggregate of live holders. Both are new instantiations or rules.
+   - (b) A trust item "a bare-count release releases a charge its caller
+     retained". It is not in the fixed list, so this would be a new rule.
+   - (c) Leave unit 2 stated.
+2. **Rebinding the no-arithmetic concurrent rows.** 10 of the 17
+   `concurrent_commit_preserves_tokens` rows do no arithmetic and write no
+   ledger word: `same_domain`, `is_metered`, `new` (2), `limit`, `used`,
+   `available`, the two `bytes` getters and `ConcurrentBudget::try_clone`.
+   Should they be rebound to contracts without `requires`? That would weaken
+   what those rows claim.
+3. **The `pub unsafe fn` rows.** 10 `transferred_credit` rows sit inside a
+   `pub unsafe fn`: `Box::from_raw_parts` (3 fields), `CallRelease::new`
+   (2 fields), the two `assume_init`, `Box<T>::from_raw`,
+   `Box<str>::from_utf8_unchecked` and `Vec::from_raw_parts`. Should they get
+   contracts of their own with the basis `trust-boundary` (item "public unsafe
+   caller"), as in unit 9? `Box::from_raw_parts` and `Vec::from_raw_parts` are
+   also called by the library.

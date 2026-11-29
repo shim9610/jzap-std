@@ -103,6 +103,28 @@ class ReplayTests(unittest.TestCase):
             self.assertIn('deque-closure', plan(area, ['direct-source'], ROOT/'target/probe')[0]['command'])
         for area in ('binary-heap', 'foundation', 'all'):
             self.assertIn('heap-closure', plan(area, ['direct-source'], ROOT/'target/probe')[0]['command'])
+        for area in ('scratch-slice', 'foundation', 'all'):
+            self.assertIn('scratch-closure', plan(area, ['direct-source'], ROOT/'target/probe')[0]['command'])
+
+    def test_scratch_model_harnesses_are_selected_by_exact_name(self):
+        # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
+        # must not change the selection or count of the four scratch model harnesses.
+        import verify
+        import verify_scratch_slice
+        import verify_source
+        self.assertEqual(['scratch::proofs::' + n for n in verify.SCRATCH_MODEL_HARNESSES],
+                         verify_scratch_slice.HARNESSES[:4])
+        jobs = [j for j in plan('scratch-slice', ['kani'], ROOT/'target/probe') if 'kani' in j['command']]
+        scratch = [j for j in jobs if any(a.startswith('scratch::') for a in j['command'])]
+        self.assertEqual(len(scratch), 1)
+        self.assertIn('--exact', scratch[0]['command'])
+        self.assertEqual([scratch[0]['command'][i + 1] for i, a in enumerate(scratch[0]['command']) if a == '--harness'],
+                         verify_scratch_slice.HARNESSES[:4])
+        closure = verify_source.CLOSURE['scratch-closure']
+        self.assertTrue(closure and all(n.startswith('scratch::proofs::closure::') for n in closure))
+        self.assertFalse(set(closure) & set(verify_scratch_slice.HARNESSES))
+        source = (ROOT / 'scripts/verify_scratch_slice.py').read_text()
+        self.assertIn("'--exact',*[a for n in names for a in ('--harness',n)]", source)
 
     def test_deque_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of deque::proofs::closure (issue #16, unit 4)
@@ -630,7 +652,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani+local': 0, TRUSTED: 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -641,7 +663,8 @@ class PremiseTests(unittest.TestCase):
         from premise_status import (INSTANTIATED, INSTANTIATED_KANI, STATED_NOT_PROVED, TRUSTED, TRUST_BOUNDARY,
                                     check_instantiated, disposition, premise)
         from source_certificate import BPLUS_ANCESTOR, obligation_counts, obligations
-        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True)}
+        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+                  'ScratchBuf': dict(closed=True)}
         vec = {'checked_owner_length', 'split_owner', 'shortened_owner', 'owner_to_array',
                'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'}
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect'} | vec)
@@ -663,8 +686,9 @@ class PremiseTests(unittest.TestCase):
         verified |= set(stays)
         for contract in stays:
             self.assertEqual(disposition(contract, verified, closed), STATED_NOT_PROVED)
-        # 12 instantiated-kani contracts and 11 instantiated-kani+local heap contracts.
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 23)
+        # 12 instantiated-kani contracts, 11 instantiated-kani+local heap contracts
+        # and the two ScratchBuf contracts (rule A and rule C, issue #16 unit 8).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 25)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -725,7 +749,8 @@ class PremiseTests(unittest.TestCase):
         from premise_status import INSTANTIATED_LOCAL, STATED_NOT_PROVED, check_instantiated, disposition
         import local_acceptance
         heap = list(local_acceptance.verify_binary_heap_contracts())
-        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True)}
+        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+                  'ScratchBuf': dict(closed=True)}
         self.assertEqual(set(local_acceptance.LEFT), {'heap_peek_caller', 'heap_restore_caller'})
         for contract in heap:
             expected = STATED_NOT_PROVED if contract in local_acceptance.LEFT else INSTANTIATED_LOCAL
@@ -748,7 +773,8 @@ class PremiseTests(unittest.TestCase):
         # Rule A (approved 2026-11-28): the controls the owner asked for.
         import local_acceptance as la
         import heap_callers
-        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True)}
+        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+                  'ScratchBuf': dict(closed=True)}
         self.assertEqual(set(la.check(ROOT, closed)), set(la.CONTRACTS))
 
         def copy(tmp):
@@ -816,6 +842,88 @@ class PremiseTests(unittest.TestCase):
                  '    pub fn clear(&mut self) {\n        core::rebuild(self.data.as_mut_slice());\n        self.data.clear()')
             with self.assertRaisesRegex(AssertionError, 'heap files changed|call table changed'):
                 la.check(root, closed)
+
+    def test_trust_rule_refuses_each_unsound_case(self):
+        # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the
+        # five source conjuncts under core-semantics; the clone caller has none.
+        import local_acceptance as la
+        import premise_status
+        from premise_status import INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, disposition
+        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+                  'ScratchBuf': dict(closed=True)}
+        self.assertEqual(la.basis('scratch_buf_copy_caller'), INSTANTIATED_TRUST)
+        self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
+        self.assertFalse(any(la.basis(n) == INSTANTIATED_TRUST for n in la.CONTRACTS if not n.startswith('scratch_buf_')))
+        names = {'scratch_buf_copy_caller', 'scratch_buf_cloned_caller', 'scratch_copy_caller', 'scratch_cloned_caller'}
+        self.assertEqual(disposition('scratch_buf_copy_caller', names, closed), INSTANTIATED_TRUST)
+        self.assertEqual(disposition('scratch_buf_cloned_caller', names, closed), INSTANTIATED_LOCAL)
+        # The borrowed Scratch rows stay stated (Scratch is not an owner of the closure).
+        for name in ('scratch_copy_caller', 'scratch_cloned_caller', 'scratch_prefix_caller', 'scratch_pop_caller'):
+            self.assertEqual(disposition(name, names | {name}, closed), STATED_NOT_PROVED)
+        self.assertEqual(set(la.check(ROOT, closed)), set(la.CONTRACTS))
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+        head = ' requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),\n  raw_valid(source),source.cap==count,'
+        # (1) An extra conjunct that is not listed; (2) a listed trust conjunct
+        # whose text changed; and a repeated paired storage.
+        for new, message in [(head.replace('raw_valid(source),', 'raw_valid(source),count>0,'), 'undischarged or missing local fact'),
+                             (head.replace('source.cap==count,', 'source.cap>=count,'), 'missing or repeated trust conjunct'),
+                             (head.replace('raw_valid(source),', 'raw_valid(source),raw_valid(source),'), 'missing or repeated trust conjunct'),
+                             (head.replace('raw_valid(source),', 'paired_storage(s,cap,size),raw_valid(source),'), 'repeats the paired storage')]:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                path = root / la.SCRATCH_MODEL
+                text = path.read_text()
+                self.assertEqual(text.count(head), 1)
+                path.write_text(text.replace(head, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check(root, closed)
+        # (2) A trust conjunct listed under an item rule C does not admit, or
+        # under a name outside the fixed list.
+        for item in ('allocator-storage', 'public-unsafe-caller', 'not-an-item'):
+            row = dict(la.CONTRACTS['scratch_buf_copy_caller'])
+            row['trust'] = dict(row['trust'], **{'raw_valid(source)': item})
+            with self.subTest(item=item), patch.dict(la.CONTRACTS, {'scratch_buf_copy_caller': row}):
+                with self.assertRaisesRegex(AssertionError, 'does not admit'):
+                    la.check(ROOT, closed)
+        # (3) The owner or the wrapper not closed.
+        for open_owner in ('Vec', 'ScratchBuf'):
+            with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                la.check(ROOT, {**closed, open_owner: dict(closed=False)})
+            for name in ('scratch_buf_copy_caller', 'scratch_buf_cloned_caller'):
+                with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                    disposition(name, names, {**closed, open_owner: dict(closed=False)})
+        # (4) A row outside the wrapper's pinned functions: the borrowed Scratch's
+        # copy, another ScratchBuf function, another file.
+        good = dict(file='src/scratch/owned.rs', function='copy_admitted', context='ScratchBuf < T , P , L >',
+                    expression='unsafe { x }')
+        la.check(ROOT, closed, [(good, 'scratch_buf_copy_caller')])
+        for site in (dict(good, file='src/scratch.rs', context="Scratch < 'a , T >"),
+                     dict(good, function='try_clone_from'), dict(good, file='src/vec.rs')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(site, 'scratch_buf_copy_caller')])
+        # The rule B definitions of the scratch model are the heap model's text.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            path = root / la.SCRATCH_MODEL
+            text = path.read_text()
+            old = '        && if cap==0 || size==0 { s.base==s.align } else { from_allocation(s) }'
+            self.assertEqual(text.count(old), 1)
+            path.write_text(text.replace(old, '        && (cap==0 || size==0 || from_allocation(s))'))
+            with self.assertRaisesRegex(AssertionError, 'differs from the heap model'):
+                la.check(root, closed)
+        # A split site no longer bound to its contract.
+        import scratch_callers
+        sites = dict(scratch_callers.SITES)
+        sites[('owned.rs', 'copy_admitted')] = 'scratch_copy_caller'
+        with patch.object(scratch_callers, 'SITES', sites):
+            with self.assertRaisesRegex(AssertionError, 'scratch site not bound'):
+                la.check(ROOT, closed)
+        self.assertIn('core-semantics', premise_status.PREMISES['scratch_buf_copy_caller']['trust'])
+
 
 class OwnerWordTests(unittest.TestCase):
     @staticmethod
@@ -1015,7 +1123,9 @@ class OwnerWordTests(unittest.TestCase):
                           'deque-unmapped-write', 'retain-harness-assumption', 'into-vec-harness-assumption',
                           'from-vec-harness-assumption', 'retain-uncovered', 'heap-inner-not-closed',
                           'heap-harness-assumption', 'heap-unmapped-lend', 'heap-second-field', 'heap-field-write',
-                          'heap-helper-changed'])
+                          'heap-helper-changed', 'scratchbuf-inner-not-closed', 'scratchbuf-harness-assumption',
+                          'scratchbuf-unmapped-lend', 'scratchbuf-second-field', 'scratchbuf-field-write',
+                          'scratchbuf-unmapped-literal'])
         self.assertTrue(all(r['detected'] for r in results), results)
 
     def test_borrows_of_other_fields_are_counted_not_bound(self):

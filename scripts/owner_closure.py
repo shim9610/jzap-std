@@ -88,6 +88,7 @@ PROOF_FILES = {
     'vec::ownership::panic_proofs::': 'src/vec/ownership_proofs.rs',
     'deque::proofs::closure::': 'src/deque/closure_proofs.rs',
     'collections::binary_heap::proofs::closure::': 'src/collections/binary_heap/closure_proofs.rs',
+    'scratch::proofs::closure::': 'src/scratch/closure_proofs.rs',
 }
 # The fixture helpers a closure harness may take its owner (or guard) from,
 # each with the exact assumptions it makes: the owner invariant, or the pair
@@ -106,6 +107,9 @@ HELPERS = {
     # Issue #16, unit 7: a BinaryHeap whose one word is a Vec under the Vec invariant.
     ('src/collections/binary_heap/closure_proofs.rs', 'closure_heap'):
         ['kani::assume(owner.len()<=owner.capacity()&&owner.capacity()<=owner.max_len())'],
+    # Issue #16, unit 8: a Vec under the Vec invariant, handed to ScratchBuf::from_vec.
+    ('src/scratch/closure_proofs.rs', 'closure_vec_owner'):
+        ['kani::assume(owner.len()<=owner.capacity()&&owner.capacity()<=owner.max_len())'],
 }
 # The owner whose invariant each helper assumes. A harness that uses a helper
 # is evidence for a site only while that owner is closed (the joint closure in
@@ -121,6 +125,7 @@ HELPER_OWNERS = {
     ('src/deque/closure_proofs.rs', 'closure_deque'): 'VecDeque',
     ('src/deque/closure_proofs.rs', 'closure_vec_owner'): 'Vec',
     ('src/collections/binary_heap/closure_proofs.rs', 'closure_heap'): 'Vec',
+    ('src/scratch/closure_proofs.rs', 'closure_vec_owner'): 'Vec',
 }
 # The Vec getters closure_vec_owner reads, as whole compacted definitions in src/vec.rs.
 VEC_GETTERS = ['#[inline]pubfnlen(&self)->usize{self.len.get()}',
@@ -487,6 +492,7 @@ PROOF_SETS = {
     'Buffer': ['src/boxed/buffer_proofs.rs'],
     'VecDeque': ['src/deque/closure_proofs.rs'],
     'BinaryHeap': ['src/collections/binary_heap/closure_proofs.rs'],
+    'ScratchBuf': ['src/scratch/closure_proofs.rs'],
 }
 
 
@@ -588,7 +594,7 @@ def admissible(root, harness, kind, cache, fresh=False, allowed=(), uses=None):
     extra = re.findall(ASSUME, text)
     if 'any_where' in text or text.count('kani::assume') != len(extra) or sorted(extra) != sorted(allowed):
         return 'assumes more than a fixture helper'
-    if (re.search(r'(?<![\w:])(Vec|Buffer|VecDeque|BinaryHeap)(::<[^{}]*>)?\{', text)
+    if (re.search(r'(?<![\w:])(Vec|Buffer|VecDeque|BinaryHeap|ScratchBuf)(::<[^{}]*>)?\{', text)
             or re.search(r'(?<![\w:])(Vec|Buffer)(::<.*?>)?::from_raw_parts\(', text) or re.search(r'(?<![\w.])units\(', text)):
         return 'builds an owner outside the fixture helpers'
     # A harness that stores to or lends an owner word itself narrows the state
@@ -801,6 +807,7 @@ def check_observed(root, site, through):
 # struct literal, every lend of the field, every whole-value swap; a write of
 # the field or a pattern binding of it fails.
 HP = 'collections::binary_heap::proofs::closure::closure_'
+SP = 'scratch::proofs::closure::closure_'
 HEAP_FILES = ('src/collections/binary_heap.rs', 'src/collections/binary_heap/core.rs',
               'src/collections/binary_heap/geometry.rs', 'src/collections/binary_heap/iter.rs')
 
@@ -814,6 +821,7 @@ def vc(via, reason):
 WRAPPERS = {
     'BinaryHeap': dict(
         struct=('src/collections/binary_heap.rs', 'BinaryHeap'), field='data:Vec<T,P,L>', inner='Vec', files=HEAP_FILES,
+        kernel_file='src/collections/binary_heap/core.rs',
         # The two heap helpers that receive the field: only Vec methods touch it.
         helpers={('src/collections/binary_heap/core.rs', 'unsafe fn set_len<'): 'let_=unsafe{data.try_set_len(len)};',
                  ('src/collections/binary_heap/core.rs', 'unsafe fn pop_nonempty<'):
@@ -861,6 +869,26 @@ WRAPPERS = {
             ('lend', 'src/collections/binary_heap/iter.rs', 'Drain', 'new', '&mutheap.data', 1):
                 h(HP + 'drain_retires_the_length'),
         }),
+    # Issue #16, unit 8: ScratchBuf, owned fixed storage over one Vec word. Its
+    # field is private to scratch::owned (no child module); the Vec words change
+    # only through Vec methods (auto-reference calls on `self.values`). It has no
+    # helper that receives the field and no kernel.
+    'ScratchBuf': dict(
+        struct=('src/scratch/owned.rs', 'ScratchBuf'), field='values:Vec<T,P,L>', inner='Vec',
+        files=('src/scratch/owned.rs',), kernel_file=None, helpers={}, kernels=(),
+        sites={
+            **{('constructor', 'src/scratch/owned.rs', 'ScratchBuf', function, expression, 1):
+               h(SP + 'constructors_establish_the_invariant')
+               for function, expression in (('new', 'Self{values}'), ('try_with_capacity_in', 'Self{values}'),
+                                            ('try_with_capacity_and_limit_in', 'ScratchBuf{values}'))},
+            ('constructor', 'src/scratch/owned.rs', 'ScratchBuf', 'from_vec', 'Self{values}', 1):
+                h(SP + 'from_vec_and_copies_establish_the_invariant',
+                  note='the Vec comes from closure_vec_owner (owner Vec): from_vec is reached with every Vec state'),
+            ('constructor', 'src/scratch/owned.rs', 'ScratchBuf', 'try_clone', 'Self{values}', 1):
+                h(SP + 'from_vec_and_copies_establish_the_invariant'),
+            ('constructor', 'src/scratch/owned.rs', 'ScratchBuf', 'try_clone_in', 'ScratchBuf{values}', 1):
+                h(SP + 'from_vec_and_copies_establish_the_invariant'),
+        }),
 }
 
 
@@ -884,7 +912,7 @@ def wrapper_sites(root, out, name, row):
         source = strip_comments((root / f).read_text())
         assert source.count(head) == 1 and compact(block(source, source.index(head))) == body, \
             ('wrapper helper changed', name, head)
-    kernels = compact(strip_comments((root / 'src/collections/binary_heap/core.rs').read_text()))
+    kernels = compact(strip_comments((root / row['kernel_file']).read_text())) if row['kernels'] else ''
     for head in row['kernels']:
         assert kernels.count(head) == 1, ('kernel no longer takes a slice', name, head)
     word = row['field'].split(':')[0]
@@ -1207,6 +1235,34 @@ def controls(root=ROOT, out=None):
              '        self.data = Vec::new_in(unsafe { core::ptr::read(self.data.allocation_policy()) })', 'write of a wrapper word'),
             ('heap-helper-changed', 'src/collections/binary_heap/core.rs', '    let _ = unsafe { data.try_set_len(len) };',
              '    let _ = unsafe { data.try_set_len(len) };\n    data.clear();', 'wrapper helper changed')]:
+        work = copy()
+        mutate(work, file, old, new)
+        try:
+            report(work, out / name)
+            results.append(dict(name=name, detected=False))
+        except AssertionError as error:
+            results.append(dict(name=name, detected=expected in str(error), error=str(error)[:300]))
+    # Issue #16, unit 8: the ScratchBuf wrapper.
+    r = report(root, out / 'scratchbuf-vec-open', table=table)
+    results.append(dict(name='scratchbuf-inner-not-closed', detected=not r['ScratchBuf']['closed'] and r['Vec']['closed'] is False,
+                        blocking=r['ScratchBuf']['blocking']))
+    work = copy()
+    mutate(work, 'src/scratch/closure_proofs.rs', '    let copy = source.try_clone();',
+           '    kani::assume(kani::any());\n    let copy = source.try_clone();')
+    r = report(work, out / 'scratchbuf-assume')
+    results.append(dict(name='scratchbuf-harness-assumption', detected=not r['ScratchBuf']['closed'] and r['Vec']['closed'],
+                        blocking=r['ScratchBuf']['blocking']))
+    for name, file, old, new, expected in [
+            ('scratchbuf-unmapped-lend', 'src/scratch/owned.rs', '        self.values.clear()',
+             '        (&mut self.values).clear()', 'wrapper site without an entry'),
+            ('scratchbuf-second-field', 'src/scratch/owned.rs', '    values: Vec<T, P, L>,\n}',
+             '    values: Vec<T, P, L>,\n    spare: usize,\n}', 'wrapper fields changed'),
+            ('scratchbuf-field-write', 'src/scratch/owned.rs', '        self.values.clear()',
+             '        self.values = Vec::new_in(unsafe { core::ptr::read(self.values.allocation_policy()) })',
+             'write of a wrapper word'),
+            ('scratchbuf-unmapped-literal', 'src/scratch/owned.rs', '    pub fn into_vec(self) -> Vec<T, P, L> {\n        self.values\n    }',
+             '    pub fn into_vec(self) -> Vec<T, P, L> {\n        self.values\n    }\n    pub fn rewrap(values: Vec<T, P, L>) -> Self {\n        Self { values }\n    }',
+             'wrapper site without an entry')]:
         work = copy()
         mutate(work, file, old, new)
         try:

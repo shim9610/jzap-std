@@ -415,16 +415,26 @@ INSTANTIATED = 'instantiated-kani'
 TRUSTED = 'trust-boundary'
 # Rule A of issue #16 (approved by the owner on 2026-11-28), its own name.
 INSTANTIATED_LOCAL = 'instantiated-kani+local'
+# Rule C of issue #16 (approved by the owner on 2026-11-29), its own name.
+INSTANTIATED_TRUST = 'instantiated-kani+trust'
 import local_acceptance as _local
 _LOCAL_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant and the storage pairing of rule B (closed in '
                    'scripts/owner_closure.py, BinaryHeap a wrapper of Vec), local facts discharged at every row by '
                    'verified maintained callers (tools/memory-proof/binary-heap.verus.rs, whole product bodies '
                    'pinned in scripts/heap_callers.py) or by actual-Rust Kani precondition-stub harnesses '
                    '(src/collections/binary_heap/closure_proofs.rs, module local)')
-_LOCAL_ROWS = {name: dict(status=INSTANTIATED_LOCAL, basis=INSTANTIATED_LOCAL, owner='Vec', wrapper='BinaryHeap',
-                          instantiations=['T = () (zero-sized element) for every heap method; the Vec closure '
-                                          'instantiations'], evidence=_LOCAL_EVIDENCE)
-               for name in _local.CONTRACTS}
+_SCRATCH_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant (and, for the copy, the storage pairing of rule B), '
+                     'closed in scripts/owner_closure.py with ScratchBuf a wrapper of Vec; the maintained callers '
+                     'tools/memory-proof/scratch.verus.rs, whole product bodies pinned in scripts/scratch_callers.py')
+_TRUST_EVIDENCE = (' Rule C (approved 2026-11-29): the source premises of the copy (raw_valid(source), its length, its '
+                   'element layout and its disjointness from the destination) are the validity of the borrowed &[T] '
+                   'argument, the fixed trust item: ' + TRUST_BOUNDARY_ITEMS['core-semantics'])
+_LOCAL_ROWS = {name: dict(status=_local.basis(name), basis=_local.basis(name), owner='Vec',
+                          wrapper=row.get('wrapper', 'BinaryHeap'), instantiations=_local.instantiations(row),
+                          trust=sorted(set(row.get('trust', {}).values())),
+                          evidence=(_SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
+                          + (_TRUST_EVIDENCE if row.get('trust') else ''))
+               for name, row in _local.CONTRACTS.items()}
 _INSTANTIATED_ROWS = {name: dict(status=INSTANTIATED, basis=INSTANTIATED, owner=row['owner'],
                                  instantiations=OWNER_INVARIANT[row['owner']]['instantiations'],
                                  evidence=_EVIDENCE[row['owner']] or _BUFFER_EVIDENCE) for name, row in INSTANTIATED_KANI.items()}
@@ -438,7 +448,7 @@ PROVED = 'solver-and-source-connected'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The two approved bases are separate.
-DISPOSITIONS = (PROVED, INSTANTIATED, INSTANTIATED_LOCAL, TRUSTED, STATED_NOT_PROVED, UNPROVED)
+DISPOSITIONS = (PROVED, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, STATED_NOT_PROVED, UNPROVED)
 
 
 def premise(contract):
@@ -467,10 +477,11 @@ def disposition(contract, verified, closure=None):
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
         return INSTANTIATED
-    if status == INSTANTIATED_LOCAL:
-        assert closure is not None and all(closure.get(o, {}).get('closed') is True for o in ('Vec', 'BinaryHeap')), \
-            ('instantiated-kani+local contract whose owner is not closed', contract)
-        return INSTANTIATED_LOCAL
+    if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST):
+        owners = ('Vec', PREMISES[contract]['wrapper'])
+        assert closure is not None and all(closure.get(o, {}).get('closed') is True for o in owners), \
+            (status + ' contract whose owner is not closed', contract)
+        return status
     if status == TRUSTED:
         return TRUSTED
     return STATED_NOT_PROVED

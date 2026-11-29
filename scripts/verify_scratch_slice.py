@@ -38,16 +38,21 @@ SOLVER_CONTROLS=[
  ('push_past_capacity','crate::slice::geometry::admitted_end(len,1,cap) {','crate::slice::geometry::admitted_end(len,0,cap) {'),
  ('pop_empty',' requires raw_valid(s),s.cap==cap,0<len,len<=cap,\n ensures index<cap,index+1==len,',' requires raw_valid(s),s.cap==cap,len<=cap,\n ensures index<cap,index+1==len,'),
  ('truncate_unchecked',' if len>=old {\n  return 0;\n }\n',''),
- ('copy_from_capacity_free_length',' match crate::slice::geometry::admitted_end(len,count,cap) {',' match crate::slice::geometry::admitted_end(0,count,cap) {'),
- ('cloned_index_before_start','   if start<=index && index<end {','   if index<end {'),
+ ('copy_from_capacity_free_length','len+count>cap},\n{\n match crate::slice::geometry::admitted_end(len,count,cap) {','len+count>cap},\n{\n match crate::slice::geometry::admitted_end(0,count,cap) {'),
+ ('cloned_index_before_start',' requires start<=cap,\n ensures match out {Some(offset) => offset<count,None => true},\n{\n match crate::slice::geometry::admitted_end(start,count,cap) {\n  Some(end) => {\n   if start<=index && index<end {',' requires start<=cap,\n ensures match out {Some(offset) => offset<count,None => true},\n{\n match crate::slice::geometry::admitted_end(start,count,cap) {\n  Some(end) => {\n   if index<end {'),
  ('resize_without_admission',' if crate::slice::geometry::admitted_end(0,new_len,cap).is_none() {\n  return None;\n }\n',''),
  ('admitted_length_shifted',' crate::slice::geometry::admitted_end(0,new_len,cap)\n}',' crate::slice::geometry::admitted_end(0,new_len,new_len)\n}'),
  # The index facts are unchanged in the next six; only the storage call or its premise is.
  ('truncate_suffix_from_old',' let _suffix=slice_caller(s,len,count);',' let _suffix=slice_caller(s,old,count);'),
- ('copy_without_disjoint_storage','  source.base as int+source.cap as int*source.size as int<=s.base as int\n   || s.base as int+s.cap as int*s.size as int<=source.base as int,\n',''),
- ('copy_destination_at_end','   distinct_nonoverlap_caller(source,s,0,len,count);','   distinct_nonoverlap_caller(source,s,0,end,count);'),
+ ('copy_without_disjoint_storage',' requires raw_valid(s),s.cap==cap,len<=cap,\n  raw_valid(source),source.cap==count,source.size==s.size,source.align==s.align,\n  source.base as int+source.cap as int*source.size as int<=s.base as int\n   || s.base as int+s.cap as int*s.size as int<=source.base as int,\n',' requires raw_valid(s),s.cap==cap,len<=cap,\n  raw_valid(source),source.cap==count,source.size==s.size,source.align==s.align,\n'),
+ ('copy_destination_at_end','storage.add(len), source.len())`.\n   let _destination=offset_storage(s,len);\n   distinct_nonoverlap_caller(source,s,0,len,count);','storage.add(len), source.len())`.\n   let _destination=offset_storage(s,len);\n   distinct_nonoverlap_caller(source,s,0,end,count);'),
  ('prefix_beyond_capacity',' requires raw_valid(s),len<=s.cap,\n ensures doc_slice_from_raw_parts',' requires raw_valid(s),\n ensures doc_slice_from_raw_parts'),
  ('pop_slot_at_length',' let _slot=initialized_caller(s,index,cap);\n index',' let _slot=initialized_caller(s,len,cap);\n index'),
+ # Issue #16, unit 8: the ScratchBuf callers. Without the rule B pairing the
+ # destination is not raw_valid; without the disjointness the copy precondition fails.
+ ('buf_copy_without_pairing',' requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),\n',' requires len<=cap<=limit,byte_valid(cap,size),\n'),
+ ('buf_copy_without_disjoint_storage',' requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),\n  raw_valid(source),source.cap==count,source.size==s.size,source.align==s.align,\n  source.base as int+source.cap as int*source.size as int<=s.base as int\n   || s.base as int+s.cap as int*s.size as int<=source.base as int,\n',' requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),\n  raw_valid(source),source.cap==count,source.size==s.size,source.align==s.align,\n'),
+ ('buf_cloned_index_before_start',' requires start<=cap<=limit,byte_valid(cap,size),\n ensures match out {Some(offset) => offset<count,None => true},\n{\n match crate::slice::geometry::admitted_end(start,count,cap) {\n  Some(end) => {\n   if start<=index && index<end {',' requires start<=cap<=limit,byte_valid(cap,size),\n ensures match out {Some(offset) => offset<count,None => true},\n{\n match crate::slice::geometry::admitted_end(start,count,cap) {\n  Some(end) => {\n   if index<end {'),
  ('push_without_valid_storage',' requires raw_valid(s),s.cap==cap,len<=cap,\n ensures match out {Some((index,end))',' requires s.cap==cap,len<=cap,\n ensures match out {Some((index,end))'),
 ]
 # Compiled product changes that the whole-body comparison must refuse.
@@ -111,9 +116,10 @@ def main():
  core=Path(subprocess.check_output(['rustc','--print','sysroot'],text=True).strip())/'lib/rustlib/src/rust/library/core/src/slice/mod.rs'
  assert hashlib.sha256(core.read_bytes()).hexdigest()==CORE_SLICE,'Pinned core slice predicates changed'
  if a.kani:
-  for prefix,count in [('scratch',4),('slice',4)]:
-   r,log=run('kani-'+prefix,['cargo','kani','--lib','--harness',prefix+'::proofs::','-Z','unstable-options','--cbmc-args','--object-bits','12'])
-   assert r.returncode==0 and f'Complete - {count} successfully verified harnesses, 0 failures, {count} total.' in log,log[-4000:]
+  # By exact name: the closure harnesses of scratch::proofs::closure (issue #16, unit 8) are in the scratch-closure group.
+  for prefix,names in [('scratch',HARNESSES[:4]),('slice',HARNESSES[4:])]:
+   r,log=run('kani-'+prefix,['cargo','kani','--lib','--exact',*[a for n in names for a in ('--harness',n)],'-Z','unstable-options','--cbmc-args','--object-bits','12'])
+   assert r.returncode==0 and f'Complete - {len(names)} successfully verified harnesses, 0 failures, {len(names)} total.' in log,log[-4000:]
  if a.mutations:
   cases=[
    ('owned-refusal','src/scratch/owned.rs','self.values.push_within_capacity(value)','self.values.try_push(value).map(|()| self.values.as_mut_slice().last_mut().unwrap())','fixed_owned_storage_and_failure_injection'),

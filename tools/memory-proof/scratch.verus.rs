@@ -75,6 +75,67 @@ fn scratch_copy_caller(s:RawStorage,source:RawStorage,len:usize,count:usize,cap:
   None => None,
  }
 }
+// Rule B (issue #16; approved by the owner on 2026-11-28), for the owned
+// ScratchBuf, whose storage is the storage of its one Vec word: the three
+// definitions below are the text of tools/memory-proof/binary-heap.verus.rs
+// (scripts/local_acceptance.py compares them).
+spec fn from_allocation(s:RawStorage)->bool {
+    s.base>0 && s.base as int%s.align as int==0
+        && s.base as int+s.cap as int*s.size as int<=usize::MAX as int
+}
+spec fn paired_storage(s:RawStorage,cap:usize,size:usize)->bool {
+    s.cap==cap && s.size==size && is_pow2(s.align as int) && s.align>0
+        && s.size as int%s.align as int==0
+        && if cap==0 || size==0 { s.base==s.align } else { from_allocation(s) }
+}
+proof fn paired_raw(s:RawStorage,cap:usize,size:usize)
+    requires paired_storage(s,cap,size),byte_valid(cap,size),
+    ensures raw_valid(s),s.cap==cap,size==0 || cap<=isize::MAX,
+{
+    if cap==0 || size==0 {
+        lemma_fundamental_div_mod(s.align as int,s.align as int);
+        assert(cap as int*size as int==0) by(nonlinear_arith) requires cap==0 || size==0;
+    }
+    assert(size==0 || cap as int<=cap as int*size as int) by(nonlinear_arith) requires size>=0,cap>=0;
+}
+// ScratchBuf::copy_admitted after the admission of its callers (issue #16,
+// unit 8, rule C): the destination is the Vec storage, under the Vec invariant
+// and the rule B pairing; the source premises are the validity of the borrowed
+// `&[T]` argument and its disjointness from the `&mut` destination (trust item:
+// safe references and slices are valid).
+fn scratch_buf_copy_caller(s:RawStorage,source:RawStorage,len:usize,count:usize,cap:usize,limit:usize,size:usize)->(out:Option<usize>)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),
+  raw_valid(source),source.cap==count,source.size==s.size,source.align==s.align,
+  source.base as int+source.cap as int*source.size as int<=s.base as int
+   || s.base as int+s.cap as int*s.size as int<=source.base as int,
+ ensures match out {Some(end) => len+count==end && end<=cap,None => len+count>cap},
+{
+ proof { paired_raw(s,cap,size); }
+ match crate::slice::geometry::admitted_end(len,count,cap) {
+  Some(end) => {
+   // `copy_nonoverlapping(source.as_ptr(), values.as_mut_ptr().add(start), source.len())`.
+   let _destination=offset_storage(s,len);
+   distinct_nonoverlap_caller(source,s,0,len,count);
+   Some(end)
+  }
+  None => None,
+ }
+}
+// ScratchBuf::try_extend_cloned (issue #16, unit 8): as scratch_cloned_caller,
+// with the start and capacity words of the one Vec word under the Vec invariant.
+fn scratch_buf_cloned_caller(start:usize,count:usize,cap:usize,limit:usize,size:usize,index:usize)->(out:Option<usize>)
+ requires start<=cap<=limit,byte_valid(cap,size),
+ ensures match out {Some(offset) => offset<count,None => true},
+{
+ match crate::slice::geometry::admitted_end(start,count,cap) {
+  Some(end) => {
+   if start<=index && index<end {
+    Some(crate::arithmetic::bounded::wrapping_sub(index,start))
+   } else {None}
+  }
+  None => None,
+ }
+}
 // try_extend_cloned: the callback index of the resize loop names a source element.
 fn scratch_cloned_caller(start:usize,count:usize,cap:usize,index:usize)->(out:Option<usize>)
  requires start<=cap,

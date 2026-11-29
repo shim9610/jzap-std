@@ -45,6 +45,9 @@ CALLERS={
  'scratch_cloned_caller':['crate::slice::geometry::admitted_end(start,count,cap)', 'crate::arithmetic::bounded::wrapping_sub(index,start)'],
  'scratch_resize_init_caller':['crate::slice::geometry::admitted_end(0,new_len,cap)', 'crate::slice::geometry::initialized_next(index,new_len)', 'scratch_truncate_caller(s,new_len,len,cap)', 'initialized_caller(s,index,cap)'],
  'scratch_admitted_length_caller':['crate::slice::geometry::admitted_end(0,new_len,cap)'],
+ # Issue #16, unit 8: the ScratchBuf rows of the copy and clone callers, per owner.
+ 'scratch_buf_copy_caller':['paired_raw(s,cap,size)', 'crate::slice::geometry::admitted_end(len,count,cap)', 'offset_storage(s,len)', 'distinct_nonoverlap_caller(source,s,0,len,count)'],
+ 'scratch_buf_cloned_caller':['crate::slice::geometry::admitted_end(start,count,cap)', 'crate::arithmetic::bounded::wrapping_sub(index,start)'],
 }
 # Unsafe site (file name, function) -> maintained caller. Sites not listed keep
 # only their Kani harness: the byte
@@ -60,8 +63,8 @@ SITES={
  ('scratch.rs', 'try_extend_cloned'):'scratch_cloned_caller',
  ('scratch.rs', 'try_resize_with_init'):'scratch_resize_init_caller',
  ('scratch.rs', 'try_resize'):'scratch_admitted_length_caller',
- ('owned.rs', 'copy_admitted'):'scratch_copy_caller',
- ('owned.rs', 'try_extend_cloned'):'scratch_cloned_caller',
+ ('owned.rs', 'copy_admitted'):'scratch_buf_copy_caller',
+ ('owned.rs', 'try_extend_cloned'):'scratch_buf_cloned_caller',
  ('owned.rs', 'try_resize'):'scratch_admitted_length_caller',
  ('owned.rs', 'try_clone_from'):'scratch_admitted_length_caller',
 }

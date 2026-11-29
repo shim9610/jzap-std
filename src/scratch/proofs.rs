@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(feature = "alloc")]
+#[path = "closure_proofs.rs"]
+mod closure;
 fn ok<T, E>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,

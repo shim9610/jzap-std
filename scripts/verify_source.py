@@ -144,6 +144,7 @@ GROUPS = {
     ], verus=['clone','array-caller'], scope='Actual count admission for every usize length and width and typed-array extent composition in both Verus word domains; actual nested-array adapter for arbitrary word lengths at widths 0, 1, 3 and usize::MAX and nonzero u8 payload equality/mismatch preservation (Kani).'),
     'deque-closure': dict(harnesses=[], scope='Closure harnesses of the VecDeque owner invariant (issue #16, unit 4): every constructor, writer and the two Vec::from_raw_parts calls of src/deque.rs run from an arbitrary owner that satisfies len <= cap <= limit, the byte bound and the ring bound on head (or a Vec under its invariant), asserting the invariant on every return. Actual Rust at a zero-sized element for every word under both length policies; the capacity constructors also at four sized elements with the storage functions stubbed. Not a proof for sized ring paths that touch storage.'),
     'heap-closure': dict(harnesses=[], scope='Closure harnesses of the BinaryHeap wrapper (issue #16, unit 7): its one word is a Vec, so its invariant is the Vec invariant of that field (scripts/owner_closure.py, WRAPPERS). The six struct literals, try_push, pop, PeekMut (deref_mut, drop, pop, forget) and Drain (new, next, next_back, drop, forget) run from an arbitrary heap under the Vec invariant, asserting it and the guard state (the hidden length and its restoration, the drained length) on every return. Actual Rust at a zero-sized element for every word under both length policies. Not a proof for sized elements, nor of try_append, try_retain, try_extend and into_sorted_vec, whose rebuild loops have no bound at a zero-sized element.'),
+    'scratch-closure': dict(harnesses=[], scope='Closure harnesses of the ScratchBuf wrapper (issue #16, unit 8): its one word is a Vec, so its invariant is the Vec invariant of that field (scripts/owner_closure.py, WRAPPERS). The six struct literals (new, try_with_capacity_in, try_with_capacity_and_limit_in, from_vec of every Vec under its invariant, try_clone and try_clone_in of such a ScratchBuf) run at a zero-sized element for every word under both length policies, asserting the Vec invariant of the field and its rule B pairing through the public getters. Not a proof for sized elements, and not of the borrowed Scratch owner, whose loop store is not closed (docs/premise-proofs.md, unit 8).'),
     'vec-element-loops': dict(harnesses=[], scope='Closure harnesses of the Vec loops that run under a loop contract added for them (issue #16, unit 1 step 8): try_resize_owned, try_extend_from_within and try_extend_fallible with its iterator entry points. Actual Rust at a zero-sized element, every length, capacity and limit word under both length policies, requests and sources without a bound, clone and source results chosen on every call. The for loop runs as the Kani model of the range. Not a proof for sized elements.'),
 }
 # Closure harnesses (issue #16, docs/premise-proofs.md): each builds its owner
@@ -265,6 +266,10 @@ CLOSURE = {
         'push_pop_preserve_the_invariant',
         'peek_mut_restores_the_length',
         'drain_retires_the_length',
+    )],
+    'scratch-closure': ['scratch::proofs::closure::closure_' + name for name in (
+        'constructors_establish_the_invariant',
+        'from_vec_and_copies_establish_the_invariant',
     )],
     'vec-element-loops': ['vec::metadata_proofs::closure_' + name for name in (
         'resize_owned_preserves_the_invariant',
@@ -1079,6 +1084,19 @@ CONTROLS = [
      '            unsafe { core::sift_down(self.heap.data.as_mut_slice(), 0, len.get()) };',
      '            unsafe { core::sift_down(self.heap.data.as_mut_slice(), 0, crate::arithmetic::bounded::wrapping_add(len.get(), 1)) };',
      'collections::binary_heap::proofs::closure::local::closure_peek_drop_establishes_its_local_facts'),
+    # Issue #16, unit 8: the ScratchBuf wrapper.
+    ('closure-scratchbuf-limit', 'scratch-closure', 'src/scratch/owned.rs',
+     '            values: Vec::try_with_capacity_and_limit_in(capacity, limit, policy)?,',
+     '            values: Vec::try_with_capacity_and_limit_in(capacity, capacity, policy)?,',
+     'scratch::proofs::closure::closure_constructors_establish_the_invariant'),
+    ('closure-scratchbuf-clone-length', 'scratch-closure', 'src/scratch/owned.rs',
+     '        let mut result = Self { values };\n        result.try_extend_cloned(self.as_slice())?;',
+     '        let mut result = Self { values };\n        let _ = &mut result;',
+     'scratch::proofs::closure::closure_from_vec_and_copies_establish_the_invariant'),
+    ('closure-scratchbuf-clone-in-length', 'scratch-closure', 'src/scratch/owned.rs',
+     '            .try_resize_with_init(self.len(), |index, slot| {',
+     '            .try_resize_with_init(crate::arithmetic::bounded::wrapping_sub(self.len(), self.len()), |index, slot| {',
+     'scratch::proofs::closure::closure_from_vec_and_copies_establish_the_invariant'),
     # Issue #16, unit 7 (rule B): the pointer/capacity pairing in the closure.
     ('closure-vec-empty-pairing', 'owner-metadata', 'src/vec.rs',
      '            ptr: NonNull::dangling(),\n            len: Checked::new(0),\n            cap: crate::capacity::Capacity::empty(limit.max_len()),',

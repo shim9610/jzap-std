@@ -25,12 +25,27 @@ establishes, mechanically:
 The text correspondence of a maintained caller to its pinned product body and
 of a stub to its pinned assertion is a review trigger, not a solver proof;
 the allocator item of rule B and the compiler facts are trusted.
+
+Rule C (approved by the owner on 2026-11-29), `instantiated-kani+trust`: a
+contract may also list trust conjuncts, each naming exactly one item of the
+fixed trust boundary; only `core-semantics` (the validity of safe references
+and slices) is admitted. Each listed conjunct occurs exactly once, and any
+other conjunct refuses the contract. The ScratchBuf contracts (issue #16,
+unit 8) are checked against the hash-pinned scratch files and their pinned
+bodies (verify_scratch_slice.REVIEWED, scratch_callers.BODIES).
 """
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASIS = 'instantiated-kani+local'
+TRUST_BASIS = 'instantiated-kani+trust'
+# Rule C admits conjuncts of this fixed trust-boundary item only.
+ADMITTED_TRUST = ('core-semantics',)
+SCRATCH_MODEL = 'tools/memory-proof/scratch.verus.rs'
+OWNED = 'src/scratch/owned.rs'
+# The rule B definitions the scratch model repeats from the heap model.
+PAIRING = ('spec fn from_allocation(', 'spec fn paired_storage(', 'proof fn paired_raw(')
 MODEL = 'tools/memory-proof/binary-heap.verus.rs'
 INVARIANT = '{len}<={cap}<={limit},byte_valid({cap},size)'
 STORAGE = 'paired_storage({s},{cap},size)'
@@ -119,6 +134,21 @@ CONTRACTS = {
                                 rows=[(CORE, 'Hole', 'new', None), (CORE, 'Hole', 'get', None)]),
     'heap_move_caller': dict(product='Hole::move_to', owner_words=None, local=CALLERS,
                              rows=[(CORE, 'Hole', 'move_to', None)]),
+    # Issue #16, unit 8: the ScratchBuf rows of the copy and clone callers, split
+    # per owner. ScratchBuf is a wrapper of its one Vec word.
+    'scratch_buf_cloned_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
+                                      owner_words=dict(WORDS, len='start'), storage=False, local={},
+                                      rows=[(OWNED, 'ScratchBuf', 'try_extend_cloned', None)]),
+    # Rule C: the source of the copy is the borrowed `&[T]` argument.
+    'scratch_buf_copy_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
+                                    owner_words=WORDS, local={}, trust={
+                                        'raw_valid(source)': 'core-semantics',
+                                        'source.cap==count': 'core-semantics',
+                                        'source.size==s.size': 'core-semantics',
+                                        'source.align==s.align': 'core-semantics',
+                                        'source.baseasint+source.capasint*source.sizeasint<=s.baseasint'
+                                        '||s.baseasint+s.capasint*s.sizeasint<=source.baseasint': 'core-semantics'},
+                                    rows=[(OWNED, 'ScratchBuf', 'copy_admitted', None)]),
 }
 # Maintained callers without rows, accepted only as callers: (i) and (ii).
 ENTRIES = {name: dict(owner_words=WORDS, local={}) for name in
@@ -136,8 +166,8 @@ def compact(text):
     return re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', text))
 
 
-def requires(root, name):
-    text = (Path(root) / MODEL).read_text()
+def requires(root, name, model=MODEL):
+    text = (Path(root) / model).read_text()
     heads = list(re.finditer(r'\nfn\s+' + name + r'\s*\(', text))
     assert len(heads) == 1, ('maintained caller missing or duplicated', name)
     rest = text[heads[0].end():]
@@ -162,16 +192,25 @@ def conjuncts_of(text):
 
 
 def split(root, name, row):
-    """The exact split of rule A (2); returns the local conjuncts."""
-    conjuncts = requires(root, name)
+    """The exact split of rule A (2), and of rule C (2'); returns the local conjuncts."""
+    conjuncts = requires(root, name, row.get('model', MODEL))
     if row['owner_words'] is None:
         return conjuncts
     owner = conjuncts_of(compact(INVARIANT.format(**row['owner_words'])))
     storage = compact(STORAGE.format(**row['owner_words']))
     assert conjuncts[:len(owner)] == owner, ('requires does not start with the owner invariant', name, conjuncts)
     rest = conjuncts[len(owner):]
-    assert rest[:1] == [storage], ('requires has no paired storage after the owner invariant', name, conjuncts)
-    local = rest[1:]
+    if row.get('storage', True):
+        assert rest[:1] == [storage], ('requires has no paired storage after the owner invariant', name, conjuncts)
+        rest = rest[1:]
+    assert storage not in rest, ('requires repeats the paired storage', name, conjuncts)
+    trust = row.get('trust', {})
+    for text, item in trust.items():
+        assert item in ADMITTED_TRUST, ('trust conjunct of an item rule C does not admit', name, text, item)
+    listed = [c for c in rest if c in trust]
+    assert sorted(listed) == sorted(trust) and len(set(listed)) == len(listed), \
+        ('requires has a missing or repeated trust conjunct', name, listed, sorted(trust))
+    local = [c for c in rest if c not in trust]
     assert sorted(local) == sorted(row['local']) and len(set(local)) == len(local), \
         ('requires has an undischarged or missing local fact', name, local, sorted(row['local']))
     return local
@@ -278,14 +317,16 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
     from owner_closure import harness_groups
     import hashlib
     root = Path(root)
-    assert closure is not None and closure.get('Vec', {}).get('closed') is True \
-        and closure.get('BinaryHeap', {}).get('closed') is True, ('instantiated-kani+local owner is not closed',)
+    assert closure is not None and closure.get('Vec', {}).get('closed') is True, \
+        ('instantiated-kani+local owner is not closed', 'Vec')
     closed = {o for o, r in closure.items() if r.get('closed')}
+    check_scratch(root)
     phases = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in verify_binary_heap.FILES}
     assert phases == verify_binary_heap.REVIEWED, 'heap files changed: the call table needs review'
     verify_binary_heap.correspondence(root)
     assert call_table(root) == CALLS, ('heap call table changed', call_table(root))
-    assert set(CONTRACTS) | set(LEFT) == {n for n in verify_binary_heap_contracts()}, 'heap contract list changed'
+    heap = {n for n, row in CONTRACTS.items() if row.get('area', 'heap') == 'heap'}
+    assert heap | set(LEFT) == {n for n in verify_binary_heap_contracts()}, 'heap contract list changed'
     groups = harness_groups() if groups is None else groups
     accepted = {}
 
@@ -297,6 +338,8 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
         assert row is not None, ('maintained caller is not accepted under rule A', name)
         if verified is not None:
             assert name in verified, ('maintained caller is not verified', name)
+        wrapper = row.get('wrapper', 'BinaryHeap')
+        assert closure.get(wrapper, {}).get('closed') is True, ('instantiated-kani+local owner is not closed', name, wrapper)
         local = split(root, name, row)
         if row['local'] is CALLERS:
             products = row['product'] if isinstance(row['product'], tuple) else (row['product'],)
@@ -314,7 +357,7 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
                 discharge = row['local'][fact]
                 assert discharge['kind'] == 'kani', ('unknown discharge', name, fact)
                 check_kani(root, discharge, closed, groups)
-        accepted[name] = ['T = () (zero-sized element) for every heap method; the Vec closure instantiations']
+        accepted[name] = instantiations(row)
         return accepted[name]
     for name in CONTRACTS:
         accept(name)
@@ -327,6 +370,42 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
                  and (call is None or call in expression) for f, impl, fn, call in CONTRACTS[contract]['rows'])
         assert ok, ('instantiated-kani+local row outside its pinned functions', contract, site)
     return {name: accepted[name] for name in CONTRACTS}
+
+
+def basis(name):
+    """Rule C for a contract with trust conjuncts, else rule A."""
+    return TRUST_BASIS if CONTRACTS[name].get('trust') else BASIS
+
+
+def instantiations(row):
+    if row.get('wrapper') == 'ScratchBuf':
+        return ['T = () (zero-sized element) for every ScratchBuf constructor; the Vec closure instantiations']
+    return ['T = () (zero-sized element) for every heap method; the Vec closure instantiations']
+
+
+def check_scratch(root):
+    """The scratch files are the reviewed ones, their pinned bodies match, each
+    split contract is the maintained caller of its site, and the rule B
+    definitions of the scratch model are the heap model's text."""
+    import hashlib
+    import scratch_callers
+    import verify_scratch_slice
+    root = Path(root)
+    phases = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in verify_scratch_slice.FILES}
+    assert phases == verify_scratch_slice.REVIEWED, 'scratch files changed: the bindings need review'
+    verify_scratch_slice.correspondence(root)
+    for name, row in CONTRACTS.items():
+        if row.get('area') != 'scratch':
+            continue
+        for f, impl, fn, _ in row['rows']:
+            assert scratch_callers.SITES.get((f.split('/')[-1], fn)) == name, ('scratch site not bound to', name, fn)
+    heap, scratch = ((root / f).read_text() for f in (MODEL, SCRATCH_MODEL))
+    for head in PAIRING:
+        def definition(text):
+            assert text.count(head) == 1, ('rule B definition missing or duplicated', head)
+            start = text.index(head)
+            return compact(text[start:text.index('\n}\n', start)])
+        assert definition(heap) == definition(scratch), ('rule B definition differs from the heap model', head)
 
 
 def verify_binary_heap_contracts():

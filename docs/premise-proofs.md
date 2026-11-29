@@ -2744,3 +2744,28 @@ it. Stopped here, as instructed; the working-tree changes were reverted (diff
 and harness kept locally under `target/verification/i16/unit8/kept/`). No
 product file, script or status changed, and the row counts are those of the
 table above. No machine-code comparison was made.
+
+### Verus direct-source of `Scratch::try_resize_with_init`: stopped
+
+Tried from `3ca5f0b` within the existing `direct-source` basis, in a disposable
+copy only: `verus_spec` on the function (`requires old(self).wf()`,
+`ensures final(self).wf()`, with `wf` a `closed spec fn` in a
+`cfg(verus_keep_ghost)` `verus!` block, as `Span` does), run as the
+`entry = src/lib.rs` targets of `scripts/verify_direct_verus.py` run
+(`--no-cheating`, the std-spec crate imported; Verus 0.2026.11.02.8bf68ee).
+Each run stopped at a construct that the rules do not allow working around:
+
+| Construct (`src/scratch.rs` unless noted) | Verus result | Why it stops the attempt |
+| --- | --- | --- |
+| `.map_err(InitError::Initialize)` and `.map_err(InitError::Storage)` in the loop | "Verus does not currently support using a datatype constructor as a function value" | needs a body change (a closure in its place); with that change only in the disposable copy, the run went on |
+| `Scratch`, `Scratch::len`, `capacity`, `truncate`, `InitError` (`src/error.rs`) | "cannot use type/function ... ignored" until marked `verus_verify`; the struct (with its `&'a mut [MaybeUninit<T>]` field) is then accepted; field reads in a public `requires` need a closed spec | allowed ghost additions; not a blocker by itself |
+| `NonNull::from(cell).cast()` | `NonNull::cast` is not supported; an `assume_specification` for it is refused ("trait bound mismatch"), with and without `T: ?Sized` | core declares `impl<T: PointeeSized> NonNull<T>` (1.95 `core/src/ptr/non_null.rs:205`), which the specification cannot state |
+| `InitSlot<'a, T>` (`src/init.rs`: field `ptr: NonNull<T>`) | "`core::ptr::non_null::NonNull` is not supported"; an `external_type_specification` of `NonNull<T>` is refused ("trait bounds should match") | `pub struct NonNull<T: PointeeSized>` (`non_null.rs:76`). `InitSlot::new` and `finish` therefore cannot be verified in the run, and an `external_body` on them is not allowed |
+
+Not reached, because the run stopped first: the `Rollback` drop guard and
+`mem::forget`, the `FnMut(usize, &mut InitSlot<'_, T>)` callback with a
+mutable-reference argument, `<[MaybeUninit<T>]>::get_mut`, and the unsafe
+`drop_in_place` of `truncate`. No product file, script or status changed; the
+probe diff and Verus logs are kept locally under
+`target/verification/i16/unit8/verus-probe/`. No machine-code comparison was
+needed.

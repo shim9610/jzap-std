@@ -39,6 +39,9 @@ from callsite_projection import PINNED_BODIES
 # tools/memory-proof/string.verus.rs; UTF-8 validity of the owner's bytes is
 # the type invariant whose scalar producer is the actual-source Kani encoder
 # proof. Their premises are recorded in premise_status.py.
+# The nine model harnesses by exact name (issue #16, unit 9), so that a harness
+# added under string::proofs:: does not change their selection or count.
+HARNESSES=['string::proofs::'+n for n in ('direct_encoder_matches_core_for_every_scalar','edit_geometry_all_machine_words','deletion_requires_no_growth_for_every_valid_range','scalar_encoding_fits_four_bytes_and_is_utf8','utf16_pair_decoder_returns_only_scalars_or_errors','actual_ascii_roundtrip','actual_two_byte_roundtrip','actual_three_byte_roundtrip','actual_four_byte_roundtrip')]
 UTF8='kani:string::proofs::scalar_encoding_fits_four_bytes_and_is_utf8'
 CONTRACTS={
  ('src/string/encoding.rs','write_scalar'):['string_push_caller'],
@@ -50,7 +53,8 @@ CONTRACTS={
  ('src/string/edit.rs','drop'):['retain_restore','string_drain_restore'],
  ('src/string/convert.rs','into_std'):[UTF8],
  ('src/string/convert.rs','try_from_std_in'):[UTF8],
- ('src/string/convert.rs','from_raw_parts'):[UTF8],
+ # Issue #16, unit 9: the block's whole premise is the public unsafe caller's contract.
+ ('src/string/convert.rs','from_raw_parts'):['string_raw_parts_caller'],
  ('src/string/convert.rs','try_into_boxed_str'):[UTF8],
  ('src/string/convert.rs','leak'):[UTF8],
 }
@@ -67,6 +71,7 @@ SOLVER_CONTROLS=[
  ('replace_text_inside_storage','raw_valid(text),text.cap==inserted,same_element(text,s),apart(text,s),','raw_valid(text),text.cap==inserted,same_element(text,s),'),
  ('replace_tail_by_length','    overlapping_copy_caller(s,plan.end,plan.destination,plan.tail);','    overlapping_copy_caller(s,plan.end,plan.destination,len);'),
  ('push_storage_of_old_capacity','    requires len<=cap, 1<=width<=4,raw_valid(s),s.cap==after,','    requires len<=cap, 1<=width<=4,raw_valid(s),s.cap==cap,'),
+ ('raw_parts_without_contract','    requires string_raw_parts_contract(s,len,cap,limit),\n','\n'),
  ('reserve_keeps_capacity','        Some(grown)\n    } else {\n        Some(cap)\n    }\n}\n\n// One byte extent','        Some(cap)\n    } else {\n        Some(cap)\n    }\n}\n\n// One byte extent'),
 ]
 def bindings(root=ROOT):
@@ -173,12 +178,12 @@ def main():
    else:raise AssertionError('accepted bad destination')
    results.append(dict(name='mutation-pointer-destination',compiled=True,detected=True))
  if args.kani:
-  command=['cargo','kani','--lib','--harness','string::proofs::','-Z','unstable-options','--cbmc-args','--object-bits','10']
+  command=['cargo','kani','--lib','--exact',*[a for n in HARNESSES for a in ('--harness',n)],'-Z','unstable-options','--cbmc-args','--object-bits','10']
   with (OUT/'kani.log').open('w') as log:r=subprocess.run(command,cwd=ROOT,stdout=log,stderr=log)
   assert r.returncode==0,(OUT/'kani.log').read_text()[-3000:]
   assert 'Complete - 9 successfully verified harnesses, 0 failures, 9 total.' in (OUT/'kani.log').read_text()
   core['kani_harnesses']=re.findall(r'Checking harness (.*?)\.\.\.',(OUT/'kani.log').read_text())
-  assert len(core['kani_harnesses'])==9
+  assert len(core['kani_harnesses'])==9 and sorted(core['kani_harnesses'])==sorted(HARNESSES)
   results.append(dict(name='actual-source-kani',command=command,exit_code=r.returncode))
  assert digest()==before,'String verification inputs changed'
  (OUT/'summary.json').write_text(json.dumps(dict(status='pass',source_sha256=before,source_unchanged=True,unsafe_blocks=len(rows),unsafe_functions=4,unsafe_impls=2,bindings=rows,core=core,verified_functions=sorted(verified_function_names(text)),expressions=expressions,direct_cursors=cursor_report,word_domain='Verus Either32Or64; no word-type body rewriting',results=results,kani_run=args.kani,scope='Direct executable String cursor arithmetic and actual typed callers; original all-word Edit Kani, retained core UTF-8 models and read-only pointer routing. Typed-owner/provenance boundaries also use compiler/Miri/ASan'),indent=2)+'\n')

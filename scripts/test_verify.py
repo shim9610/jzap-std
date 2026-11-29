@@ -106,6 +106,75 @@ class ReplayTests(unittest.TestCase):
         for area in ('scratch-slice', 'foundation', 'all'):
             self.assertIn('scratch-closure', plan(area, ['direct-source'], ROOT/'target/probe')[0]['command'])
 
+    def test_string_model_harnesses_are_selected_by_exact_name(self):
+        # Issue #16, unit 9: a harness added under string::proofs:: must not
+        # change the selection or count of the nine String model harnesses.
+        import verify
+        import verify_string
+        self.assertEqual(['string::proofs::' + n for n in verify.STRING_MODEL_HARNESSES], verify_string.HARNESSES)
+        self.assertEqual(len(verify_string.HARNESSES), 9)
+        jobs = [j for j in plan('string', ['kani'], ROOT/'target/probe') if 'kani' in j['command']]
+        self.assertEqual(len(jobs), 1)
+        self.assertIn('--exact', jobs[0]['command'])
+        self.assertNotIn('--cbmc-args', jobs[0]['command'])
+        self.assertEqual([jobs[0]['command'][i + 1] for i, a in enumerate(jobs[0]['command']) if a == '--harness'],
+                         verify_string.HARNESSES)
+        source = (ROOT / 'scripts/verify_string.py').read_text()
+        self.assertIn("'--exact',*[a for n in HARNESSES for a in ('--harness',n)]", source)
+        self.assertNotIn("'--harness','string::proofs::'", source)
+
+    def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
+        # Issue #16, unit 9: the String::from_raw_parts block is bound to its own
+        # contract, whose requires is exactly the public unsafe caller's contract.
+        import shutil
+        import premise_status
+        import verify_string
+        from premise_status import TRUSTED, check_trusted, disposition
+        self.assertEqual(verify_string.CONTRACTS[('src/string/convert.rs', 'from_raw_parts')], ['string_raw_parts_caller'])
+        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller'})
+        self.assertEqual(disposition('string_raw_parts_caller', {'string_raw_parts_caller'}), TRUSTED)
+        self.assertNotEqual(disposition('string_raw_parts_caller', set()), TRUSTED)
+        site = dict(file='src/string/convert.rs', function='from_raw_parts', context='String < P , L >')
+        check_trusted(ROOT, [(site, 'string_raw_parts_caller')])
+        for other in (dict(site, function='into_std'), dict(site, file='src/string.rs'), dict(site, context='Vec < u8 >')):
+            with self.assertRaisesRegex(AssertionError, 'outside its public unsafe fn'):
+                check_trusted(ROOT, [(other, 'string_raw_parts_caller')])
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            model = Path(tmp) / 'tools/memory-proof/string.verus.rs'
+            text = model.read_text()
+            old = '    requires string_raw_parts_contract(s,len,cap,limit),\n'
+            self.assertEqual(text.count(old), 1)
+            # A second, unrelated conjunct beside the trust item is refused.
+            for changed in ('    requires string_raw_parts_contract(s,len,cap,limit), len>0,\n',
+                            '    requires len<=cap, string_raw_parts_contract(s,len,cap,limit),\n',
+                            '    requires len<=cap,\n'):
+                model.write_text(text.replace(old, changed))
+                with self.assertRaisesRegex(AssertionError, 'not exactly its item'):
+                    check_trusted(tmp)
+            model.write_text(text.replace('s.size==1 && s.align==1', 's.size==1 && s.align==1 && len>0'))
+            with self.assertRaisesRegex(AssertionError, 'spec changed'):
+                check_trusted(tmp)
+            model.write_text(text)
+            convert = Path(tmp) / 'src/string/convert.rs'
+            source = convert.read_text()
+            convert.write_text(source.replace('pub unsafe fn from_raw_parts(', 'pub(crate) unsafe fn from_raw_parts('))
+            with self.assertRaisesRegex(AssertionError, 'not the public unsafe fn'):
+                check_trusted(tmp)
+            convert.write_text(source)
+            check_trusted(tmp)
+        with self.assertRaisesRegex(AssertionError, 'without a pinned text'):
+            check_trusted(ROOT, table={})
+        saved = dict(premise_status.TRUST_BOUNDARY)
+        try:
+            premise_status.TRUST_BOUNDARY['string_raw_parts_caller'] = 'not-an-item'
+            with self.assertRaisesRegex(AssertionError, 'outside the fixed list'):
+                check_trusted(ROOT)
+        finally:
+            premise_status.TRUST_BOUNDARY.clear()
+            premise_status.TRUST_BOUNDARY.update(saved)
+
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
         # must not change the selection or count of the four scratch model harnesses.
@@ -670,7 +739,7 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect'} | vec)
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'})
-        self.assertEqual(TRUST_BOUNDARY, {})
+        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)

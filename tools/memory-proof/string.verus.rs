@@ -150,3 +150,23 @@ fn string_push_caller(s:RawStorage,len:usize,cap:usize,limit:usize,width:usize,a
     assert(plan.len as int==len as int+width as int && plan.len<=after);
 }
 }
+
+verus! {
+// String::from_raw_parts (issue #16, unit 9): its one unsafe block is
+// `Vec::from_raw_parts(ptr, len, cap, policy, limit)`. The whole obligation of
+// that block is the documented contract of the public unsafe fn
+// String::from_raw_parts ("All Vec::from_raw_parts allocation,
+// initialized-prefix, limit and budget requirements apply. The initialized
+// prefix must additionally be valid UTF-8."), which its caller states: the
+// trust item "the caller of a public unsafe fn meets its documented contract".
+// The words and the byte storage of that contract are written out; nothing in
+// the library establishes them.
+spec fn string_raw_parts_contract(s:RawStorage,len:usize,cap:usize,limit:usize)->bool {
+    len<=cap && cap<=limit && raw_valid(s) && s.cap==cap && s.size==1 && s.align==1
+}
+fn string_raw_parts_caller(s:RawStorage,len:usize,cap:usize,limit:usize)
+    requires string_raw_parts_contract(s,len,cap,limit),
+    ensures len<=cap, cap<=limit, raw_valid(s),
+{
+}
+}

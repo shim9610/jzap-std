@@ -18,7 +18,7 @@ from pathlib import Path
 
 from certificate_artifacts import collect, digest, identity, publish
 from link_call_graph import PAIR_WINDOW_PATH, is_pair_window_edge
-from premise_status import (DISPOSITIONS, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, UNPROVED,
+from premise_status import (DISPOSITIONS, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, TRUSTED, UNPROVED,
                             check_instantiated, disposition, verified_function_names)
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -323,7 +323,7 @@ def obligations(owner,string,areas,verified,lookup_source,closure=None,root=ROOT
     rows.append((dict(BPLUS_ANCESTOR),'lookup_path_read','initialized-ancestor-prefix'))
     result=[dict(site=site,contract=contract,role=role,disposition=disposition(contract,verified,closure))
             for site,contract,role in rows]
-    if any(row['disposition'] in (INSTANTIATED,INSTANTIATED_LOCAL,INSTANTIATED_TRUST) for row in result):
+    if any(row['disposition'] in (INSTANTIATED,INSTANTIATED_LOCAL,INSTANTIATED_TRUST,TRUSTED) for row in result):
         check_instantiated(root,closure,[(row['site'],row['contract']) for row in result],verified)
     return result
 

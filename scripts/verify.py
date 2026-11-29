@@ -7,6 +7,8 @@ NIGHTLY='nightly-2026-10-30'
 # verify_deque.HARNESSES without the module prefix (scripts/test_verify.py keeps them equal).
 DEQUE_MODEL_HARNESSES=('geometry_all_words','actual_ring_moves_and_contiguous_growth','actual_insert_remove_and_drain','actual_retention_error_and_split_append','actual_shrink_refusal_restores_ring_and_accounting','actual_clone_limits_and_consuming_fold','actual_copy_clone_from_reuses_admitted_storage','actual_empty_copy_extension_admission_and_wrap','actual_no_drop_truncation_all_word_lengths')
 SCRATCH_MODEL_HARNESSES=('actual_borrowed_admission_rollback_and_bytes','actual_owned_storage_never_grows_after_construction','actual_zst_all_word_lengths_retire_without_wrap','actual_noncopy_staging_and_missing_write')
+# verify_string.HARNESSES without the module prefix (scripts/test_verify.py keeps them equal).
+STRING_MODEL_HARNESSES=('direct_encoder_matches_core_for_every_scalar','edit_geometry_all_machine_words','deletion_requires_no_growth_for_every_valid_range','scalar_encoding_fits_four_bytes_and_is_utf8','utf16_pair_decoder_returns_only_scalars_or_errors','actual_ascii_roundtrip','actual_two_byte_roundtrip','actual_three_byte_roundtrip','actual_four_byte_roundtrip')
 HEAP_MODEL_HARNESSES=('geometry_all_words','actual_sifts_preserve_permutation_order_and_bounds','actual_owner_pop_peek_and_drain_protocols','actual_tail_repair_and_sorted_recovery','actual_metered_append_accepts_and_preserves_storage_policy','actual_metered_storage_reuse_refuses_without_owner_or_budget_change')
 BTREE_SEEDS='''from pathlib import Path
 import sys
@@ -149,7 +151,7 @@ def plan(area,checks,out,test_targets=None):
                     # group; its earlier whole-loop Kani harness is the --legacy-kani diagnostic.
                     'loop:panic_proofs::box_iterator_counters_cover_every_machine_word_length',
                     'loop:boxed::slice::panic_proofs::box_iterator_preserves_every_valid_cursor_state','loop:boxed::text::panic_proofs::character_byte_cursor_preserves_every_valid_state'],
-                'vec':['proofs::vec_'],'string':['string::proofs::'],'shared':['shared::proofs::','budget::concurrent::proofs::'],
+                'vec':['proofs::vec_'],'string':[tuple('string::proofs::'+n for n in STRING_MODEL_HARNESSES)],'shared':['shared::proofs::','budget::concurrent::proofs::'],
                 'budget':['budget::concurrent::proofs::'],'btree':['collections::btree_map::proofs::','collections::btree_map::iter::borrowed_edge_proofs::','collections::btree_map::view::bplus::proofs::','collections::btree_map::view::bplus::fixed::proofs::','collections::btree_map::view::bplus::partial::proofs::'],
                 'hash-map':['collections::hash_map::proofs::','collections::hash_map::iter::scan_proofs::'],
                 # The six model harnesses by exact name: the closure harnesses of
@@ -165,8 +167,10 @@ def plan(area,checks,out,test_targets=None):
                 'btree-set':['collections::btree_set::proofs::','collections::btree_set::algebra::merge_proofs::','collections::btree_map::proofs::set_replacement_every_initialized_slot','collections::btree_map::iter::borrowed_edge_proofs::']}
             for index,pattern in enumerate(patterns[area]):
                 if isinstance(pattern,tuple):
+                    # The String job keeps the options of its earlier prefix selection (none).
+                    bits=[] if area=='string' else ['-Z','unstable-options','--cbmc-args','--object-bits','12']
                     add('kani-'+str(index),['cargo','kani','--lib','--exact',*[a for n in pattern for a in ('--harness',n)],
-                        '-Z','unstable-options','--cbmc-args','--object-bits','12'],'actual-Rust-model-check')
+                        *bits],'actual-Rust-model-check')
                     continue
                 loop=pattern.startswith('loop:');pattern=pattern.removeprefix('loop:')
                 cmd=['cargo','kani','--lib']+(['-Z','loop-contracts'] if loop else [])+(['--harness',pattern] if pattern else [])

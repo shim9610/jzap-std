@@ -143,7 +143,49 @@ TRUST_BOUNDARY_ITEMS = {
 # also reached from library callers in src/deque.rs), adopted_owner (also
 # requires the budget invariant), capacity_bytes (Capacity::from_validated_raw
 # is pub(crate), not a public unsafe contract).
-TRUST_BOUNDARY = {}
+TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
+# Issue #16, unit 9 (rebinding approved by the owner on 2026-11-29): the pinned
+# text of each trust-boundary contract. `check_trusted` accepts a contract only
+# when its maintained requires is exactly the listed conjuncts (one, naming the
+# item), the spec it names is the pinned definition, the product function is
+# the public unsafe fn of the item, and every bound row is in that function.
+TRUST_TEXT = {
+    'string_raw_parts_caller': dict(
+        model='tools/memory-proof/string.verus.rs',
+        requires=['string_raw_parts_contract(s,len,cap,limit)'],
+        spec=('spec fn string_raw_parts_contract(',
+              'specfnstring_raw_parts_contract(s:RawStorage,len:usize,cap:usize,limit:usize)->bool{'
+              'len<=cap&&cap<=limit&&raw_valid(s)&&s.cap==cap&&s.size==1&&s.align==1'),
+        file='src/string/convert.rs', impl='String', function='from_raw_parts',
+        signature='pubunsafefnfrom_raw_parts(ptr:NonNull<u8>,len:usize,cap:usize,policy:P,limit:L,)->Self{'),
+}
+
+
+def check_trusted(root, rows=(), table=None):
+    """Refuse the basis trust-boundary unless its contract text is exactly one fixed item."""
+    import local_acceptance
+    table = TRUST_TEXT if table is None else table
+    assert set(table) == set(TRUST_BOUNDARY), ('trust-boundary contract without a pinned text', sorted(TRUST_BOUNDARY))
+    for name, row in table.items():
+        assert TRUST_BOUNDARY[name] in TRUST_BOUNDARY_ITEMS, ('trust-boundary item outside the fixed list', name)
+        conjuncts = local_acceptance.requires(root, name, row['model'])
+        assert conjuncts == row['requires'], ('trust-boundary requires is not exactly its item', name, conjuncts)
+        text = (Path(root) / row['model']).read_text()
+        head, expected = row['spec']
+        assert text.count(head) == 1, ('trust-boundary spec missing or duplicated', name)
+        start = text.index(head)
+        assert local_acceptance.compact(text[start:text.index('\n}\n', start)]) == expected, \
+            ('trust-boundary spec changed', name)
+        source = local_acceptance.compact((Path(root) / row['file']).read_text())
+        assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
+    for site, contract in rows:
+        if contract not in table:
+            continue
+        row = table[contract]
+        context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
+        assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
+            ('trust-boundary row outside its public unsafe fn', contract, site)
+    return {name: TRUST_BOUNDARY[name] for name in table}
 
 # The owner invariants in the words of the maintained functions, and the
 # instantiations at which scripts/owner_closure.py closes them.
@@ -245,6 +287,8 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
         context = re.sub(r'\s+', '', site.get('context', ''))
         assert site.get('file') in OWNER_INVARIANT[owner]['files'] and context.startswith(owner + '<T,'), \
             ('instantiated-kani row outside a function of the owner generic in its element', contract, site)
+    # trust-boundary (issue #16, unit 9): exactly one fixed item, checked; not listed.
+    check_trusted(root, rows)
     # Rule A (instantiated-kani+local), checked separately and listed under its name.
     if _LOCAL_ROWS:
         for contract, instantiations in _local.check(root, closure, rows, verified, groups).items():
@@ -404,7 +448,7 @@ STATED = {
     **_stated('UTF-8 validity of the owner bytes is the String type invariant: every mutator writes '
               'scalars encoded by write_scalar (proved valid UTF-8 for every char by this harness, '
               'src/string/proofs.rs:56) or copies validated UTF-8, std String values are valid by the std '
-              'invariant, and from_raw_parts is a public unsafe caller contract; no proof closes the '
+              'invariant, and the from_raw_parts block is bound to string_raw_parts_caller (trust-boundary, issue #16 unit 9); no proof closes the '
               'invariant over every mutator',
               ['kani:string::proofs::scalar_encoding_fits_four_bytes_and_is_utf8']),
     **_stated('Projection lemma over Seq<bool> (tools/consumer-audit/bplus_core_guards.rs:69-91); the '

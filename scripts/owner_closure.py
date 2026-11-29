@@ -69,6 +69,12 @@ OWNERS = {
                                 'else{owner.head.get()<owner.cap.get()}'
                                 '&&(mem::size_of::<T>()!=0&&owner.cap.get()!=0||owner.probe_ptr().addr()==mem::align_of::<T>())'),
                      constructor_calls=()),
+    # Issue #16, unit 8: the borrowed Scratch. `storage` is the caller's slice; its
+    # length is the bound. The loop store of try_resize_with_init is closed by
+    # rule D (scripts/guarded_store.py), every other site by a harness.
+    'Scratch': dict(struct=('src/scratch.rs', 'Scratch'), words=('storage', 'len'),
+                    invariant=('src/scratch/closure_proofs.rs', 'owner.len.get()<=owner.storage.len()'),
+                    constructor_calls=()),
 }
 
 
@@ -77,6 +83,8 @@ def owner_file(owner, file):
         return file == 'src/vec.rs' or file.startswith('src/vec/')
     if owner == 'VecDeque':
         return file == 'src/deque.rs' or file.startswith('src/deque/')
+    if owner == 'Scratch':
+        return file == 'src/scratch.rs' or file.startswith('src/scratch/')
     return file == 'src/boxed/buffer.rs'
 
 
@@ -110,6 +118,7 @@ HELPERS = {
     # Issue #16, unit 8: a Vec under the Vec invariant, handed to ScratchBuf::from_vec.
     ('src/scratch/closure_proofs.rs', 'closure_vec_owner'):
         ['kani::assume(owner.len()<=owner.capacity()&&owner.capacity()<=owner.max_len())'],
+    ('src/scratch/closure_proofs.rs', 'closure_scratch'): ['kani::assume(closure_invariant(&owner))'],
 }
 # The owner whose invariant each helper assumes. A harness that uses a helper
 # is evidence for a site only while that owner is closed (the joint closure in
@@ -126,6 +135,7 @@ HELPER_OWNERS = {
     ('src/deque/closure_proofs.rs', 'closure_vec_owner'): 'Vec',
     ('src/collections/binary_heap/closure_proofs.rs', 'closure_heap'): 'Vec',
     ('src/scratch/closure_proofs.rs', 'closure_vec_owner'): 'Vec',
+    ('src/scratch/closure_proofs.rs', 'closure_scratch'): 'Scratch',
 }
 # The Vec getters closure_vec_owner reads, as whole compacted definitions in src/vec.rs.
 VEC_GETTERS = ['#[inline]pubfnlen(&self)->usize{self.len.get()}',
@@ -195,6 +205,7 @@ EXCHANGE = [M + 'buffer_exchange_preserves_the_invariant_of_both_owners',
             M + 'buffer_exchange_preserves_the_invariant_of_both_unlimited_owners']
 UNIT_STORAGE = M + 'adopting_constructors_establish_the_invariant_for_unit_storage'
 Q = 'deque::proofs::closure::closure_'
+SB = 'scratch::proofs::closure::borrowed::closure_'
 QL = 'deque::proofs::closure::loops::closure_'
 DEQUE_SIZED = ['deque::proofs::closure::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner']
 # Stores that do not execute at a zero-sized element: (kind, guard text).
@@ -432,6 +443,22 @@ SITES = {
         h(Q + 'extend_copy_preserves_the_invariant'),
     ('VecDeque', 'write', 'src/deque/traits.rs', 'VecDeque', 'try_resize', 'self.len=Checked::new(new_len)', 1):
         h(Q + 'resize_preserves_the_invariant'),
+    # The borrowed Scratch (issue #16, unit 8), at T = () over a dangling slice of any length.
+    ('Scratch', 'constructor', 'src/scratch.rs', 'Scratch', 'new', 'Self{storage,len}', 1):
+        h(SB + 'constructor_establishes_the_invariant'),
+    ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'try_push', 'self.len=Checked::new(end)', 1):
+        h(SB + 'push_preserves_the_invariant'),
+    ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'pop', 'self.len=Checked::new(index)', 1):
+        h(SB + 'pop_preserves_the_invariant'),
+    ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'truncate', 'self.len=Checked::new(len)', 1):
+        h(SB + 'truncate_preserves_the_invariant',
+          note='also reached from Scratch::drop (clear) and Rollback::drop (truncate to the original length)'),
+    ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'copy_admitted', 'self.len=Checked::new(end)', 1):
+        h(SB + 'extend_copy_preserves_the_invariant', note='through try_extend_copy and the copy path of try_extend_cloned'),
+    ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'try_resize', 'self.len=Checked::new(new_len)', 1):
+        h(SB + 'resize_preserves_the_invariant'),
+    ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'try_resize_with_init', 'guard.owner.len=Checked::new(next)', 1):
+        dict(disposition='guarded-store', reason='rule D (scripts/guarded_store.py; approved by the owner on 2026-11-29)'),
 }
 
 
@@ -492,7 +519,8 @@ PROOF_SETS = {
     'Buffer': ['src/boxed/buffer_proofs.rs'],
     'VecDeque': ['src/deque/closure_proofs.rs'],
     'BinaryHeap': ['src/collections/binary_heap/closure_proofs.rs'],
-    'ScratchBuf': ['src/scratch/closure_proofs.rs'],
+    # One proof file holds the ScratchBuf and the borrowed Scratch harnesses.
+    'Scratch': ['src/scratch/closure_proofs.rs'],
 }
 
 
@@ -547,7 +575,8 @@ def check_privacy(root):
         assert {f.split(':')[0].strip() for f in fields} >= set(row['words']), ('owner words changed', owner, fields)
     # Child modules of the owner modules are proof files only, or files inside them.
     for path in [Path(root) / 'src/vec.rs', *sorted((Path(root) / 'src/vec').rglob('*.rs')), Path(root) / 'src/boxed/buffer.rs',
-                 Path(root) / 'src/deque.rs', *sorted((Path(root) / 'src/deque').rglob('*.rs'))]:
+                 Path(root) / 'src/deque.rs', *sorted((Path(root) / 'src/deque').rglob('*.rs')),
+                 Path(root) / 'src/scratch.rs', *sorted((Path(root) / 'src/scratch').rglob('*.rs'))]:
         for target in re.findall(r'#\[path\s*=\s*"([^"]+)"\]', strip_comments(path.read_text())):
             assert target.endswith('proofs.rs'), ('owner module includes another file', path, target)
 
@@ -594,17 +623,17 @@ def admissible(root, harness, kind, cache, fresh=False, allowed=(), uses=None):
     extra = re.findall(ASSUME, text)
     if 'any_where' in text or text.count('kani::assume') != len(extra) or sorted(extra) != sorted(allowed):
         return 'assumes more than a fixture helper'
-    if (re.search(r'(?<![\w:])(Vec|Buffer|VecDeque|BinaryHeap|ScratchBuf)(::<[^{}]*>)?\{', text)
+    if (re.search(r'(?<![\w:])(Vec|Buffer|VecDeque|BinaryHeap|ScratchBuf|Scratch)(::<[^{}]*>)?\{', text)
             or re.search(r'(?<![\w:])(Vec|Buffer)(::<.*?>)?::from_raw_parts\(', text) or re.search(r'(?<![\w.])units\(', text)):
         return 'builds an owner outside the fixture helpers'
     # A harness that stores to or lends an owner word itself narrows the state
     # like an assumption; the one exception is the pinned lend statement of a
     # harness in caller_bindings.LEND_HARNESSES, which repeats the product lend.
     from caller_bindings import LEND_HARNESSES
-    lend = r'&mut(?:raw)?\w+(?:\.\w+)*\.(?:len|cap|limit|layout|ptr|head)\b'
+    lend = r'&mut(?:raw)?\w+(?:\.\w+)*\.(?:len|cap|limit|layout|ptr|head|storage)\b'
     pinned = sorted(x for row in LEND_HARNESSES.values() if row['harness'] == harness
                     for _, h in row['statements'] for x in re.findall(lend, h))
-    if re.search(r'\.(?:len|cap|limit|layout|ptr|head)[-+*/]?=(?!=)', text):
+    if re.search(r'\.(?:len|cap|limit|layout|ptr|head|storage)[-+*/]?=(?!=)', text):
         return 'stores to an owner word itself'
     if sorted(re.findall(lend, text)) != pinned:
         return 'lends an owner word itself'
@@ -691,6 +720,9 @@ def sites(root, out):
         if r['kind'] in ('field_borrow', 'field_pattern') and owner_file('VecDeque', r['file']):
             members = r['detail'].get('members', [r['detail'].get('member')])
             assert not set(members) & set(OWNERS['VecDeque']['words']), ('borrow of a VecDeque word', r['file'], r['line'])
+        if r['kind'] in ('field_borrow', 'field_pattern') and owner_file('Scratch', r['file']):
+            members = r['detail'].get('members', [r['detail'].get('member')])
+            assert not set(members) & set(OWNERS['Scratch']['words']), ('borrow of a Scratch word', r['file'], r['line'])
     lends, _ = lend_bindings(rows, lambda name: name)
     for b in lends:
         r = b['site']
@@ -1068,6 +1100,9 @@ def report(root=ROOT, out=None, table=None, groups=None, wrappers=None):
                     (refused if reason else sized).append(dict(harness=name, groups=groups[name], reason=reason,
                                                                uses=sorted(uses)))
                 row.update(harnesses=evidence, refused=refused, sized=sized, note=entry.get('note'))
+            elif entry['disposition'] == 'guarded-store':
+                import guarded_store
+                row.update(reason=entry['reason'], guarded=guarded_store.check(root, s['key']))
             else:
                 row.update(reason=entry['reason'])
                 if entry['disposition'] == 'trust-boundary':
@@ -1157,6 +1192,8 @@ def controls(root=ROOT, out=None):
     def copy():
         work = Path(tempfile.mkdtemp(prefix='owner-closure-', dir=out))
         shutil.copytree(Path(root) / 'src', work / 'src')
+        # The rule D check reads its verified arithmetic from the direct-Verus entry.
+        shutil.copytree(Path(root) / 'tools/direct-verus', work / 'tools/direct-verus')
         return work
 
     def mutate(work, file, old, new):
@@ -1237,6 +1274,33 @@ def controls(root=ROOT, out=None):
              '    let _ = unsafe { data.try_set_len(len) };\n    data.clear();', 'wrapper helper changed')]:
         work = copy()
         mutate(work, file, old, new)
+        try:
+            report(work, out / name)
+            results.append(dict(name=name, detected=False))
+        except AssertionError as error:
+            results.append(dict(name=name, detected=expected in str(error), error=str(error)[:300]))
+    # Issue #16, unit 8: the borrowed Scratch and its rule D site.
+    key = ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'try_resize_with_init', 'guard.owner.len=Checked::new(next)', 1)
+    scratch_table = dict(SITES)
+    scratch_table[key] = d('uncovered', 'control: the loop store without rule D')
+    r = report(root, out / 'scratch-guarded-removed', table=scratch_table)
+    results.append(dict(name='scratch-guarded-removed', detected=not r['Scratch']['closed'], blocking=r['Scratch']['blocking']))
+    work = copy()
+    mutate(work, 'src/scratch/closure_proofs.rs', '        let pushed = owner.try_push(()).is_ok();',
+           '        kani::assume(owner.is_empty());\n        let pushed = owner.try_push(()).is_ok();')
+    r = report(work, out / 'scratch-assume')
+    results.append(dict(name='scratch-harness-assumption', detected=not r['Scratch']['closed'], blocking=r['Scratch']['blocking']))
+    for name, old, new, expected in [
+            ('scratch-unmapped-write', '        self.len = Checked::new(index);',
+             '        self.len = Checked::new(index);\n        self.len = Checked::new(index);', 'site without an entry'),
+            ('scratch-guarded-admission-ignored',
+             '        geometry::admitted_end(0, new_len, self.capacity())\n            .ok_or(InitError::Storage(Error::Capacity))?;\n        let original',
+             '        let _ = geometry::admitted_end(0, new_len, self.capacity())\n            .ok_or(InitError::Storage(Error::Capacity));\n        let original',
+             'guarded function body changed'),
+            ('scratch-storage-borrow', '        let index = self.len();\n        let Some(place)',
+             '        let index = self.len();\n        let _ = &mut self.storage;\n        let Some(place)', 'borrow of a Scratch word')]:
+        work = copy()
+        mutate(work, 'src/scratch.rs', old, new)
         try:
             report(work, out / name)
             results.append(dict(name=name, detected=False))

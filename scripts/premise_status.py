@@ -381,9 +381,11 @@ STATED = {
                'deque_raw_parts_caller', 'deque_remove_caller', 'deque_resize_copy_caller',
                'deque_retain_caller', 'deque_rotate_caller', 'deque_search_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
-    **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532',
-              ['scratch_cloned_caller', 'scratch_copy_caller', 'scratch_pop_caller', 'scratch_prefix_caller',
-               'scratch_push_caller', 'scratch_resize_init_caller', 'scratch_truncate_caller']),
+    **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '
+              f'Scratch is closed (scripts/owner_closure.py, rule D for the loop store), but the requires also has '
+              f'0<len, which the is_empty guard inside pop establishes; neither discharge of rule A covers a guard '
+              f'inside the function and rule C does not',
+              ['scratch_pop_caller']),
     **_stated(f'Shared counter words of a live owner (shared_valid) and the allocation/payload extents '
               f'are stated; {MIGRATION}:2970-2975, 2991-2996',
               ['shared_buffered_clone_caller', 'shared_bytes_copy_caller', 'shared_count_credit',
@@ -423,16 +425,21 @@ _LOCAL_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant and the stora
                    'verified maintained callers (tools/memory-proof/binary-heap.verus.rs, whole product bodies '
                    'pinned in scripts/heap_callers.py) or by actual-Rust Kani precondition-stub harnesses '
                    '(src/collections/binary_heap/closure_proofs.rs, module local)')
+_BORROWED_EVIDENCE = ('scripts/local_acceptance.py: the Scratch invariant len <= storage.len(), closed in '
+                      'scripts/owner_closure.py by actual-Rust Kani harnesses at T = () for the literal and six writes and '
+                      'by rule D (guarded-store, scripts/guarded_store.py; approved 2026-11-29) for the loop store of '
+                      'try_resize_with_init; the maintained callers tools/memory-proof/scratch.verus.rs, whole product '
+                      'bodies pinned in scripts/scratch_callers.py')
 _SCRATCH_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant (and, for the copy, the storage pairing of rule B), '
                      'closed in scripts/owner_closure.py with ScratchBuf a wrapper of Vec; the maintained callers '
                      'tools/memory-proof/scratch.verus.rs, whole product bodies pinned in scripts/scratch_callers.py')
 _TRUST_EVIDENCE = (' Rule C (approved 2026-11-29): the source premises of the copy (raw_valid(source), its length, its '
                    'element layout and its disjointness from the destination) are the validity of the borrowed &[T] '
                    'argument, the fixed trust item: ' + TRUST_BOUNDARY_ITEMS['core-semantics'])
-_LOCAL_ROWS = {name: dict(status=_local.basis(name), basis=_local.basis(name), owner='Vec',
-                          wrapper=row.get('wrapper', 'BinaryHeap'), instantiations=_local.instantiations(row),
+_LOCAL_ROWS = {name: dict(status=_local.basis(name), basis=_local.basis(name), owner=_local.owners(row)[0],
+                          owners=_local.owners(row), instantiations=_local.instantiations(row),
                           trust=sorted(set(row.get('trust', {}).values())),
-                          evidence=(_SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
+                          evidence=(_BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
                           + (_TRUST_EVIDENCE if row.get('trust') else ''))
                for name, row in _local.CONTRACTS.items()}
 _INSTANTIATED_ROWS = {name: dict(status=INSTANTIATED, basis=INSTANTIATED, owner=row['owner'],
@@ -478,7 +485,7 @@ def disposition(contract, verified, closure=None):
             ('instantiated-kani contract whose owner is not closed', contract, owner)
         return INSTANTIATED
     if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST):
-        owners = ('Vec', PREMISES[contract]['wrapper'])
+        owners = PREMISES[contract]['owners']
         assert closure is not None and all(closure.get(o, {}).get('closed') is True for o in owners), \
             (status + ' contract whose owner is not closed', contract)
         return status

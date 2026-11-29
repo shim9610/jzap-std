@@ -109,3 +109,125 @@ fn closure_from_vec_and_copies_establish_the_invariant() {
     closure_copies_case(LengthLimit::new(kani::any()));
     closure_copies_case(Unlimited);
 }
+
+/// The borrowed Scratch owner (issue #16, unit 8): its two words are
+/// `storage` and `len`, its invariant `len <= storage.len()`.
+mod borrowed {
+    use crate::Checked;
+    use crate::scratch::Scratch;
+    use core::{mem::MaybeUninit, ptr::NonNull, slice};
+
+    /// The Scratch invariant in the owner's own words.
+    fn closure_invariant<T>(owner: &Scratch<'_, T>) -> bool {
+        owner.len.get() <= owner.storage.len()
+    }
+
+    /// A storage of `cap` zero-sized cells.
+    fn closure_cells(cap: usize) -> &'static mut [MaybeUninit<()>] {
+        // SAFETY: zero-sized cells occupy no bytes; a dangling aligned pointer is a
+        // valid slice of any length for them.
+        unsafe { slice::from_raw_parts_mut(NonNull::<MaybeUninit<()>>::dangling().as_ptr(), cap) }
+    }
+
+    /// An arbitrary Scratch of zero-sized elements under its invariant.
+    fn closure_scratch() -> Scratch<'static, ()> {
+        let owner = Scratch {
+            storage: closure_cells(kani::any()),
+            len: Checked::new(kani::any()),
+        };
+        kani::assume(closure_invariant(&owner));
+        owner
+    }
+
+    /// The exit check: the invariant, and the storage the owner started with.
+    fn closure_exit<T>(owner: &Scratch<'_, T>, cap: usize, base: *const MaybeUninit<T>) {
+        assert!(closure_invariant(owner));
+        assert!(owner.capacity() == cap && owner.storage.as_ptr() == base);
+    }
+
+    /// The struct literal of `Scratch::new`, for a storage of every length.
+    #[kani::proof]
+    fn closure_constructor_establishes_the_invariant() {
+        let cap: usize = kani::any();
+        let owner = Scratch::new(closure_cells(cap));
+        assert!(closure_invariant(&owner) && owner.is_empty() && owner.capacity() == cap);
+    }
+
+    /// `try_push`: the length grows by one, or the owner and the value are kept.
+    #[kani::proof]
+    fn closure_push_preserves_the_invariant() {
+        let mut owner = closure_scratch();
+        let (len, cap, base) = (owner.len(), owner.capacity(), owner.storage.as_ptr());
+        let pushed = owner.try_push(()).is_ok();
+        closure_exit(&owner, cap, base);
+        assert!(owner.len() == if pushed { len + 1 } else { len });
+        assert!(pushed == (len < cap));
+        kani::cover!(pushed && len > 0);
+        kani::cover!(!pushed);
+    }
+
+    /// `pop`: one fewer, or `None` on an empty owner.
+    #[kani::proof]
+    fn closure_pop_preserves_the_invariant() {
+        let mut owner = closure_scratch();
+        let (len, cap, base) = (owner.len(), owner.capacity(), owner.storage.as_ptr());
+        let popped = owner.pop().is_some();
+        closure_exit(&owner, cap, base);
+        assert!(popped == (len > 0));
+        assert!(owner.len() == if popped { len - 1 } else { 0 });
+        kani::cover!(popped && len > 1);
+    }
+
+    /// `truncate` to any length, and `clear`.
+    #[kani::proof]
+    fn closure_truncate_preserves_the_invariant() {
+        let mut owner = closure_scratch();
+        let (len, cap, base) = (owner.len(), owner.capacity(), owner.storage.as_ptr());
+        let keep: usize = kani::any();
+        owner.truncate(keep);
+        closure_exit(&owner, cap, base);
+        assert!(owner.len() == len.min(keep));
+        kani::cover!(keep < len);
+        owner.clear();
+        closure_exit(&owner, cap, base);
+        assert!(owner.is_empty());
+    }
+
+    /// `try_extend_copy` and the copy path of `try_extend_cloned`, both through
+    /// `copy_admitted`, for a source of every length.
+    #[kani::proof]
+    fn closure_extend_copy_preserves_the_invariant() {
+        let mut owner = closure_scratch();
+        let (len, cap, base) = (owner.len(), owner.capacity(), owner.storage.as_ptr());
+        let source = closure_cells(kani::any());
+        // SAFETY: a slice of initialized zero-sized values over the same dangling address.
+        let source: &[()] = unsafe { slice::from_raw_parts(source.as_ptr().cast(), source.len()) };
+        let count = source.len();
+        let admitted = len.checked_add(count).is_some_and(|end| end <= cap);
+        let result = if kani::any() {
+            owner.try_extend_copy(source)
+        } else {
+            owner.try_extend_cloned(source)
+        };
+        closure_exit(&owner, cap, base);
+        assert!(result.is_ok() == admitted);
+        assert!(owner.len() == if admitted { len + count } else { len });
+        kani::cover!(admitted && count > 0);
+        kani::cover!(!admitted);
+    }
+
+    /// `try_resize` at `()`: the zero-sized copy path publishes the admitted
+    /// length; a shorter request truncates.
+    #[kani::proof]
+    fn closure_resize_preserves_the_invariant() {
+        let mut owner = closure_scratch();
+        let (len, cap, base) = (owner.len(), owner.capacity(), owner.storage.as_ptr());
+        let new_len: usize = kani::any();
+        let result = owner.try_resize(new_len, &());
+        closure_exit(&owner, cap, base);
+        assert!(result.is_ok() == (new_len <= len || new_len <= cap));
+        assert!(owner.len() == if result.is_ok() { new_len } else { len });
+        kani::cover!(result.is_ok() && new_len > len);
+        kani::cover!(result.is_err());
+    }
+}

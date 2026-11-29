@@ -102,6 +102,16 @@ MAINTAINED = {
     (HEAP, 'Repair', ('try_extend', 'drop')): ('heap_extend_repair_caller', ('collections/binary_heap.rs', 'pub fn try_extend<I: TryIntoIterator<Item = T>>(', 'fn drop(')),
 }
 POP_RUNS = ['heap.pop()', 'PeekMut::pop(guard)']
+SCRATCH = 'src/scratch.rs'
+SCRATCH_INVARIANT = '{len}<={cap}'
+# Rule C conjuncts, each of the item core-semantics: the borrowed storage field
+# (its validity and length) and the borrowed source of a copy (its validity,
+# length, element layout and disjointness from the `&mut` destination).
+SLICE_STORAGE = (('raw_valid(s)', 'core-semantics'), ('s.cap==cap', 'core-semantics'))
+SOURCE_SLICE = (('raw_valid(source)', 'core-semantics'), ('source.cap==count', 'core-semantics'),
+                ('source.size==s.size', 'core-semantics'), ('source.align==s.align', 'core-semantics'),
+                ('source.baseasint+source.capasint*source.sizeasint<=s.baseasint'
+                 '||s.baseasint+s.capasint*s.sizeasint<=source.baseasint', 'core-semantics'))
 # contract -> entry. `owner_words`: the (i)/(ii) mapping, or None for a contract
 # discharged by its callers. `rows`: (file, impl, function, call text or None).
 CONTRACTS = {
@@ -136,18 +146,25 @@ CONTRACTS = {
                              rows=[(CORE, 'Hole', 'move_to', None)]),
     # Issue #16, unit 8: the ScratchBuf rows of the copy and clone callers, split
     # per owner. ScratchBuf is a wrapper of its one Vec word.
+    # The borrowed Scratch (issue #16, unit 8): owner Scratch, invariant
+    # `len <= cap` over the field `storage`; `raw_valid(s)` and `s.cap==cap` are the
+    # validity and the length of that safe slice field (rule C).
+    **{name: dict(area='scratch', owner='Scratch', wrapper=None, model=SCRATCH_MODEL, product=None,
+                  invariant=SCRATCH_INVARIANT, owner_words=dict(WORDS, len=len_word, cap=cap_word), storage=False,
+                  local={}, trust=dict(trust), rows=[(SCRATCH, 'Scratch', fn, None) for fn in functions])
+       for name, len_word, cap_word, trust, functions in (
+           ('scratch_prefix_caller', 'len', 's.cap', SLICE_STORAGE[:1], ('as_slice', 'as_mut_slice')),
+           ('scratch_push_caller', 'len', 'cap', SLICE_STORAGE, ('try_push',)),
+           ('scratch_truncate_caller', 'old', 'cap', SLICE_STORAGE, ('truncate',)),
+           ('scratch_resize_init_caller', 'len', 'cap', SLICE_STORAGE, ('try_resize_with_init',)),
+           ('scratch_copy_caller', 'len', 'cap', SLICE_STORAGE + SOURCE_SLICE, ('copy_admitted', 'try_extend_copy')),
+           ('scratch_cloned_caller', 'start', 'cap', (), ('try_extend_cloned',)))},
     'scratch_buf_cloned_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
                                       owner_words=dict(WORDS, len='start'), storage=False, local={},
                                       rows=[(OWNED, 'ScratchBuf', 'try_extend_cloned', None)]),
     # Rule C: the source of the copy is the borrowed `&[T]` argument.
     'scratch_buf_copy_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
-                                    owner_words=WORDS, local={}, trust={
-                                        'raw_valid(source)': 'core-semantics',
-                                        'source.cap==count': 'core-semantics',
-                                        'source.size==s.size': 'core-semantics',
-                                        'source.align==s.align': 'core-semantics',
-                                        'source.baseasint+source.capasint*source.sizeasint<=s.baseasint'
-                                        '||s.baseasint+s.capasint*s.sizeasint<=source.baseasint': 'core-semantics'},
+                                    owner_words=WORDS, local={}, trust=dict(SOURCE_SLICE),
                                     rows=[(OWNED, 'ScratchBuf', 'copy_admitted', None)]),
 }
 # Maintained callers without rows, accepted only as callers: (i) and (ii).
@@ -196,13 +213,16 @@ def split(root, name, row):
     conjuncts = requires(root, name, row.get('model', MODEL))
     if row['owner_words'] is None:
         return conjuncts
-    owner = conjuncts_of(compact(INVARIANT.format(**row['owner_words'])))
+    owner = conjuncts_of(compact(row.get('invariant', INVARIANT).format(**row['owner_words'])))
     storage = compact(STORAGE.format(**row['owner_words']))
-    assert conjuncts[:len(owner)] == owner, ('requires does not start with the owner invariant', name, conjuncts)
-    rest = conjuncts[len(owner):]
+    # Each conjunct of the owner invariant occurs exactly once (in any order).
+    assert all(conjuncts.count(c) == 1 for c in owner), ('requires does not have the owner invariant', name, conjuncts)
+    rest = [c for c in conjuncts if c not in owner]
     if row.get('storage', True):
-        assert rest[:1] == [storage], ('requires has no paired storage after the owner invariant', name, conjuncts)
-        rest = rest[1:]
+        assert conjuncts[len(owner):len(owner) + 1] == [storage], \
+            ('requires has no paired storage after the owner invariant', name, conjuncts)
+    if row.get('storage', True):
+        rest.remove(storage)
     assert storage not in rest, ('requires repeats the paired storage', name, conjuncts)
     trust = row.get('trust', {})
     for text, item in trust.items():
@@ -317,8 +337,7 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
     from owner_closure import harness_groups
     import hashlib
     root = Path(root)
-    assert closure is not None and closure.get('Vec', {}).get('closed') is True, \
-        ('instantiated-kani+local owner is not closed', 'Vec')
+    assert closure is not None, ('instantiated-kani+local owner is not closed', 'no closure report')
     closed = {o for o, r in closure.items() if r.get('closed')}
     check_scratch(root)
     phases = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in verify_binary_heap.FILES}
@@ -338,8 +357,8 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
         assert row is not None, ('maintained caller is not accepted under rule A', name)
         if verified is not None:
             assert name in verified, ('maintained caller is not verified', name)
-        wrapper = row.get('wrapper', 'BinaryHeap')
-        assert closure.get(wrapper, {}).get('closed') is True, ('instantiated-kani+local owner is not closed', name, wrapper)
+        for owner in owners(row):
+            assert closure.get(owner, {}).get('closed') is True, ('instantiated-kani+local owner is not closed', name, owner)
         local = split(root, name, row)
         if row['local'] is CALLERS:
             products = row['product'] if isinstance(row['product'], tuple) else (row['product'],)
@@ -377,7 +396,18 @@ def basis(name):
     return TRUST_BASIS if CONTRACTS[name].get('trust') else BASIS
 
 
+def owners(row):
+    """The closure owners a contract rests on: its owner and its wrapper, if any."""
+    owner = row.get('owner', 'Vec')
+    wrapper = row.get('wrapper', 'BinaryHeap' if owner == 'Vec' else None)
+    return (owner,) + ((wrapper,) if wrapper else ())
+
+
 def instantiations(row):
+    if row.get('owner') == 'Scratch':
+        return ['T = () (zero-sized element) over a dangling slice of every length for every Scratch constructor and '
+                'write, except the loop store of try_resize_with_init, which is closed by rule D (guarded-store, '
+                'scripts/guarded_store.py)']
     if row.get('wrapper') == 'ScratchBuf':
         return ['T = () (zero-sized element) for every ScratchBuf constructor; the Vec closure instantiations']
     return ['T = () (zero-sized element) for every heap method; the Vec closure instantiations']

@@ -299,7 +299,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
-| 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Not started |
+| 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design (below): String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
 | 10 | Bounded Kani scenarios and the B+ ancestor read | 9 | Replace concrete-state scenarios by all-state proofs; verify `descend` against the initialized prefix | Not started |
 
 Unit 1 comes first: it has the most rows (399) and String, BinaryHeap and
@@ -2946,3 +2946,183 @@ Against `56208c9`, 13 rows moved, all in `src/scratch.rs`: 12 to
 copy 4) and 1 to `instantiated-kani+local` (cloned). Of the 18 rows of the
 seven contracts, 16 are accepted; the 2 `pop` rows stay stated. The
 certificate itself was not run.
+
+## Unit 9: String
+
+Stopped on 2026-11-29 at the first stop condition met ("a closure that does
+not close"; closing it needs a new rule). No product file changed: `git diff
+59cc582 -- src` is empty, and no script, binding or status changed. The design
+report (`target/verification/i16/designs/unit-9-no-product-change.md`, local)
+was written from reading the source and the scanner inventory
+(`caller_bindings.inventory` over the String files, kept locally under
+`target/verification/i16/unit9/`).
+
+### The 6 contracts
+
+Bound by `scripts/verify_string.py` (`CONTRACTS`) to the 14 unsafe-block rows
+of the String files; the maintained text is `tools/memory-proof/string.verus.rs`.
+
+| Contract | `requires` | Rows |
+| --- | --- | ---: |
+| `string_push_caller` | `len<=cap, 1<=width<=4, raw_valid(s), s.cap==after` | 2 (`String::try_push`, `encoding::write_scalar`) |
+| `string_replace_caller` | `len<=cap, raw_valid(s), s.cap==after, raw_valid(text), text.cap==inserted, same_element(text,s), apart(text,s)` | 1 (`try_replace_range`) |
+| `retain_next` | `written <= read, read < original, 1 <= width <= 4, width <= original - read` | 2 (`try_retain`: the `from_utf8_unchecked(bytes)` block and the scalar copy) |
+| `retain_restore` | `written <= read <= original` | 1 (`Retain::drop`) |
+| `string_drain_restore` | `start<=end<=old` | 1 (`Drain::drop`) |
+| `kani:string::proofs::scalar_encoding_fits_four_bytes_and_is_utf8` | none in text; the stated premise is the UTF-8 type invariant of the owner bytes | 7 (`as_str`, `as_mut_str`, `into_std`, `try_from_std_in`, `from_raw_parts`, `try_into_boxed_str`, `leak`) |
+
+### String is a wrapper of one `Vec<u8>` word
+
+Checked from the source: `#[repr(transparent)] pub struct String<P, L> { bytes:
+Vec<u8, P, L> }`, the field private; only `src/string.rs` and its child files
+(`convert`, `edit`, `encoding`, `numeric`, `traits` and two proof files, no
+`#[path]`) can name it; `src/fmt.rs` and `src/shared/convert.rs` use public
+methods only. The scanner inventory of the non-proof String files has 15
+struct literals of `String` (`new`, `new_in`, `with_limit_in`,
+`try_with_capacity_in`, `try_with_capacity_and_limit_in`, `try_from_str_in`,
+`try_split_off`, `try_from_utf8`, `from_utf8_unchecked`, `try_from_std_in`,
+`from_raw_parts`, the rejection value of `try_into_boxed_str`,
+`from_boxed_str`, `try_clone`, `try_clone_in`), 2 lends of the field
+(`&mut other.bytes` in `try_append`, `&mut self.bytes` in the public unsafe
+`as_mut_vec`), and no write, pattern binding or `mem::swap`/`replace`/`take`
+of it. Every other change of the Vec words is a Vec method called on the
+field (`try_reserve`, `try_set_len`, `try_extend_copy`, `truncate`, `clear`,
+`try_split_off`, `try_append`, `try_extend_copy_from_within`, the
+`Vec<u8>`-only `try_write_fmt`, ...); the byte writes go through
+`Vec::as_mut_ptr`. The guards `Retain` (`read`, `written`, `original`),
+`Drain` (`start`, `end`, `chars`) and `Append` (`original`) hold their own
+cursor words.
+
+Unlike BinaryHeap and ScratchBuf, the inner owner is never generic: String
+has no element type, and every String site runs `Vec<u8>`.
+
+### Why the String wrapper does not close under the approved bases
+
+- The Vec closure is at `T = ()` for whole methods, and at `u8`, `u64`,
+  `[u64; 200]` and a 64-aligned type only for the pointer-free capacity paths
+  with the storage functions stubbed; the sized fixture's pointer names no
+  storage and no element is read or written (`closure_sized_owner`). That is
+  the approval of 2026-11-26 ("a zero-sized element for whole methods; sized
+  elements for the pointer-free capacity paths").
+- The String sites and the two memory contracts rest on whole Vec methods at
+  `u8` (`try_set_len`, `try_extend_copy`, `truncate`, `try_split_off`,
+  `try_append`, `try_clone`, `try_extend_copy_from_within`) and on byte
+  writes through `as_mut_ptr`. Neither is in an approved instantiation, and
+  the sized fixture cannot run them.
+- `owner_closure.wrapper_report` closes a wrapper when its inner owner is
+  closed and every literal and lend has an admissible harness, and reports it
+  at the zero-sized element. For String every harness would run at `u8`, so
+  a String entry would be reported closed while the Vec closure it rests on
+  does not cover `Vec<u8>`. That entry was not written.
+
+Closing String needs one of two owner decisions, not taken here: (a) a rule
+that carries the `T = ()` closure of the Vec length and capacity words over to
+`Vec<u8>` for whole methods, or (b) an approved instantiation of whole Vec and
+String methods at `u8` with real storage for every word, which Kani cannot
+allocate (bounded storage would be a small finite check, which the project
+rules do not accept as a substitute for an all-word proof).
+
+### Which contracts could move, and why none does
+
+| Contract | Disposition | Reason |
+| --- | --- | --- |
+| `string_push_caller` | stays stated | `len<=cap` is the `Vec<u8>` invariant (blocked by the closure above); `raw_valid(s), s.cap==after` would be restated as the rule B text `paired_storage` (a model restatement, as for the heap); `1<=width<=4` (`ch.len_utf8()`) has a possible rule A discharge, a precondition stub of the product callee `encoding::write_scalar` at the row |
+| `string_replace_caller` | stays stated | owner and storage as above; the four text conjuncts are the safe `&str` argument and its disjointness from the `&mut` owner, the rule C item `core-semantics` |
+| `retain_next` | stays stated | no owner conjunct: the Retain cursor state (`written<=read` a loop invariant, `read<original` the loop guard), a char fact and `width<=original-read`, which in the product follows from the UTF-8 validity of the unread suffix; the callees in both blocks are `core` functions and `Vec::as_mut_ptr`, so rule A has no stub to place, and a guard state is not a basis |
+| `retain_restore` | stays stated | the Retain guard state at its drop glue; no product caller to verify and no callee that sees the cursors |
+| `string_drain_restore` | stays stated | all-local; the block calls the product kernel `numeric::drain(self.start, self.end, owner.len())`, so a precondition stub of it is a possible rule A discharge, but rule A still needs String closed |
+| UTF-8 contract | stays stated | below; no basis is proposed |
+
+`trust-boundary`: no contract rests as a whole on one fixed item. One row
+does: the `from_raw_parts` block (`Vec::from_raw_parts(ptr, len, cap, policy,
+limit)` in the public unsafe `String::from_raw_parts`) rests only on its
+caller's documented contract (the item "public unsafe caller", which names
+`String::from_raw_parts`); it is bound to the UTF-8 contract together with six
+rows that do not.
+
+### The UTF-8 invariant
+
+It is the stated premise of the sixth contract, which names the Kani harness
+`scalar_encoding_fits_four_bytes_and_is_utf8` (a property of core's
+`encode_utf8` for every `char`); the product encoder is tied to core's by
+`direct_encoder_matches_core_for_every_scalar` (`encoding::write_scalar`
+writes exactly `char::encode_utf8`'s bytes for every `char` and every initial
+buffer). It is not in the `requires` of the five maintained contracts. In the
+product it is the source of `width <= original - read` of `retain_next` and of
+the validity of the `from_utf8_unchecked(bytes)` block of `try_retain`, a row
+bound to `retain_next`, whose `requires` states only cursor arithmetic.
+
+Public unsafe functions (the scanner lists exactly four `unsafe fn` in the
+String files): `from_utf8_unchecked`, `from_raw_parts` and `as_mut_vec` are
+public and rest on the item "public unsafe caller" (their docs state the UTF-8
+obligation); `encoding::write_scalar` is `pub(super)` and internal. The safe
+getter `as_mut_ptr` has no doc comment stating the UTF-8 obligation of writes
+through the pointer (an observation; nothing changed).
+
+Paths inside the library that establish or keep UTF-8, each of which would
+need a proof (none has one over every mutator): the empty constructors; copies
+of a safe `&str` (`try_from_str_in`, `try_from_char`, borrowed
+`try_from_cow_in`, `try_push_str`, the text of `try_replace_range`,
+`try_clone_from`); core validation (`try_from_utf8`, `try_from_utf8_lossy_in`);
+adoption (`try_from_std_in`, owned `try_from_cow_in`, and `from_boxed_str`,
+which rests on the jzap `Box<str>` invariant); the scalar encoder (`try_push`
+and through it the UTF-16, char-iterator and lossy constructors); the
+boundary-checked edits (`truncate`, `try_split_off`, `try_insert(_str)`,
+`try_replace_range`, `remove`, `try_extend_from_within`, `try_drain` with
+`Drain::drop`, `pop`); the whole-scalar compaction of `try_retain` with
+`Retain::drop` on return, callback error and unwind; the concatenations
+(`try_append`, `try_write_fmt`, `try_extend_(fallible_)texts` with the
+`Append` guard); the owner copies (`try_clone`, `try_clone_in`); and the
+`&mut str` borrows that core keeps valid (`as_mut_str`, `get_mut`, `leak`).
+
+### Not done
+
+Stopped before: a `WRAPPERS['String']` entry, String closure harnesses and
+their controls, any restatement of `string_push_caller` or
+`string_replace_caller`, precondition-stub discharges, any status move, the
+exact-name selection of the nine String model harnesses (needed before any
+harness is added under `string::proofs::`, which `verify_string.py` (pinned
+count 9) and the `string` Kani job of `scripts/verify.py` select by prefix), and the checks of task step 4 (none was
+needed: no committed file other than this document changed). No
+machine-code comparison was made: no product file changed.
+
+### Row counts
+
+Computed as in unit 8 (`counts.py`, local copy
+`target/verification/i16/unit9/counts/counts.py`, before with
+`premise_status.py` and `local_acceptance.py` of `59cc582`, after with this
+tree, the same bindings on disk): identical, as no script or binding changed.
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| solver-and-source-connected | 105 | 105 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 0 | 0 |
+| premise-stated-not-proved | 971 | 971 |
+| unproved | 14 | 14 |
+| total | 1,181 | 1,181 |
+
+The 14 String rows: 7 stated (push 2, replace 1, `retain_next` 2,
+`retain_restore` 1, `string_drain_restore` 1) and the 7 rows of the UTF-8
+contract `unproved` here, because the string summary on disk is from a run
+without `--kani` (the bindings-only artifact noted in unit 1 step 9); a
+certificate run with its Kani stage would count them as stated.
+
+### Decisions for the owner
+
+1. The instantiation of the String wrapper: (a) a rule that carries the
+   `T = ()` Vec closure of the length and capacity words to `Vec<u8>` for
+   whole methods, (b) another instantiation, or (c) leave String not closed.
+   Without one of them no String row can move under rules A or C.
+2. With (1): restate `string_push_caller` and `string_replace_caller` over the
+   Vec owner state and the rule B storage (model only), with `1<=width<=4`
+   discharged by a precondition stub of `encoding::write_scalar` and the text
+   conjuncts under rule C; and whether `string_drain_restore` may be
+   discharged by a precondition stub of `numeric::drain` (all its conjuncts
+   are local).
+3. Whether to rebind the `String::from_raw_parts` row to a contract of its own
+   with the basis `trust-boundary` (item "public unsafe caller").
+4. The UTF-8 invariant has no basis; the guard cursor states of `Retain` and
+   `Drain` have none either.

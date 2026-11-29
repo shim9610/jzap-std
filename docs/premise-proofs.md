@@ -110,6 +110,35 @@ caller to its pinned product body is a text comparison, not a solver proof of
 Rust semantics (as for every maintained caller); the precondition stub is
 compared to its pinned text; items (1) of B and the compiler item.
 
+### Trust conjuncts beside an owner invariant (approved by the owner on 2026-11-29)
+
+**C. `instantiated-kani+trust`.** Approved by the owner on 2026-11-29
+("추천대로"). It is reported under its own name and never merged into
+`instantiated-kani`, `instantiated-kani+local` or `trust-boundary`. A contract
+has this basis only when `scripts/local_acceptance.py` (`check`) establishes
+conditions (1), (3), (4) and (5) of rule A for it, with (2) extended:
+
+2'. *Exact split.* Every conjunct of the compacted maintained `requires` is
+   exactly one of (i), (ii) and (iii) of rule A, or (iv) a trust conjunct
+   listed for the contract. Each listed trust conjunct names exactly one item
+   of the fixed list under "Trust boundary" and occurs exactly once; a listed
+   item outside that list, a conjunct that is not exactly a listed text, and a
+   listed conjunct that is missing each refuse the contract. At least one
+   conjunct is (i).
+
+The only item admitted by this approval is "the compiler, `core` and `alloc`
+behave as documented, including the validity of safe references and slices".
+A conjunct may be listed under it only when it states, of a safe slice that the
+product function holds in a field or receives as an argument, its validity as
+storage (`raw_valid`), its length, its element layout (the same `T` as the
+destination) or its disjointness from a `&mut` storage. A local fact that a
+guard inside the same function establishes (such as `0<len` in `Scratch::pop`)
+is not a trust conjunct and is not covered by this rule. The rule does not
+change the condition that the owner, or the owner and wrapper, are closed.
+
+Trusted and stated with every such row: the trust item, in addition to what
+rule A states.
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),

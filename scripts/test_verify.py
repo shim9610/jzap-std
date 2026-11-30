@@ -1749,7 +1749,7 @@ class LedgerBasisTests(unittest.TestCase):
         ps=self.ps
         self.assertIn(ps.OWNERSHIP,ps.DISPOSITIONS);self.assertIn(ps.OWNERSHIP,ps.NAMED_BASES)
         cell=ps.ROW_KANI['src/budget/ledger_cell.rs']
-        base={ps.CHARGE_CHECKED,*ps.OWNERSHIP_TARGETS,*('kani:'+h for h in cell['harnesses']),'kani-control:'+cell['control'],
+        base={ps.CHARGE_CHECKED,*ps.OWNERSHIP_TARGETS,*ps.REFINEMENT_FACTS,*('kani:'+h for h in cell['harnesses']),'kani-control:'+cell['control'],
               *('kani:'+h for h in policy_spec.harness_names()),'kani-control:'+policy_spec.CONTROL,
               *('kani:'+h for h in cc.harness_names()),*('kani-control:'+c for c in cc.CONTROLS),*cc.CONTRACTS}
         create=dict(file='src/boxed.rs',context='Box < T , P >',function='try_new_in')
@@ -1767,6 +1767,31 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(ps.disposition('reallocation_credit',base-{'kani:'+cc.H+cc.BUFFER[0]},None,consume),ps.STATED_NOT_PROVED)
         # The Box owner is not closed (open and excluded sites).
         self.assertFalse(cc.closed('Box',base));self.assertTrue(cc.closed('Buffer',base))
+
+    def test_ledger_refinement_pin_refuses_each_defect(self):
+        """The owner-credit refinement predicates are the projection's clauses; each defect is refused."""
+        import ledger_refinement as lr, premise_status as ps
+        self.assertEqual(lr.MARKER,ps.REFINEMENT_FACTS[1]);self.assertEqual('direct:'+lr.TARGET,ps.REFINEMENT_FACTS[0])
+        self.assertIn(lr.TARGET,__import__('verify_direct_verus').TARGETS)
+        self.assertEqual(lr.check(ROOT)['status'],'pass')
+        comp,proj=lr.COMPOSITION,lr.PROJECTION
+        cases=[
+            ('requires changed',comp,'    l.wf() && bytes<=l.available\n','    l.wf()\n'),
+            ('ensures changed',comp,'    r.wf() && !r.charged.dom().contains(c.key)','    r.wf()'),
+            ('projection changed',proj,'    ensures owns(l,r),r.key==c.key,','    ensures owns(l,r),'),
+            ('model copied',comp,'include!("budget-ledger.rs");','// copied'),
+            ('assume',comp,'    proof { abs_wf(budget, g@, id); }\n}','    proof { assume(false); }\n}'),
+            ('theorem without contract',comp,'        released_credit_requires(abs(budget, old(g)@, id), credit_of(token@, id)),\n        released_credit_ensures(abs(budget, old(g)@, id), credit_of(token@, id), abs(budget, final(g)@, id)),\n{\n    let ghost pre = g@;\n    proof {\n        abs_wf','        released_credit_requires(abs(budget, old(g)@, id), credit_of(token@, id)),\n{\n    let ghost pre = g@;\n    proof {\n        abs_wf'),
+            ('step without model',comp,'let m = ledger_cancel(abs(budget, pre, id), key);','let m = abs(budget, pre, id);'),
+        ]
+        for name,file,old,new in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                for f in (comp,proj):
+                    (root/f).parent.mkdir(parents=True,exist_ok=True);(root/f).write_text((ROOT/f).read_text())
+                text=(root/file).read_text();self.assertEqual(text.count(old),1,name)
+                (root/file).write_text(text.replace(old,new))
+                with self.assertRaises(AssertionError,msg=name):lr.check(root)
 
     def test_charge_closure_refuses_each_scanner_control(self):
         """Rule controls 1, 2, 6 and a changed constructor body are refused by the checker."""

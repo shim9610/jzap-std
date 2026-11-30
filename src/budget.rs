@@ -111,6 +111,9 @@ impl MemoryBudget {
                 Ok(res) => bytes <= old(g)@.available_value() && res.of(self, bytes)
                     && final(token)@.is_some()
                     && final(g)@.pending_token(final(token)@.unwrap(), bytes)
+                    && !old(g)@.pending@.contains_key(final(token)@.unwrap().key())
+                    && !old(g)@.charged@.contains_key(final(token)@.unwrap().key())
+                    && final(g)@.pending@ == old(g)@.pending@.insert(final(token)@.unwrap().key(), bytes)
                     && final(g)@.reserved_sum() == old(g)@.reserved_sum() + bytes as nat,
                 Err(_) => bytes > old(g)@.available_value() && final(g)@ == old(g)@
                     && final(token)@.is_none(),
@@ -205,7 +208,9 @@ impl<'a> Reservation<'a> {
             r.of(self.spec_budget(), self.spec_bytes()),
             final(charge_token)@.is_some(),
             final(g)@.charge_token(final(charge_token)@.unwrap(), self.spec_bytes()),
+            final(charge_token)@.unwrap().key() == token@.key(),
             final(g)@.pending@ == old(g)@.pending@.remove(token@.key()),
+            final(g)@.charged@ == old(g)@.charged@.insert(token@.key(), self.spec_bytes()),
             final(g)@.charged_sum() == old(g)@.charged_sum() + self.spec_bytes() as nat,
             final(g)@.reserved_sum() + self.spec_bytes() as nat == old(g)@.reserved_sum(),
     ))]
@@ -233,8 +238,7 @@ impl<'a> Reservation<'a> {
         );
         #[cfg(verus_keep_ghost)]
         proof! {
-            g.borrow_mut().remove_pending(token.get(), bytes);
-            let tracked t = g.borrow_mut().add_charge(bytes);
+            let tracked t = g.borrow_mut().commit_pending(token.get(), bytes);
             *charge_token.borrow_mut() = Some(t);
         }
         let charge = Charge {
@@ -329,7 +333,7 @@ impl MemoryBudget {
         requires self.wf(g),
         ensures self.spec_limit() as nat
                 == g.occupied_value() as nat + g.available_value() as nat + g.reserved_sum(),
-            g.occupied_value() as nat == g.charged_sum(),
+            g.occupied_value() as nat == g.charged_sum(), g.ghost_wf(),
     {
     }
 }

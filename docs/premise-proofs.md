@@ -613,7 +613,11 @@ everything it relies on is either guaranteed by Rust itself or proved:
    (c) under the approved bases, with their own boundary (Kani's model of
    `core` and CBMC); the real-build `LedgerCell` by `instantiated-kani@method`;
    and, for the concurrent ledger word, the approved basis
-   `relaxed-projection`.
+   `relaxed-projection`; and the contract each row is bound to (one of the
+   four credit contracts of `tools/memory-proof/owner-credit.verus.rs`),
+   proved over the product local ledger by the direct target
+   `ledger-refinement` with its contract predicates pinned to the projection
+   (unit 2, "Owner-credit refinement").
 
 The writer sets of (a) and (b) are pinned by the same scanner mechanism that
 the existing `instantiated-kani` owner closure uses (the inventory of
@@ -624,9 +628,15 @@ MIR). The Kani harnesses of (b) cover the listed instantiations only and are
 not a solver proof for every `T` or every policy value; the instantiations are
 listed with each row.
 
-The projection `tools/memory-proof/owner-credit.verus.rs` is not used to
-justify a row: the ledger sum is cited from the direct targets above. A row
-that still needs the projection, or any other check that is not proved (a
+The projection `tools/memory-proof/owner-credit.verus.rs` is not trusted for
+a row: the ledger sum is cited from the direct targets above, and the four
+credit contracts the rows are bound to are proved over the product local
+ledger by the refinement (owner decision of 2026-11-30, option C). The
+refinement covers the local ledger (`MemoryBudget`, as named by
+`Budget::Limited` and `OwnedBudget`) only; the concurrent ledger is not
+refined, so a row whose listed instantiation names `ConcurrentBudget` or
+`OwnedConcurrentBudget` would rely on the unrefined projection. A row that
+still needs the projection, or any other check that is not proved (a
 check by text pattern alone, outside the scanner mechanism above), does not
 get the basis and stays `premise-stated-not-proved`, which blocks completion;
 there is no separate non-blocking class for such rows. Rows that get the
@@ -5906,7 +5916,9 @@ targets, charge from the Kani harnesses), but the contract each row is bound
 to is still the projection's. Whether that binding counts as "relying on the
 projection" under the fourth set of decisions is not decided here; if it
 does, these 38 rows must return to `premise-stated-not-proved` until they are
-rebound to direct contracts.
+rebound to direct contracts. (The owner chose option C on 2026-11-30: the
+contracts are proved over the product local ledger; see "Owner-credit
+refinement" below.)
 
 **Machine code.** Product file touched: `src/boxed.rs` (a `#[cfg(kani)]`
 module declaration). Byte-identical by `cmp` for all five executables,
@@ -5956,3 +5968,229 @@ was added.
 3. The policy instantiations of (b): `Budget::Limited` everywhere and
    `OwnedBudget` for `try_new_in`; `ConcurrentBudget`/`OwnedConcurrentBudget`
    need a bounded-unwind harness of the concurrent ledger (not done).
+
+### Owner-credit refinement (option C, owner decision of 2026-11-30)
+
+The owner chose option C for decision 1 of step 3: prove that the projection
+`tools/memory-proof/owner-credit.verus.rs` (its model `Ledger` with the maps
+`pending` and `charged`, and the transitions `ledger_reserve`,
+`ledger_commit`, `ledger_cancel` and `ledger_release` of
+`tools/direct-verus/budget-ledger.rs`) is refined by the product's directly
+verified local ledger ghost, so that the four credit contracts the rows are
+bound to become theorems over the product ghost. Local ledger only; the
+concurrent ledger was not attempted.
+
+**Target.** `ledger-refinement` in `scripts/verify_direct_verus.py`: entry
+`src/lib.rs` (the same product crate and the same `cfg(verus_keep_ghost)`
+specifications that `local-budget` verifies), composition
+`tools/direct-verus/ledger-refinement.rs`, `--no-cheating`. The composition
+includes `budget-ledger.rs` and `owner-credit.verus.rs` by path, unchanged,
+so the projection itself is verified again in this crate next to the
+refinement.
+
+**Abstraction.** `abs(budget, g, id)` maps the ghost `g: LedgerGhost` of a
+real `MemoryBudget` to the model `Ledger { budget: id, limit:
+budget.spec_limit(), occupied: g.occupied_value(), available:
+g.available_value(), pending: credits(g.pending@, id), charged:
+credits(g.charged@, id) }`, where `credits` keeps the key set and maps each
+value `v` to `Credit { budget: id, bytes: v }`. A model key is the key of the
+product `Token` (a `GhostPointsTo` of the `GhostMapAuth` `pending` or
+`charged`); `credit_of(t, id)` is the model credit of a charge token. Key
+uniqueness comes from the authority: a token is obtained only by an insert
+into the authority (`add_pending`, `commit_pending`), and `t.agree(..)`
+gives its membership and value. `id` is a ghost parameter naming the ledger
+(the model's `budget` field; one value per `MemoryBudget`).
+
+Lemmas (all proved, no `assume`): `credit_sum(credits(m, b), b) == sum(m)`
+for every finite map; `abs` of a well-formed product ledger (`budget.wf(g)`)
+is a well-formed model ledger (`abs_wf`); a well-formed model ledger is
+determined by its budget, limit and two maps (`determined`); a live product
+charge token is an owned credit of the abstraction (`token_owns`).
+
+**Part 1, per step.** Each function calls the real product method and then,
+in a proof block, the model transition on `abs(pre)` (Verus checks the
+model's `requires` there) and proves `abs(post) == ` the value the model
+function returned:
+
+| Product step | Model transition | Key |
+| --- | --- | --- |
+| `MemoryBudget::reserve` (success) | `ledger_reserve` | the new reservation token's key; it is fresh in both maps |
+| `MemoryBudget::reserve` (refusal) | identity (`abs(post) == abs(pre)`, `bytes > available`) | - |
+| `Reservation::commit` | `ledger_commit` | the reservation token's key, kept by the charge token |
+| `Reservation` `Drop` (pinned model `drop_model`) | `ledger_cancel` | the reservation token's key |
+| `MemoryBudget::release` | `ledger_release` | the charge token's key |
+| `Charge` `Drop` (pinned model `drop_model`) | `ledger_release` | the charge token's key |
+
+**Part 2, the four contracts.** The `requires` and `ensures` of
+`allocation_credit`, `reallocation_credit`, `transferred_credit` and
+`released_credit` are spec predicates of the composition
+(`<contract>_requires`, `<contract>_ensures`). Theorems:
+
+| Theorem | Product calls | States |
+| --- | --- | --- |
+| `product_allocation_credit` | `reserve`, then `commit` (accepted) or the `Reservation` `Drop` model (refused) | both predicates of `allocation_credit` with `l = abs(pre)`, the key of the reservation token, `r = (abs(post), credit_of(charge token))` |
+| `product_reallocation_credit` | `reserve` of the new bytes, then `commit` and `MemoryBudget::release` of the old charge token (accepted) or the `Reservation` `Drop` model (refused) | both predicates of `reallocation_credit` with `old = credit_of(old charge token)` |
+| `product_transferred_credit` | none (a charge token moved to a new owner with the same policy and bytes) | both predicates of `transferred_credit` |
+| `product_released_credit`, `refined_charge_drop` | `MemoryBudget::release`; the `Charge` `Drop` model | both predicates of `released_credit` |
+
+Each theorem also calls the projection's contract itself on `abs(pre)`, so
+the contract's `requires` are checked against the product state. A verified
+client, `refinement_lifecycle`, opens a budget fresh from
+`MemoryBudget::new` and calls an accepted allocation, a transfer, a
+reallocation, a charge `Drop` model and a refused allocation, so the theorems'
+`requires` are satisfiable (non-vacuity).
+
+**Pin** (`scripts/ledger_refinement.py`, text only): the two model files are
+included by path; the composition holds no `assume`, `admit`, `external`,
+`external_body`, `assume_new` or `assume_specification`; each contract
+predicate is the projection's clause list joined by `&&` (a clause with an
+implication in parentheses), compared with whitespace removed, with the
+contract's parameter names in order; each theorem states both predicates of
+its contract in its `ensures`; each step calls its product method once and
+its model transition with `determined`. Wired into
+`scripts/source_certificate.py` (the marker `ledger-refinement:checked`
+after the check passes) and `scripts/premise_status.py`
+(`REFINEMENT_FACTS`: `charge_basis` now also needs `direct:ledger-refinement`
+and the marker).
+
+**Product files (cfg-only, rule F).** The product ghost did not refine the
+model as it stood: `Reservation::commit` removed the reservation key and
+inserted the charge under a fresh key (`remove_pending`, `add_charge`), while
+`ledger_commit` keeps the key; and the `ensures` of `reserve` and `commit`
+gave only the sums, not the map shape. Changed, all under
+`cfg(verus_keep_ghost)` (absent from every other build):
+
+- `src/budget/ledger_ghost.rs`: `ghost_wf` also states that the key sets of
+  `pending` and `charged` are disjoint (the model's `wf` has this); new
+  `LedgerGhost::commit_pending` (deletes the reservation token and inserts a
+  charge of the same key and bytes into `charged`); `add_pending` and
+  `add_charge` state the key (`next`) and the map after the insert.
+  `add_charge` is no longer called by the product; it is used by the
+  control below.
+- `src/budget.rs`: `reserve` (success) also ensures that the new key was in
+  neither map and the `pending` map after the insert; `commit` uses
+  `commit_pending` and also ensures that the charge token has the
+  reservation's key and the `charged` map after the insert;
+  `MemoryBudget::ledger_balance` also ensures `g.ghost_wf()` (the predicate
+  `MemoryBudget::wf` is closed outside `budget`).
+
+No product statement, no non-ghost argument and no `Drop` body changed; the
+`Drop` bodies and their models are unchanged (`scripts/pinned_drop.py`
+passes with its pins unchanged). The VeriFast subset was updated: the pinned
+sha256 of `src/budget.rs`, the dropped line ranges (shifted by four lines,
+the `verus!` block re-pinned after review), and the same three `cfg_attr`
+specification and `proof!` edits in
+`tools/verifast/proofs/budget/verified/budget.rs`.
+
+**What it proves.** For the local ledger: every product ledger step above,
+under its verified `requires`, is the corresponding model transition on the
+abstraction, with the model key equal to the product token key; and the
+`requires` and `ensures` of the four credit contracts hold over the product
+ghost for real product calls. So a row bound to one of these contracts, whose
+ghost ledger and charge token are those of a local `MemoryBudget`
+(`Budget::Limited`, `OwnedBudget`), relies on the product proof, not on the
+projection.
+
+**Trusted boundary.** Verus, vstd (including `GhostMapAuth` and
+`GhostPointsTo`) and the source-checked core specifications of
+`tools/direct-verus/std-specs.rs`, as for `local-budget`; the correspondence
+of the Verus-form `LedgerCell` to the real build
+(`instantiated-kani@method`); the pinned `Drop` models
+(`pinned-drop-model`) for the cancel and charge-release steps; the pin of
+the contract predicates is a text comparison with the projection (the
+predicates themselves are verified). The refinement says nothing about which
+ghost ledger and token an unverified call site holds: at the 51
+`Tracked::assume_new()` sites that link is condition (a)/(b) of
+`pinned-ownership-induction`, unchanged.
+
+**Controls.**
+
+| # | Control | Mechanism | Result |
+| --- | --- | --- | --- |
+| 1 | commit without moving the reservation key into `charged` (the product commit before this step: `remove_pending` and `add_charge`, `commit` `ensures` without the key and map clauses) | `ledger_refinement.py --controls` | `local-budget` passes on the mutated tree (349); `ledger-refinement` fails, every error in the composition (`refined_commit`: the charge key and `determined`) |
+| 2 | product release of different bytes (`MemoryBudget::release` retires `bytes / 2`) | `verify_direct_verus.py --target ledger-refinement --mutations` (`refinement-product-release-bytes`) | detected (postcondition of `release` in `src/budget.rs`) |
+| 3 | release of different bytes at the refinement (`budget.release(0, ..)` for a charge token of `bytes`) | `refinement-release-other-bytes` | detected (`release`'s `requires`) |
+| 4 | commit compared with the cancel transition | `refinement-commit-as-cancel` | detected (`determined`) |
+| 5 | `abs` maps `available` to the `occupied` word | `refinement-abs-available` | detected (`abs_wf`, the steps) |
+| 6 | `credit_of` with 0 bytes | `refinement-abs-charge-bytes` | detected (`token_owns`) |
+| 7 | a contract predicate, the projection, the include, an `assume`, a theorem's `ensures` or a step's model call changed | `test_verify.py`, `test_ledger_refinement_pin_refuses_each_defect` | refused (7 cases) |
+
+**Rows.** No row moved and none moved back. The 38 rows of
+`pinned-ownership-induction` (24 `allocation_credit`, 3
+`reallocation_credit`, 11 `transferred_credit`, all Box owners) have only
+local instantiations (`Budget::Limited`, and `OwnedBudget` for `try_new_in`);
+the concurrent policies were not covered by the pilot. Their contracts are
+now proved over the product local ledger, so they keep the basis, now with
+`direct:ledger-refinement` and the pin among its required facts. The two
+`released_credit` Box rows stay stated for the reasons of step 3.
+
+**What remains.** The concurrent ledger (`ConcurrentMemoryBudget`, targets
+`concurrent-budget` and `relaxed-projection`) is not refined; a row whose
+instantiation names a concurrent policy would rely on the unrefined
+projection and does not get the basis. The link from an owner's charge
+fields to the live token at an unverified site is not proved by this step
+(condition (b) of the basis, by Kani harnesses for the listed
+instantiations). `preserved_credit`, `same_size_reallocation` and
+`release_other_owner` of the projection have no certificate rows and were
+not restated.
+
+**Certificate counts.** From the certificate's `obligations` and
+`obligation_counts` (local `target/verification/i16/unit2/refine/counts/counts.py`,
+the method of step 3 with the marker `ledger-refinement:checked` added after
+`ledger_refinement.check` passes), with fresh `owner-protocol` (with
+mutations, including `verify_wrapping_memory.py --mutations`), all 35 direct
+targets, `budget-native` (with mutations) and the charge closure of this tree;
+the `string`, `shared`, `btree`, `btree-set`, `hash-map`, `hash-set`,
+`binary-heap`, `vec-deque` and `scratch-slice` summaries reused from earlier
+runs, with the VecDeque and HashMap harness names taken as verified (their
+Kani runs were not repeated in this session), as in the earlier count runs.
+
+| Disposition | Step 3 | Now | Now without the refinement facts |
+| --- | ---: | ---: | ---: |
+| solver-and-source-connected | 125 | 125 | 125 |
+| instantiated-kani | 38 | 38 | 38 |
+| instantiated-kani@method | 4 | 4 | 4 |
+| instantiated-kani+local | 39 | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 | 14 |
+| trust-boundary | 1 | 1 | 1 |
+| pinned-drop-model | 8 | 8 | 8 |
+| relaxed-projection | 6 | 6 | 6 |
+| pinned-ownership-induction | 38 | 38 | 0 |
+| premise-stated-not-proved | 924 | 924 | 962 |
+| unproved | 0 | 0 | 0 |
+| total | 1,197 | 1,197 | 1,197 |
+
+The moved rows are the same 38 as in step 3 (compared row by row). The full
+certificate campaign (`scripts/verify_panic_paths.py`) was not run; no
+certificate was assembled.
+
+**Machine code.** Product files touched: `src/budget.rs` and
+`src/budget/ledger_ghost.rs` (`cfg(verus_keep_ghost)` specifications and
+`proof!` code only). Byte-identical by `cmp` for all five executables,
+`codegen_diff.py` 691, 834, 706, 645 and 573 bodies with 0 differing.
+`Tracked::assume_new` occurrences in `src`: 51 before and after.
+
+**Checks** (2026-11-30, all fresh on this tree, one at a time; the documentation
+was written after the first `verify.sh` and `test_verify.py` runs, which were
+repeated on the final tree):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity | five executables byte-identical, 0 differing bodies | 38 s |
+| `scripts/verify_direct_verus.py --target local-budget --mutations` | PASS, 349; 5 controls detected | 61 s |
+| `scripts/verify_direct_verus.py --target ledger-refinement --mutations` | PASS, 366; 5 controls detected | 62 s |
+| `python3 scripts/verify_direct_verus.py` (all 35 targets, `--no-cheating`) | PASS; `local-budget` 349, `concurrent-budget` 335, `ledger-refinement` 366 | 6 min 42 s |
+| `python3 scripts/ledger_refinement.py --controls` | pins pass; control 1 detected (`local-budget` 349 passes, `ledger-refinement` fails in the composition only) | 23 s |
+| `python3 scripts/verus_std_specs.py --controls` | 13 controls refused | 1 s |
+| `python3 tools/verifast/check.py --offline` | ALL PASSED | 30 s |
+| `ledger_cell_spec.py`, `ledger_atomic_spec.py`, `policy_spec.py` | exit 0 | under 1 s each |
+| `python3 scripts/charge_closure.py --controls` | pass; 4 scanner controls refused | 5 s |
+| `python3 scripts/test_verify.py` | 96 tests, OK | 3 min 2 s |
+| `bash scripts/verify.sh` (quick) | PASS | 3 min 35 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 450 passed, 0 failed; 462 passed, 0 failed | 40 s; 18 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 28 harnesses, 6 controls detected | 5 min 22 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; 53 modular calls: 30 established, 1 pinned-drop-model, 22 stated (unchanged) | 25 min 10 s |
+
+Not run: the full certificate campaign (`scripts/verify_panic_paths.py`),
+`verify_shared.py` and loom (not rerun in this step; the `shared` summary
+used by the counts is reused from step 3).

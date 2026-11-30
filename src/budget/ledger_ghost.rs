@@ -113,12 +113,13 @@ impl LedgerGhost {
             && self.charged == old.charged && self.next == old.next
     }
     /// The ghost part of the ledger predicate: two distinct words, finite
-    /// maps, `next` above every key, and the value of `occupied` is the sum of
-    /// the live charges.
+    /// maps with disjoint key sets, `next` above every key, and the value of
+    /// `occupied` is the sum of the live charges.
     pub open spec fn ghost_wf(self) -> bool {
         self.word(self.occupied_id) && self.word(self.available_id)
         && self.occupied_id != self.available_id
         && self.pending@.dom().finite() && self.charged@.dom().finite()
+        && self.pending@.dom().disjoint(self.charged@.dom())
         && (forall|k: nat| self.pending@.contains_key(k) ==> k < self.next)
         && (forall|k: nat| self.charged@.contains_key(k) ==> k < self.next)
         && self.occupied_value() as nat == sum(self.charged@)
@@ -189,6 +190,8 @@ impl LedgerGhost {
             final(self).occupied_id == old(self).occupied_id,
             final(self).available_id == old(self).available_id,
             final(self).next == old(self).next + 1,
+            t.key() == old(self).next,
+            final(self).pending@ == old(self).pending@.insert(t.key(), bytes),
             final(self).pending@.dom().finite(),
             forall|k: nat| final(self).pending@.contains_key(k) ==> k < final(self).next,
             final(self).reserved_sum() == old(self).reserved_sum() + bytes as nat,
@@ -219,6 +222,40 @@ impl LedgerGhost {
         self.pending.delete_points_to(t);
     }
 
+    /// Moves a reservation into `charged` under the same key: the reservation
+    /// token is consumed and a charge token of the same key and bytes is
+    /// returned.
+    pub proof fn commit_pending(tracked &mut self, tracked t: Token, bytes: usize) -> (tracked c: Token)
+        requires old(self).pending@.dom().finite(), old(self).charged@.dom().finite(),
+            old(self).pending@.dom().disjoint(old(self).charged@.dom()),
+            old(self).pending_token(t, bytes),
+            forall|k: nat| old(self).pending@.contains_key(k) ==> k < old(self).next,
+            forall|k: nat| old(self).charged@.contains_key(k) ==> k < old(self).next,
+        ensures final(self).charge_token(c, bytes), c.key() == t.key(),
+            final(self).pending.id() == old(self).pending.id(),
+            final(self).charged.id() == old(self).charged.id(),
+            final(self).words == old(self).words,
+            final(self).occupied_id == old(self).occupied_id,
+            final(self).available_id == old(self).available_id,
+            final(self).next == old(self).next,
+            final(self).pending@ == old(self).pending@.remove(t.key()),
+            final(self).charged@ == old(self).charged@.insert(t.key(), bytes),
+            final(self).pending@.dom().finite(), final(self).charged@.dom().finite(),
+            final(self).pending@.dom().disjoint(final(self).charged@.dom()),
+            forall|k: nat| final(self).pending@.contains_key(k) ==> k < final(self).next,
+            forall|k: nat| final(self).charged@.contains_key(k) ==> k < final(self).next,
+            final(self).reserved_sum() + bytes as nat == old(self).reserved_sum(),
+            final(self).charged_sum() == old(self).charged_sum() + bytes as nat,
+    {
+        let key = t.key();
+        t.agree(&self.pending);
+        sum_remove(self.pending@, key);
+        sum_insert(self.charged@, key, bytes);
+        self.pending.delete_points_to(t);
+        let tracked c = self.charged.insert(key, bytes);
+        c
+    }
+
     /// Records a new charge of `bytes` and returns its token.
     pub proof fn add_charge(tracked &mut self, bytes: usize) -> (tracked t: Token)
         requires old(self).charged@.dom().finite(),
@@ -230,6 +267,8 @@ impl LedgerGhost {
             final(self).occupied_id == old(self).occupied_id,
             final(self).available_id == old(self).available_id,
             final(self).next == old(self).next + 1,
+            t.key() == old(self).next,
+            final(self).charged@ == old(self).charged@.insert(t.key(), bytes),
             final(self).charged@.dom().finite(),
             forall|k: nat| final(self).charged@.contains_key(k) ==> k < final(self).next,
             forall|k: nat| final(self).pending@.contains_key(k) ==> k < final(self).next,

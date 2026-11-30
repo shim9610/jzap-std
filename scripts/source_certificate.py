@@ -612,6 +612,12 @@ def main():
     from premise_status import CHARGE_CHECKED
     charge=charge_closure(ROOT,out/'charge-closure')
     verified|={CHARGE_CHECKED}
+    # The owner-credit contracts proved over the product local ledger: the
+    # contract predicates of the direct target ledger-refinement are the
+    # projection's clauses (the solver run is direct:ledger-refinement).
+    from ledger_refinement import check as ledger_refinement, MARKER as REFINEMENT_CHECKED
+    refinement=ledger_refinement(ROOT)
+    verified|={REFINEMENT_CHECKED}
     source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
     counts=obligation_counts(source_obligations)
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.
@@ -630,7 +636,7 @@ def main():
     report=dict(complete=complete,status='pass' if complete else 'development-only',
         source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
-        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,instantiations=instantiations,row_bases=row_bases,
+        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
             'and zero unproved link edges; instantiated-kani, instantiated-kani@method, instantiated-kani+local, instantiated-kani+trust, '
             'trust-boundary, pinned-drop-model, relaxed-projection and pinned-ownership-induction rows are reported under '

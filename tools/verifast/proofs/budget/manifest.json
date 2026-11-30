@@ -85,7 +85,7 @@
     {
       "path": "budget.rs",
       "product": "src/budget.rs",
-      "product_sha256": "7eba091c4fb21d816d4f3c6758267db6328e2f895b8869a7f89e78b7208d56de",
+      "product_sha256": "34addf6e6457033ba26a504ad730fbd398f55cbe263fb54e0d3aa08ee7c6290f",
       "original": {
         "kind": "product-drop-lines",
         "drop": [
@@ -131,112 +131,112 @@
           },
           {
             "lines": [
-              294,
-              371
+              298,
+              375
             ],
-            "sha256": "3f840bb7a313254c60489fdfc6b3cb73ff2430c4aa1dbf842d3a74de495eff8c",
+            "sha256": "95995983886e19ce76fe06a5beec5ae79fcbb6c6124183f9fa5af4b59a8bfb86",
             "reason": "cfg(verus_keep_ghost) verus! block (rule F): the ledger predicate, token relations, spec accessors and Accounting::charged_by; compiled only in the Verus build"
           },
           {
             "lines": [
-              377,
-              410
+              381,
+              414
             ],
             "sha256": "531bdefe2be265ef8f05cc872fa479491aa1b12f9e803b6d989dc89e47de2934",
             "reason": "cfg(verus_keep_ghost) model of the Reservation Drop body (rule F; pinned by scripts/pinned_drop.py); compiled only in the Verus build"
           },
           {
             "lines": [
-              411,
-              430
+              415,
+              434
             ],
             "sha256": "0beda77802ef1ff9c8e767a55261fbc16dfef81dbc97f88012575a7d7d82a02f",
             "reason": "cfg(verus_keep_ghost) model of the Charge Drop body (rule F; pinned by scripts/pinned_drop.py); compiled only in the Verus build"
           },
           {
             "lines": [
-              442,
-              445
+              446,
+              449
             ],
             "sha256": "7c5da17c269bd73c9d6d761637d6b4a436d078dffca6cd8ba54e128dc496c523",
             "reason": "Sealed impls for OwnedBudget and OwnedConcurrentBudget (owned module cut)"
           },
           {
             "lines": [
-              447,
-              448
+              451,
+              452
             ],
             "sha256": "acde3c51df200801eeb2693d98b7e787b8aaba51d1f2478407007f34faf6a22a",
             "reason": "Sealed impl for ConcurrentBudget (concurrent module cut)"
           },
           {
             "lines": [
-              500,
-              501
+              504,
+              505
             ],
             "sha256": "1b39f5bef595ce41942462f5eafbe115ad7b99dca803e2e4cdc31ae33d3c57e3",
             "reason": "Accounting::Concurrent variant"
           },
           {
             "lines": [
-              512,
-              513
+              516,
+              517
             ],
             "sha256": "63969238225818712ac15b1f1445a167c6c1264fd039197ea5b6d67776b1769e",
             "reason": "same_domain arm for Accounting::Concurrent"
           },
           {
             "lines": [
-              534,
-              541
+              538,
+              545
             ],
             "sha256": "bc286a927be60b2f79b326370be17fe39550d3915ed9b78d01d743748afd1600",
             "reason": "Accounting::reserve arm for Accounting::Concurrent"
           },
           {
             "lines": [
-              566,
-              571
+              570,
+              575
             ],
             "sha256": "21e4884be14e1c6a33ae8e2ce23106fe2d02e3b1ce1f6322ab1d7ebf998ab9d9",
             "reason": "Accounting::release arm for Accounting::Concurrent"
           },
           {
             "lines": [
-              578,
-              579
+              582,
+              583
             ],
             "sha256": "de6ad6eeddea169276b3f9030e3ce1b352b3387248b5f631fd37aaa1c472a48f",
             "reason": "AccountingReservation::Concurrent variant"
           },
           {
             "lines": [
-              594,
-              595
+              598,
+              599
             ],
             "sha256": "c4c1a7cb5f182d4d5ff1fd6e9025c93ccebdd4aee803e0cfb42f4394b2c7f510",
             "reason": "AccountingReservation::commit arm for Concurrent"
           },
           {
             "lines": [
-              602,
-              603
+              606,
+              607
             ],
             "sha256": "a1e558af56686403c8054631a110c90176d39cf2cb0066c66b84b870496fa5d5",
             "reason": "AccountingCharge::Concurrent variant"
           },
           {
             "lines": [
-              611,
-              612
+              615,
+              616
             ],
             "sha256": "c676fea5c25f65eb0a4ef9375515ee0cb6efdfdd04381c8fe0804d96b05e0fab",
             "reason": "AccountingCharge::retain arm for Concurrent"
           },
           {
             "lines": [
-              616,
-              622
+              620,
+              626
             ],
             "sha256": "ba51221fee46b11969f9f25f0d0b80c4d71987d5a157527faae33dc51231b93d",
             "reason": "AllocationPolicy for ConcurrentBudget"

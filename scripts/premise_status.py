@@ -343,13 +343,18 @@ def method_admits(spec, report, owner, name):
 # Kani body-mutation controls verified, for a consume row the source owner
 # closed, the direct Verus targets local-budget and concurrent-budget (ledger
 # sum), the instantiated-kani@method LedgerCell harnesses and control, and
-# policy determinism (scripts/policy_spec.py). The owner-credit projection is
-# not used. Reported under its own name; it does not block completion (owner
-# decision of 2026-11-30, fourth set: a row relying on anything unproved does
-# not get the basis and stays stated).
+# policy determinism (scripts/policy_spec.py). The contract a row is bound to
+# (tools/memory-proof/owner-credit.verus.rs) is proved over the product local
+# ledger by the direct target ledger-refinement, whose contract predicates are
+# pinned to the projection by scripts/ledger_refinement.py (the marker below,
+# added by scripts/source_certificate.py after that check passes). Reported
+# under its own name; it does not block completion (owner decision of
+# 2026-11-30, fourth set: a row relying on anything unproved does not get the
+# basis and stays stated).
 OWNERSHIP = 'pinned-ownership-induction'
 CHARGE_CHECKED = 'charge-closure:checked'
 OWNERSHIP_TARGETS = ('direct:local-budget', 'direct:concurrent-budget')
+REFINEMENT_FACTS = ('direct:ledger-refinement', 'ledger-refinement:checked')
 
 
 def charge_basis(contract, site, verified):
@@ -363,7 +368,8 @@ def charge_basis(contract, site, verified):
         return None
     kind, owner, harnesses = row
     cell = ROW_KANI['src/budget/ledger_cell.rs']
-    needed = [*OWNERSHIP_TARGETS, *('kani:' + cc.H + h for h in harnesses), *('kani-control:' + c for c in cc.CONTROLS),
+    needed = [*OWNERSHIP_TARGETS, *REFINEMENT_FACTS,
+              *('kani:' + cc.H + h for h in harnesses), *('kani-control:' + c for c in cc.CONTROLS),
               *('kani:' + h for h in cell['harnesses']), 'kani-control:' + cell['control']]
     if not all(x in verified for x in needed) or not policy_determinism(verified):
         return None
@@ -804,7 +810,9 @@ STATED = {
                'kani:within_capacity_push_preserves_every_numeric_owner']),
     **_stated('Ghost ledger premises (wf, key membership, owns(l, c)) and the local budget invariant '
               'occupied + available <= limit with charge ownership for release are stated; the '
-              'correspondence of MemoryBudget to the ghost ledger is not proved. Issue #16 unit 2 '
+              'refinement of the model ledger by the local MemoryBudget ghost is proved by the direct '
+              'target ledger-refinement (local ledger only, not the concurrent ledger), but the ghost '
+              'ledger and charge token at an unverified call site are not established. Issue #16 unit 2 '
               '(owner decisions of 2026-11-30): the rows of ledger_reserve, ledger_commit and '
               'ledger_release inside MemoryBudget::reserve, Reservation::commit and '
               'MemoryBudget::release are direct-source and the four ledger_cancel rows '

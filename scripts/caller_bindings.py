@@ -427,10 +427,6 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       # The verification-only models of the two Drop bodies (pinned to them by
       # scripts/pinned_drop.py) carry the same two calls with ghost arguments.
       ('src/budget.rs','drop_model'):('ledger_cancel',['self.budget.available.set(budget_numeric::credit(self.budget.available.get(#[cfg(verus_keep_ghost)]g),self.bytes),#[cfg(verus_keep_ghost)]g)','self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]g,#[cfg(verus_keep_ghost)]token)']),
-      # The one store of the ledger cell wrapper: `Cell::set` of the value its
-      # caller computed. It is reached from all four ledger transitions and is
-      # bound to `ledger_release`, the transition that writes both words.
-      ('src/budget/ledger_cell.rs','set'):('ledger_release',['self.0.set(value)']),
       ('src/storage.rs','allocate_impl'):('allocation_credit',['budget.reserve(layout.size())','r.commit().retain()','r.commit()']),
       ('src/storage.rs','deallocate'):('released_credit',['budget.release(layout.size())']),
       ('src/storage.rs','reallocate'):('reallocation_credit',['budget.reserve(new.size())','reservation.commit().retain()','reservation.commit()','budget.release(old.size())']),

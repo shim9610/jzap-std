@@ -4154,9 +4154,7 @@ rather than stripping them:
 - `scripts/caller_bindings.py`: the accounting rows of `reserve`,
   `release`, `commit` and the two `drop` bodies now read with their ghost
   arguments; two new rows for the two `drop_model` calls (bound to
-  `ledger_cancel`, like the `Drop` rows); the wrapper's store
-  `('src/budget/ledger_cell.rs','set')` (`self.0.set(value)`) bound to
-  `ledger_release`, the transition that writes both words; the factory of
+  `ledger_cancel`, like the `Drop` rows); the factory of
   `MemoryBudget::new` now `LedgerCell::new(0, #[cfg(verus_keep_ghost)]
   opening)` and `LedgerCell::new(limit, ..)`; the local admission pin reads
   `self.available(#[cfg(verus_keep_ghost)] g)`.
@@ -4164,10 +4162,19 @@ rather than stripping them:
   the phase pins of the Accounting and `OwnedBudget` forwarders now include
   the ghost arguments; the five `LedgerCell` body rows (`new`, `get`, `set`
   and the two `Debug` bodies) are pinned and bound to `ledger_release` with
-  role `ledger-cell-forwarding`. Before this step these five rows were not
-  in the phase table, so `shared_bindings.check` would have refused the
-  tree since `fff97e3` (not reported under "Ledger cell wrapper"), and its
+  role `ledger-cell-forwarding` (`ledger_release` is the transition that
+  writes both words; every store of the wrapper comes from one of the four
+  transitions). Before this step these five rows were not in the phase
+  table, so `shared_bindings.check` refused the tree since `fff97e3`, and its
   fallback would have bound them to `concurrent_commit_preserves_tokens`.
+  The report under "Ledger cell wrapper" predicted, from reading the code,
+  an "unbound accounting call" for the wrapper's `protocol_method` row
+  `('src/budget/ledger_cell.rs','set')`; that was wrong: `caller_bindings`
+  hands every row under `src/budget/` to `shared_bindings` before its
+  accounting table, so the row is covered by the `set` body row above. A
+  first version of this step that also listed the row in the accounting
+  table was refused by `verify_owner_protocol.py` ("missing accounting
+  call") and the entry was removed.
 - `scripts/credit_bindings.py`: the pinned `Charge` drop body includes its
   ghost arguments.
 
@@ -4177,7 +4184,64 @@ bound to a stated contract. The auxiliary VeriFast probe
 its pinned line ranges of `src/budget.rs` ("a dropped range must start with
 a `#[cfg(..)]` attribute", line 128); its manifest was not updated.
 
-**Certificate.** Running at the time of this commit (`scripts/source_certificate.py`, a fresh local campaign over all stages); its counts are not yet recorded here.
+**Certificate.** A fresh local campaign of `scripts/source_certificate.py`
+(all stages, `--output target/verification/i16/unit2/optb/cert`) ran
+`link-fixture-build`, `source-routing-build`, `budget-native` (the Kani
+fixture `src/budget_proofs.rs` compiles and its 4 harnesses pass),
+`direct-foundation`, `direct-verus`, `shared`, `string`, `btree`,
+`btree-set` and `hash-map`, all exit 0, and stopped at `hash-set` (exit 1).
+It is not complete: `hash-set`, `binary-heap`, `deque`, `scratch-slice`,
+`owner-protocol`, `native-policy`, `link` and the B+ stages were not run in
+the campaign and nothing was assembled.
+
+The `hash-set` failure, and the same failure of `binary-heap` and `deque`
+when their stage scripts were then run one by one with the campaign's
+commands, is in their mutation controls and not in the product: in a
+mutation copy, `cargo` (or `cargo kani`, `cargo miri`) fails while asking
+`rustc` for target information, before the crate is read
+("failed to run `rustc` to learn about target-specific information"; `rustc -`
+receives unrelated diagnostic text on its standard input). It reproduces on
+the `235afee` tree with two commands from one Python process: `cargo test`
+in one temporary copy, then `cargo metadata` in a second fresh copy (local
+`target/verification/i16/unit2/optb/` notes; the cause was not found). The
+same commands typed in a shell pass, and the hand-run `disjoint-negated`
+control is detected as expected. These three mutation runs are therefore not
+passes. Run one by one: `scratch-slice` (with mutations) exit 0, 293 s;
+`owner-protocol` (with mutations, the stage that runs
+`caller_bindings.check`) exit 0, 1,584 s, after the correction above;
+`hash-set`, `binary-heap` and `deque` with `--kani` and without
+`--mutations` exit 0 (361 s, 862 s, 192 s), which records their bindings and
+Kani harnesses but not their mutation controls.
+
+Row counts, from the certificate's own `obligations` and
+`obligation_counts` over these fresh summaries (local
+`target/verification/i16/unit2/optb/counts.py`; the earlier column is the
+"Row counts" table above, `b58e17d` bindings-only):
+
+| Disposition | `b58e17d` | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 105 | 109 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| premise-stated-not-proved | 977 | 987 |
+| unproved | 7 | 0 |
+| total | 1,181 | 1,188 |
+
+The 7 new rows are the two `drop_model` accounting calls and the five
+`LedgerCell` body rows, all `premise-stated-not-proved`. The 7 earlier
+unproved rows were the bindings-only artifact noted there (a partial
+direct-Verus summary on disk); with the full direct summary they are, by the
+totals, 4 connected and 3 stated. Unit 2's contracts: `ledger_reserve` 3,
+`ledger_commit` 3, `ledger_cancel` 4, `ledger_release` 7,
+`allocation_credit` 34, `reallocation_credit` 11, `released_credit` 7,
+`transferred_credit` 73, `concurrent_commit_preserves_tokens` 17 and the
+Kani row 1, all `premise-stated-not-proved`; `reserved`, `reserve`,
+`commit`, `cancel` and `release` have no row in this composition (they bind
+the `budget_numeric` wrapping sites in the wrapping-memory inventory). The
+binding checks no longer refuse the tree because of the wrapper: the
+`shared` stage and `owner-protocol` pass.
 
 **Step 5: `storage::deallocate` and one owner, stopped at `Accounting<'_>`.**
 On a copy of the tree (local, `target/verification/i16/unit2/optb/s5/`),
@@ -4228,9 +4292,12 @@ to `r7` while the source was written (`r3` the first PASS, 329; `r7` with the
 client, 330, 14 s); all 33 direct targets (`dv-all`, 6 min 23 s, PASS);
 twelve controls (2 min 15 s); machine code (base, new, new in the base
 directory, base rebuilt); quick profile 4 min 12 s; `test_verify.py`
-81 tests, 3 min 25 s; step 5 probe `s5/a1` to `a3`; the certificate (running; a first invocation was stopped after 2 h by the session's
-background limit inside the `direct-foundation` stage and resumed; a step
-ended by a signal is rerun). Nothing else timed out.
+81 tests, 3 min 25 s; step 5 probe `s5/a1` to `a3`; the certificate campaign (a first invocation was stopped after 2 h by the
+session's background limit inside `direct-foundation` and resumed with
+`--resume`, which reruns a step ended by a signal; `direct-foundation`
+then took about 2 h 30 min and the campaign ended at `hash-set` after
+5 h 50 min in all); the stage scripts run one by one as listed above.
+Apart from that stopped invocation nothing timed out.
 
 ### Decisions for the owner
 

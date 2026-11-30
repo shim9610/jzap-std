@@ -4930,5 +4930,40 @@ checks, same order) and the affected checks were run again (the results
 above). Pins renewed for the cfg-only call arguments of step 5: the body pins
 of `scripts/shared_bindings.py` and `scripts/caller_bindings.py`, the
 reviewed whole-file pin of `src/collections/btree_map/bulk.rs` in
-`scripts/btree_bindings.py`, and the VeriFast budget manifest. `scripts/verify_panic_paths.py` is the full source-certificate
-campaign: its result is reported separately.
+`scripts/btree_bindings.py`, and the VeriFast budget manifest.
+
+**Certificate campaign on `5b1e87a`: not passed.** `scripts/verify_panic_paths.py`
+completed `link-fixture-build`, `source-routing-build` and `budget-native`
+(exit 0). The session's 2-hour background limit then stopped it inside
+`direct-foundation`, which takes about 2 h 30 min. Nothing was assembled, and
+the counts above come from the certificate's obligation table, not from an
+assembled certificate.
+
+**Independent rerun on `5b1e87a` (2026-11-30).** The five benchmark
+executables, built in the same directory against `72c1872`, are
+byte-identical (`cmp`). `codegen_diff.py` reports 0 differing function
+bodies (691/834/706/645/573). `scripts/verify_direct_verus.py` passes all 34
+targets. The `concurrent-budget` (333) and `local-budget` (347) targets pass
+with `--mutations`, and their 4 actual-source controls are detected.
+`tools/verifast/check.py`, `scripts/ledger_atomic_spec.py` and
+`scripts/ledger_cell_spec.py` pass.
+
+**Mutation-copy cargo failure, investigated (2026-11-30).** All recorded
+failures (2026-11-29 22:37 to 2026-11-30 00:08) predate a container restart.
+After the restart, the certificate's own stage commands were run on a clean
+`git archive` of `bda28dd`:
+
+| Stage | Command | Result | Time |
+|---|---|---|---|
+| hash-set | `python3 scripts/verify_hash_set.py --kani --mutations` | pass, complete | 11 min 58 s |
+| binary-heap | certificate stage command | pass, complete | 1,103 s |
+| deque | certificate stage command | pass, complete | 663 s |
+
+The failure did not reproduce with standard input closed, set to
+`/dev/null`, or set to a text file. No cargo configuration or stray manifest
+exists. The stray text in the failed logs matches the warnings of `rustix`'s
+build-script probe (`can_compile`, whose output goes to a null device).
+Presumed cause: the pre-restart container's environment. The mechanism is
+unconfirmed because that container no longer exists. These three stage
+passes do not stand for an assembled certificate. The full campaign has not
+been rerun since.

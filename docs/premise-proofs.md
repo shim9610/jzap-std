@@ -4462,3 +4462,72 @@ machine-code identity check does not apply):
 | `scripts/verify_direct_verus.py`, all 33 targets, each with `--no-cheating` | PASS, `local-budget` 330 verified, 6 min 15 s |
 | `scripts/verify_owner_protocol.py --mutations` | exit 0, 25 min 6 s; the wrapping-memory ledger 30 established, 1 pinned-drop-model, 22 stated |
 | `python3 tools/verifast/check.py` (both proofs) | exit 1: setup and the 9 capacity checks pass; budget: 9 checks pass (assemble, identity, strip, inventory, trusted lemmas, MIR, auto-trait, refinement, controls), VeriFast fails; 31 s |
+
+### Concurrent ledger by the same method: stopped at the ordering correspondence
+
+Decision 5 of 2026-11-30. `src/budget/concurrent.rs` has one ledger word,
+`used: AtomicUsize` (`loom::sync::atomic::AtomicUsize` under `jzap_loom`),
+read by `load(Relaxed)` in `used()`, `available()` and the first read of
+`reserve`, written by `compare_exchange(used, next, Relaxed, Relaxed)` in the
+`reserve` loop and by `fetch_sub(bytes, Relaxed)` in `release` (called by
+the two `Drop` bodies and by `Accounting::release`). The target property is
+the analogue of the local `wf`: `used == sum(pending) + sum(charged)` over
+the live tokens and `used <= limit`.
+
+**Where it stops.** Verus can state that property only through vstd's atomic
+model: `vstd::atomic::PAtomicUsize` (or `vstd::atomic_ghost`), whose value
+is held by a tracked `PermissionUsize` inside an `AtomicInvariant`, and whose
+`load`, `compare_exchange` and `fetch_sub` take no ordering argument (probe
+`target/verification/i16/unit2/conc/probe/a1.rs`: `compare_exchange(Tracked(p),
+cur, new)` and `fetch_sub(Tracked(p), b)` verify, 3 verified, 0 errors). vstd
+models every atomic operation as one indivisible step of a single global
+interleaving, which is the behaviour of `SeqCst`. The product's operations
+are `Relaxed`. A cfg-only wrapper over vstd's type (as for `LedgerCell`)
+would therefore rest on a new trusted fact, which this agent did not assume.
+Precisely, the fact the proof would need is:
+
+> For the one location `ConcurrentMemoryBudget::used`, every execution of
+> the product's `Relaxed` operations has a total order of all operations on
+> that location that is consistent with each thread's program order, in
+> which each `compare_exchange` and `fetch_sub` reads the value written by
+> its predecessor in that order and writes atomically, and each `load`
+> returns the value of the latest write before it in that order. This is the
+> single-location coherence of the Rust/C++20 memory model
+> ([intro.races] coherence, [atomics.order] read-modify-write atomicity),
+> which holds for every `memory_order`. With it, a proof in vstd's
+> interleaving model whose invariant mentions only `used` and ghost state
+> describes every execution of the product, provided that (a) no other
+> memory is published or read through `used` (no ordering-dependent data),
+> and (b) the order is per location: it need not agree with real time or
+> with the order of operations on any other location, so a specification
+> may relate the value a `load` returns only to ghost state that changes at
+> operations on `used` (a statement that `used()` returns the value "now",
+> in real time or relative to another location, would not follow).
+
+Further facts the proof would need, also not assumed: that
+`loom::sync::atomic::AtomicUsize` under `jzap_loom` is outside the claim (it
+is a test cfg), and the correspondence of the real-build wrapper to vstd's
+`PAtomicUsize` operations (the analogue of the `LedgerCell` trusted fact).
+
+**Decision for the owner.** Approve the fact above (as written, or
+narrowed), or keep the concurrent ledger stated. If approved, the plan is
+the `LedgerCell` method: a crate-private `repr(transparent)` wrapper of the
+atomic word with `#[inline]` `new`, `load`, `compare_exchange` and
+`fetch_sub` forwarding to it with the same orderings (byte-identity checked
+as for `LedgerCell`, plus the `jzap_loom` build), a cfg-only Verus form over
+`vstd::atomic_ghost` holding the token authorities in its invariant, ghost
+parameters on `reserve`, `release`, `commit` and the getters, pinned models of
+the two `Drop` bodies, and the controls of the local ledger. `Accounting<'_>`
+would then also need `Accounting::release`, `reserve`, `commit` and `retain`
+verified, and `storage::deallocate` needs specifications of `Layout`,
+`NonNull` and `alloc::alloc::dealloc` (step 5 of "Ledger proof with real
+ghost parameters").
+
+| Step | Result |
+| --- | --- |
+| Survey of `concurrent.rs` (operations, orderings, callers) | Done, above |
+| vstd atomic API probe | Done: no ordering parameter; interleaving (SeqCst) model |
+| Wrapper, ghost parameters, proof | Not started: needs the trusted fact above |
+| `storage::deallocate` and one owner | Not reached |
+| Product files changed | None |
+| Loom | The existing `tools/shared-loom` test `concurrent` (with `--cfg jzap_loom --cfg jzap_small_counts`, including `budget_reservation_commit_cancellation`) run as a baseline: 12 passed, 0 failed; nothing in the concurrent ledger changed |

@@ -61,7 +61,15 @@ impl<T: ?Sized, C: Counter, P: SharedPolicy> Strong<T, C, P> {
         // without dropping the values now owned by the new control block.
         unsafe {
             core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), a.data(), layout.size());
-            crate::storage::deallocate(source.cast(), layout, source_policy.budget());
+            crate::storage::deallocate(
+                source.cast(),
+                layout,
+                source_policy.budget(),
+                #[cfg(verus_keep_ghost)]
+                &mut vstd::prelude::Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                vstd::prelude::Tracked::assume_new(),
+            );
         }
         Ok(a.finish(ptr))
     }

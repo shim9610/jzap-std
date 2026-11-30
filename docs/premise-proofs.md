@@ -4186,6 +4186,22 @@ second `Drop` impl, a changed body with an updated hash, and a changed pin.
   its destructor". `commit` and `retain` call it. It is an entry of the
   existing checked kind, outside the product crate. Approved by the owner on
   2026-11-30.
+- added later, for `storage::deallocate` ("`storage::deallocate` over trusted
+  std entries" below), five entries of the same checked kind in
+  `tools/direct-verus/std-specs.rs`, each bound by `scripts/verus_std_specs.py`
+  to its Rust 1.95 declaration and documentation line: the opaque
+  `external_type_specification`s of `core::alloc::Layout` ("Layout of a block
+  of memory.") and `core::ptr::NonNull<T>` ("`*mut T` but non-zero and
+  [covariant]."), with no field, view or invariant stated; `Layout::size`
+  ("The minimum size in bytes for a memory block of this layout.") with the
+  one postcondition `r == layout_size(*layout)`, where `layout_size` is an
+  uninterpreted spec function (the result is a function of the layout value
+  and nothing more is stated); `NonNull::<T>::as_ptr` ("Acquires the
+  underlying `*mut` pointer.") with no postcondition; and
+  `alloc::alloc::dealloc` ("Deallocates memory with the global allocator.")
+  with no precondition and no postcondition, so the allocation ownership of
+  its documented safety contract is not checked by Verus and stays the Rust
+  `unsafe` contract of the caller. Approved by the owner on 2026-11-30.
 
 **Machine code.** Product files touched: `src/budget.rs`,
 `src/budget/ledger_cell.rs`, `src/budget/owned.rs` and the new
@@ -4875,7 +4891,8 @@ fact, which was not added. **Stop for the owner:** to continue, approve
 specifications of `NonNull<u8>` (as an opaque pointer type), `Layout` (with
 `size`), `NonNull::as_ptr` and `alloc::alloc::dealloc` (no postcondition,
 precondition the caller's ownership of the allocation), or keep the storage
-boundary stated.
+boundary stated. (Approved on 2026-11-30 and done: "`storage::deallocate` over
+trusted std entries" below.)
 
 **Certificate counts.** From the certificate's own `obligations` and
 `obligation_counts` (local `target/verification/i16/unit2/t1/counts.py`, with
@@ -4967,3 +4984,154 @@ Presumed cause: the pre-restart container's environment. The mechanism is
 unconfirmed because that container no longer exists. These three stage
 passes do not stand for an assembled certificate. The full campaign has not
 been rerun since.
+
+### `storage::deallocate` over trusted std entries (owner approval of 2026-11-30)
+
+The owner approved on 2026-11-30 new trusted facts for the storage boundary,
+restating the pinned Rust 1.95 documentation, by the precedent of
+`core::mem::forget`. Verus 0.2026.11.02.8bf68ee, Z3 4.16.0, Rust 1.95.0.
+
+| Step | Result |
+| --- | --- |
+| 1. Trusted std entries | Five entries added to `tools/direct-verus/std-specs.rs` (below); `scripts/verus_std_specs.py` binds core and alloc sources and pins each entry's whole text |
+| 2. `storage::deallocate` verified directly | Done: no `assume_new` inside it; its charge token is a cfg-only ghost parameter. Its two rows move to `direct-source` |
+| 3. Recorded | In the trusted-items list of "Ledger proof with real ghost parameters" and in each entry comment, "approved by the owner on 2026-11-30" |
+| 4. Pins | Renewed (list below); no check weakened |
+
+**The entries** (verbatim, from `tools/direct-verus/std-specs.rs`):
+
+```rust
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExLayout(core::alloc::Layout);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(T)]
+pub struct ExNonNull<T: core::marker::PointeeSized>(core::ptr::NonNull<T>);
+
+pub uninterp spec fn layout_size(layout: core::alloc::Layout) -> usize;
+
+pub assume_specification[ core::alloc::Layout::size ](layout: &core::alloc::Layout) -> (r: usize)
+    ensures
+        r == layout_size(*layout),
+;
+
+pub assume_specification<T: core::marker::PointeeSized>[ core::ptr::NonNull::<T>::as_ptr ](p: core::ptr::NonNull<T>) -> *mut T;
+
+pub assume_specification[ alloc::alloc::dealloc ](ptr: *mut u8, layout: core::alloc::Layout);
+```
+
+Each is bound to its declaration and documentation line in the installed
+Rust 1.95 source: `pub struct Layout {` ("Layout of a block of memory."),
+`pub struct NonNull<T: PointeeSized> {` ("`*mut T` but non-zero and
+[covariant]."), `pub const fn size(&self) -> usize` ("The minimum size in
+bytes for a memory block of this layout."), `pub const fn as_ptr(self) -> *mut
+T` ("Acquires the underlying `*mut` pointer.") and, in `alloc/src/alloc.rs`,
+`pub unsafe fn dealloc(ptr: *mut u8, layout: Layout)` ("Deallocates memory
+with the global allocator.", "See [`GlobalAlloc::dealloc`]."). What each
+states: the two types are opaque (no field, view or invariant; the
+`PointeeSized` bound of `NonNull` is the declared bound, which an external
+type specification must repeat, so the crate enables
+`#![feature(sized_hierarchy)]`); `Layout::size` returns `layout_size` of the
+layout, an uninterpreted function, so two calls on one layout agree and
+nothing else is known about the value; `as_ptr` and `dealloc` have no
+postcondition, and `dealloc` has no precondition: Verus does not model the
+allocation, so the documented safety contract of `dealloc` (the block was
+allocated by this allocator with this layout) is not checked by Verus and
+stays the Rust `unsafe` contract of `deallocate`'s caller.
+
+**The checker.** `scripts/verus_std_specs.py` now reads the `core` and `alloc`
+sources of the sysroot, pins the whole text of every entry (whitespace
+removed) instead of a substring, pins the set of entries, types and spec
+functions, refuses `admit`, `assume(`, `axiom`, `broadcast`,
+`external_fn_specification` and `proof fn`, and refuses any text outside the
+pinned entries and the crate frame (`#![feature(sized_hierarchy)]`,
+`extern crate alloc;`, `use vstd::prelude::*;`, `verus! { }`). The pinning of
+the whole text is a strengthening: the previous check accepted an entry with
+an added `ensures` clause. Controls (`python3 scripts/verus_std_specs.py
+--controls`, each refused): a strengthened `Layout::size` (`r > 0` added); a
+changed `Layout::size` postcondition; a postcondition on `as_ptr`; a
+precondition on `dealloc`; a strengthened `select_unpredictable`
+(`r == true_val` added); a postcondition on `forget`; an extra entry
+(`alloc::alloc::alloc`); an extra uninterpreted spec function; an extra
+`broadcast axiom`; an extra spec function with a body beside `Layout`; a
+removed entry; a changed documentation line of `dealloc` and a changed
+declaration of `Layout::size` in a copy of the library sources.
+
+**`deallocate`.** Under `cfg(verus_keep_ghost)` it is `verus_verify` with
+
+```rust
+requires budget.charged_by(old(g)@, token@, jzap_verus_std_specs::layout_size(layout)),
+```
+
+and two cfg-only parameters `g: &mut Tracked<LedgerGhost>` and
+`token: Tracked<Token>` that it passes to `Accounting::release`. Nothing else
+changed in it (the parameter list is reflowed by rustfmt). Its nine call
+sites (`storage::reallocate`, the `Drop` bodies of `boxed::AllocationGuard`,
+the `Vec` and `VecDeque` allocation guards, `shared::Allocation` and
+`hash_map::raw`'s guard, `Strong::try_from_box_with`, `btree_map::node::free`
+and `IntoIter::take`) pass `Tracked::assume_new()` under the cfg and are not
+verified; the requirement is a premise of theirs and their rows stay stated.
+The target `local-budget` verifies it (348 obligations, was 347; the
+`concurrent-budget` target, which verifies the whole crate too, 334, was 333).
+Solver controls on copies (local `target/verification/i16/unit2/t3/controls/`):
+
+| Control | Result |
+| --- | --- |
+| `deallocate` without its `requires` | refused: precondition not satisfied (347 verified, 1 error) |
+| `Layout::size` entry without its postcondition (the pin bypassed for this run only) | refused: precondition not satisfied (347, 1) |
+| `Tracked::assume_new()` inside `deallocate` | refused (VIR: `assume_new` not supported) |
+| `release(layout.align(), ..)` | refused (VIR: `Layout::align` not supported; no entry for it) |
+| `dealloc-charge-bytes` (mutation in `verify_direct_verus.py --mutations`): the token of `0` bytes | refused, detected |
+
+**Rows moved.** `ROW_BASES['released_credit']` lists `('src/storage.rs', '',
+'deallocate')` (a free function; `_verified_function` now also accepts a
+free function, whose attributes start after the previous item's closing
+brace):
+
+| Contract | Rows | Where | Old basis | New basis |
+| --- | ---: | --- | --- | --- |
+| `released_credit` | 2 | `storage::deallocate` (the `dealloc` block and the `release` call) | `premise-stated-not-proved` | `direct-source` (reported as `solver-and-source-connected`) |
+
+The row of the `dealloc` block is bound to `released_credit` (the credit
+contract); its memory-safety premise is not claimed by this move.
+
+**Pins renewed** (each for the cfg-only call arguments only; the same checks):
+the whole-file review hashes of `src/collections/btree_map/node.rs` and
+`iter.rs` (`scripts/btree_bindings.py`), `src/collections/hash_map/raw.rs`
+(`scripts/hash_map_bindings.py`) and `src/deque.rs` (`scripts/verify_deque.py`);
+the body pins of the `free` and `IntoIter::take` bodies
+(`scripts/btree_bindings.py`), the two `VecDeque` allocation-guard bodies
+(`scripts/deque_callers.py`), the `shared::Allocation` drop and
+`try_from_box_with` bodies (`scripts/shared_bindings.py`), the accounting and
+storage-call texts of `deallocate`, `reallocate`, `Box`'s and `Vec`'s guards
+(`scripts/caller_bindings.py`) and the `reallocate` call text in
+`scripts/credit_bindings.py`; the anchor of the `free-kind` mutation of
+`scripts/verify_btree.py`. One check learned a new form: the unsafe-operation
+scanner of `scripts/caller_bindings.py` (`parsed_operations`) saw
+`vstd::prelude::Tracked::assume_new` as a call inside the unsafe blocks of the
+callers and refused it (first failure of `verify_owner_protocol.py`, below).
+It now removes that call only when every textual occurrence in the block is a
+`#[cfg(verus_keep_ghost)]` argument (erased from every product build), and
+fails otherwise; the allowed-call list is unchanged. Control:
+`LedgerBasisTests.test_ghost_constructor_in_unsafe_block_only_as_cfg_argument`
+(the attribute removed from one occurrence is refused). Unit tests:
+`test_deallocate_rows_move_and_its_callers_stay_stated` (the two rows move only
+with `direct:local-budget`; `deallocate` without `verus_spec` or without
+`verus_verify` is refused).
+
+**Machine code.** Product files touched (cfg-only items, parameters and
+arguments, and one comment): `src/storage.rs`, `src/boxed.rs`, `src/vec.rs`,
+`src/deque.rs`, `src/shared.rs`, `src/shared/convert.rs`,
+`src/collections/hash_map/raw.rs`, `src/collections/btree_map/node.rs`,
+`src/collections/btree_map/iter.rs`. Rule F (2) as before (`git archive
+72c1872` and this tree in the same directory, `cargo clean -p` before each
+build): byte-identical by `cmp` for all five executables (`deque`,
+`jzap-throughput-analysis`, `string`, `binary_heap`, `scratch_slice`), and
+`codegen_diff.py` 691, 834, 706, 645 and 573 bodies with 0 differing. Run
+twice: after the product change, and again on the final tree of both steps.
+
+Certificate counts and the checks of this step are recorded with the next
+step, in "Certificate counts and checks after both steps" below; the checks
+were run once, on the tree of both steps.

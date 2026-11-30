@@ -22,7 +22,7 @@ def is_btree(file):
 # partitions/owning cursors stay unchanged; actual Kani and memory runs are separate.
 # LookupStep accepts borrowed unsized keys and values. Its variants and the
 # existing sized view traversal are unchanged.
-REVIEWED_PHASES={'src/collections/btree_map.rs': 'b88589aebef34ff145101f5bf17111a35a4c862e524b7d311257a4128fd2300b', 'src/collections/btree_map/node.rs': '350079ef5e7ca8c6f3d8ebb0533e2ab43ea5957651c36a33cea1740d78cd563b', 'src/collections/btree_map/iter.rs': 'a251f50a7f4e1bfe98bff93e42fd86fecb4496640bce5b77051bd77264e55b19', 'src/collections/btree_map/entry.rs': '209eba61d9c18c9f07d61b9b85eb7e725294c8f0cc172cf0955b699e2493d1be', 'src/collections/btree_map/operations.rs': 'c13a4094b92833cb3a1787d80b4a92229e6136171d72f3ceba7dbd64cf6f5405', 'src/collections/btree_map/bulk.rs': '57e315a6b3f83065171f6f7fd10c51b1caf417de5971207f5a866e4f76a55669', 'src/collections/btree_map/view.rs': '03fb715588e36271f3b5e9ce3ce0afe6a53bbbfbd604ee82c072f9b57316f981'}
+REVIEWED_PHASES={'src/collections/btree_map.rs': 'b88589aebef34ff145101f5bf17111a35a4c862e524b7d311257a4128fd2300b', 'src/collections/btree_map/node.rs': '00931c36969b32acbd4aedcd3b449230880fd09bd9b851ef7e5b0f0e782f2f55', 'src/collections/btree_map/iter.rs': 'f14e9d2e55d88be46385f1b5bf37794bb7a1ba238f17ed23cd3ff478646e06b3', 'src/collections/btree_map/entry.rs': '209eba61d9c18c9f07d61b9b85eb7e725294c8f0cc172cf0955b699e2493d1be', 'src/collections/btree_map/operations.rs': 'c13a4094b92833cb3a1787d80b4a92229e6136171d72f3ceba7dbd64cf6f5405', 'src/collections/btree_map/bulk.rs': '57e315a6b3f83065171f6f7fd10c51b1caf417de5971207f5a866e4f76a55669', 'src/collections/btree_map/view.rs': '03fb715588e36271f3b5e9ce3ce0afe6a53bbbfbd604ee82c072f9b57316f981'}
 def kernel_envelopes(root):
     source=(root/'src/collections/btree_map/node.rs').read_text()
     compact=lambda s:re.sub(r'\s+','',re.sub(r'//[^\n]*','',s))
@@ -43,7 +43,7 @@ def kernel_envelopes(root):
         'pairs':'unsafe{ptr::copy(key(src,from),key(dst,to),n);ptr::copy(val(src,from),val(dst,to),n);}',
         'edges':'unsafe{ptr::copy(edge(src,from),edge(dst,to),n)};',
         'child':'unsafe{edge(node,i).read()}',
-        'free':'unsafe{storage::deallocate(node.cast(),layout::<K,V>(height),policy.budget())};',
+        'free':'unsafe{storage::deallocate(node.cast(),layout::<K,V>(height),policy.budget(),#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new(),)};',
     }
     for fn,body in expected.items():
         assert compact(block(source,'fn '+fn+'<'))==body,('BTree kernel ownership envelope changed',fn)
@@ -69,7 +69,7 @@ def kernel_envelopes(root):
     assert 'super::geometry::drop_skip(c.index(),node::len(c.node),self.state.remaining.get(),' in cleanup, 'BTree cleanup frontier arguments changed'
     assert 'c.set_index(add(c.index(),skip));self.state.front=Some(c);self.state.remaining=Checked::new(sub(self.state.remaining.get(),skip));' in cleanup, 'BTree cleanup frontier publication changed'
     owner=iterator[iterator.index('impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {'):]
-    assert compact(block(owner,'fn take('))=='letaccounting=self.policy.budget();Self::take_state(&mutself.state,back,|n,h|{unsafe{crate::storage::deallocate(n.cast(),node::layout::<K,V>(h),accounting)};})', 'BTree owning retirement layout/accounting mismatch'
+    assert compact(block(owner,'fn take('))=='letaccounting=self.policy.budget();Self::take_state(&mutself.state,back,|n,h|{unsafe{crate::storage::deallocate(n.cast(),node::layout::<K,V>(h),accounting,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new(),)};})', 'BTree owning retirement layout/accounting mismatch'
 def maintained(text,name):
     # Specification and body of one maintained function, up to its closing brace.
     start=text.index('\nfn '+name+'(');return re.sub(r'\s+','',re.sub(r'//[^\n]*','',text[start:text.index('\n}\n',start)+3]))

@@ -25,6 +25,21 @@ def parsed_operations(rows,out):
         parsed=json.loads(subprocess.check_output([str(ROOT/'target/panic-inventory/debug/unsafe_operations'),str(path)],text=True))
     key=lambda r:(r['file'],r['line'],r['column'],r['end_line'],r['end_column'],r['kind'])
     assert list(map(key,parsed))==list(map(key,rows)),'operation scanner changed the site order'
+    # Issue #16 unit 2: a ghost token constructor may appear in an unsafe block
+    # only as a #[cfg(verus_keep_ghost)] call argument (erased from every product
+    # build), e.g. the ghost arguments of storage::deallocate. Every textual
+    # occurrence in the site must carry that attribute; it is then not an
+    # operation of the product build and is removed here for every consumer.
+    ghost='vstd::prelude::Tracked::assume_new'
+    cfg_only=('#[cfg(verus_keep_ghost)]&mut'+ghost+'()','#[cfg(verus_keep_ghost)]'+ghost+'()')
+    for row,site in zip(rows,parsed):
+        ops=site.get('operations',[])
+        if any(op['operation']==ghost for op in ops):
+            text=compact(row.get('expression',''))
+            attributed=text.count(cfg_only[0])+text.count(cfg_only[1])
+            assert text.count(ghost)==attributed and attributed==sum(op['operation']==ghost for op in ops), \
+                ('ghost constructor in an unsafe block outside a cfg(verus_keep_ghost) argument',row.get('file'),row.get('function'))
+            site['operations']=[op for op in ops if op['operation']!=ghost]
     return parsed
 
 
@@ -428,7 +443,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       # scripts/pinned_drop.py) carry the same two calls with ghost arguments.
       ('src/budget.rs','drop_model'):('ledger_cancel',['self.budget.available.set(budget_numeric::credit(self.budget.available.get(#[cfg(verus_keep_ghost)]g),self.bytes),#[cfg(verus_keep_ghost)]g)','self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]g,#[cfg(verus_keep_ghost)]token)']),
       ('src/storage.rs','allocate_impl'):('allocation_credit',['budget.reserve(layout.size())','r.commit().retain()','r.commit()']),
-      ('src/storage.rs','deallocate'):('released_credit',['budget.release(layout.size(),#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())']),
+      ('src/storage.rs','deallocate'):('released_credit',['budget.release(layout.size(),#[cfg(verus_keep_ghost)]g,#[cfg(verus_keep_ghost)]token)']),
       ('src/storage.rs','reallocate'):('reallocation_credit',['budget.reserve(new.size())','reservation.commit().retain()','reservation.commit()','budget.release(old.size(),#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())']),
       ('src/vec/ownership.rs','try_from_std_in'):('allocation_credit',['policy.budget().reserve(layout.size())','r.commit().retain()','r.commit()']),
       ('src/vec/ownership.rs','into_std'):('released_credit',['policy.budget().release(bytes,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())']),
@@ -447,7 +462,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       ('src/boxed.rs','try_new_in'):['storage::allocate(Layout::new::<T>(),policy.budget())'],
       ('src/boxed.rs','try_init_in'):['storage::allocate(Layout::new::<T>(),policy.budget())'],
       ('src/boxed.rs','try_clone'):['storage::allocate(Layout::new::<T>(),policy.budget())'],
-      ('src/boxed.rs','drop'):['storage::deallocate(self.0,self.1,self.2)'],
+      ('src/boxed.rs','drop'):['storage::deallocate(self.0,self.1,self.2,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())'],
       ('src/boxed/buffer.rs','reserve'):['storage::reallocate(self.ptr.cast(),self.layout,layout,self.policy.budget())'],
       ('src/boxed/buffer.rs','finish'):['storage::reallocate(self.ptr.cast(),self.layout,layout,self.policy.budget())'],
       ('src/boxed/owned.rs','try_new_uninit_in'):['storage::allocate(Layout::new::<T>(),policy.budget())'],
@@ -457,10 +472,10 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       ('src/boxed/slice.rs','try_new_uninit_slice_in'):['storage::allocate(layout,policy.budget())'],
       ('src/boxed/slice.rs','try_new_zeroed_slice_in'):['storage::allocate_zeroed(layout,policy.budget())'],
       ('src/boxed/slice.rs','try_from_std_vec_in'):['storage::reallocate(ptr.cast(),old,new,crate::budget::Accounting::Unmetered)'],
-      ('src/storage.rs','reallocate'):['allocate(new,budget)','deallocate(ptr,old,budget)'],
+      ('src/storage.rs','reallocate'):['allocate(new,budget)','deallocate(ptr,old,budget,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())'],
       ('src/vec.rs','resize_storage'):['storage::allocate(new_layout,self.policy.budget())','storage::reallocate(self.ptr.cast(),self.layout(),new_layout,self.policy.budget())'],
       ('src/vec.rs','grow_for_push'):['storage::allocate(new_layout,budget)','storage::reallocate(ptr.cast(),cap.layout(),new_layout,budget)'],
-      ('src/vec.rs','drop'):['storage::deallocate(self.0,self.1,self.2)'],
+      ('src/vec.rs','drop'):['storage::deallocate(self.0,self.1,self.2,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())'],
     }
     storage_seen={}
     for row in rows:

@@ -23,7 +23,17 @@ impl Drop for AllocationGuard<'_> {
     #[inline]
     fn drop(&mut self) {
         // SAFETY: exclusively owned allocation; values are cleaned by the caller.
-        unsafe { storage::deallocate(self.0, self.1, self.2) }
+        unsafe {
+            storage::deallocate(
+                self.0,
+                self.1,
+                self.2,
+                #[cfg(verus_keep_ghost)]
+                &mut vstd::prelude::Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                vstd::prelude::Tracked::assume_new(),
+            )
+        }
     }
 }
 impl<T, P: AllocationPolicy> Box<T, P> {

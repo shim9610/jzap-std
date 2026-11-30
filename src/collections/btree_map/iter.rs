@@ -899,7 +899,17 @@ impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {
         let accounting = self.policy.budget();
         Self::take_state(&mut self.state, back, |n, h| {
             // SAFETY: take_state retires each exhausted unique allocation once.
-            unsafe { crate::storage::deallocate(n.cast(), node::layout::<K, V>(h), accounting) };
+            unsafe {
+                crate::storage::deallocate(
+                    n.cast(),
+                    node::layout::<K, V>(h),
+                    accounting,
+                    #[cfg(verus_keep_ghost)]
+                    &mut vstd::prelude::Tracked::assume_new(),
+                    #[cfg(verus_keep_ghost)]
+                    vstd::prelude::Tracked::assume_new(),
+                )
+            };
         })
     }
     pub(super) fn take_with(

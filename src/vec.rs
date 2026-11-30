@@ -660,7 +660,17 @@ impl<T, P: AllocationPolicy, L: LengthPolicy> Drop for Vec<T, P, L> {
             #[inline]
             fn drop(&mut self) {
                 // SAFETY: owner supplied unique allocation and validated capacity layout.
-                unsafe { storage::deallocate(self.0, self.1, self.2) };
+                unsafe {
+                    storage::deallocate(
+                        self.0,
+                        self.1,
+                        self.2,
+                        #[cfg(verus_keep_ghost)]
+                        &mut vstd::prelude::Tracked::assume_new(),
+                        #[cfg(verus_keep_ghost)]
+                        vstd::prelude::Tracked::assume_new(),
+                    )
+                };
             }
         }
         let _allocation = Allocation(self.ptr.cast(), self.layout(), self.policy.budget());

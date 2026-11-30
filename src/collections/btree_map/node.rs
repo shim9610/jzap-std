@@ -60,7 +60,17 @@ pub(super) fn allocate<K, V, P: AllocationPolicy>(
 /// Unique empty allocation of exactly this kind and policy; no live descendants.
 pub(super) unsafe fn free<K, V, P: AllocationPolicy>(node: Link<K, V>, height: usize, policy: &P) {
     // SAFETY: inherited exact allocation ownership.
-    unsafe { storage::deallocate(node.cast(), layout::<K, V>(height), policy.budget()) };
+    unsafe {
+        storage::deallocate(
+            node.cast(),
+            layout::<K, V>(height),
+            policy.budget(),
+            #[cfg(verus_keep_ghost)]
+            &mut vstd::prelude::Tracked::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            vstd::prelude::Tracked::assume_new(),
+        )
+    };
 }
 /// # Safety
 /// Node is live and its header initialized. Does not borrow payload slots.

@@ -598,7 +598,17 @@ impl<T, P: AllocationPolicy, L: LengthPolicy> Drop for VecDeque<T, P, L> {
         impl Drop for Allocation<'_> {
             fn drop(&mut self) {
                 // SAFETY: unique matching global allocation and accounting transferred by the owner.
-                unsafe { storage::deallocate(self.0, self.1, self.2) }
+                unsafe {
+                    storage::deallocate(
+                        self.0,
+                        self.1,
+                        self.2,
+                        #[cfg(verus_keep_ghost)]
+                        &mut vstd::prelude::Tracked::assume_new(),
+                        #[cfg(verus_keep_ghost)]
+                        vstd::prelude::Tracked::assume_new(),
+                    )
+                }
             }
         }
         let _allocation = Allocation(self.ptr.cast(), self.cap.layout(), self.policy.budget());

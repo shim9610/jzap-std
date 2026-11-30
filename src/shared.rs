@@ -104,7 +104,15 @@ impl<C: Counter, P: SharedPolicy> Drop for Allocation<C, P> {
                 .cast::<Control<C, P, ()>>()
                 .as_ptr()
                 .drop_in_place();
-            crate::storage::deallocate(self.ptr, self.layout, policy.budget());
+            crate::storage::deallocate(
+                self.ptr,
+                self.layout,
+                policy.budget(),
+                #[cfg(verus_keep_ghost)]
+                &mut vstd::prelude::Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                vstd::prelude::Tracked::assume_new(),
+            );
         }
     }
 }

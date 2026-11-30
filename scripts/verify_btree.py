@@ -163,7 +163,7 @@ def main():
             ('delete-right-arguments','main','geometry::consider_right(i, pn)','geometry::consider_right(1, pn)'),
             ('parent-edge-identity','node','edge(node, i).write(child);','edge(node, 0).write(child);'),
             ('iterator-free-kind','iter','node::layout::<K, V>(h)','node::layout::<K, V>(0)'),
-            ('free-kind','node','storage::deallocate(node.cast(), layout::<K, V>(height), policy.budget())','storage::deallocate(node.cast(), layout::<K, V>(0), policy.budget())'),
+            ('free-kind','node','storage::deallocate(\n            node.cast(),\n            layout::<K, V>(height),\n            policy.budget(),','storage::deallocate(\n            node.cast(),\n            layout::<K, V>(0),\n            policy.budget(),'),
             ('tracked-cursor','main','if t.node == c.node && t.index() > c.index() { t.set_index(sub(t.index(), 1)); }','if t.node == c.node && t.index() > c.index() { t.set_index(add(t.index(), 1)); }'),
             ('unknown-intrinsic','node','edge(node, i).write(child);','core::arch::asm!(""); edge(node, i).write(child);'),
             ('append-reallocates-after-commit','bulk','let mut pool = Pool::<_, _, _, false> {','let mut pool = Pool::<_, _, _, true> {'),

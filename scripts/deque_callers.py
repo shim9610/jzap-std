@@ -11,7 +11,7 @@ BODIES={
  ('deque/iter.rs', '', 'fn fold<B, F: FnMut(B, T) -> B>(mut self'):
   "structRetire<'a,T,P:AllocationPolicy,L:LengthPolicy>{owner:&'amutVecDeque<T,P,L>,consumed:usize,}impl<T,P:AllocationPolicy,L:LengthPolicy>DropforRetire<'_,T,P,L>{fndrop(&mutself){ifself.consumed!=0{self.owner.len=Checked::new(sub(self.owner.len(),self.consumed));ifmem::size_of::<T>()!=0{self.owner.head=Checked::new(geometry::physical(self.owner.head.get(),self.consumed,self.owner.capacity(),))}}}}letmutguard=Retire{owner:&mutself.owner,consumed:0,};let(a,b)=guard.owner.as_slices();letcount=&mutguard.consumed;letmutconsume=|acc,value:&T|{*count=add(*count,1);f(acc,unsafe{ptr::read(value)})};letvalue=a.iter().fold(initial,&mutconsume);b.iter().fold(value,consume)",
  ('deque.rs', "impl Drop for Allocation<'_> {", 'fn drop('):
-  'unsafe{storage::deallocate(self.0,self.1,self.2)}',
+  'unsafe{storage::deallocate(self.0,self.1,self.2,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new(),)}',
  ('deque.rs', '', 'pub fn into_vec('):
   'self.normalize();letowner=mem::ManuallyDrop::new(self);unsafe{Vec::from_raw_parts(owner.ptr,owner.len(),owner.capacity(),ptr::read(&owner.policy),owner.limit,)}',
  ('deque.rs', '', 'pub fn try_from_std_in('):
@@ -59,7 +59,7 @@ BODIES={
  ('deque.rs', '', 'pub fn try_reserve_exact('):
   'ifadditional>sub(self.capacity(),self.len()){self.grow(additional,true)?}Ok(())',
  ('deque.rs', 'Drop for VecDeque<T, P, L> {', 'fn drop('):
-  "structAllocation<'a>(NonNull<u8>,core::alloc::Layout,Accounting<'a>);implDropforAllocation<'_>{fndrop(&mutself){unsafe{storage::deallocate(self.0,self.1,self.2)}}}let_allocation=Allocation(self.ptr.cast(),self.cap.layout(),self.policy.budget());if!mem::needs_drop::<T>(){return;}let(a,b)=geometry::split(self.head.get(),self.len(),self.capacity());structTail<T>(*mut[T]);impl<T>DropforTail<T>{fndrop(&mutself){unsafe{ptr::drop_in_place(self.0)}}}let_tail=Tail(ptr::slice_from_raw_parts_mut(self.ptr.as_ptr(),b));unsafe{ptr::drop_in_place(ptr::slice_from_raw_parts_mut(self.ptr.as_ptr().add(self.head.get()),a,))}",
+  "structAllocation<'a>(NonNull<u8>,core::alloc::Layout,Accounting<'a>);implDropforAllocation<'_>{fndrop(&mutself){unsafe{storage::deallocate(self.0,self.1,self.2,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new(),)}}}let_allocation=Allocation(self.ptr.cast(),self.cap.layout(),self.policy.budget());if!mem::needs_drop::<T>(){return;}let(a,b)=geometry::split(self.head.get(),self.len(),self.capacity());structTail<T>(*mut[T]);impl<T>DropforTail<T>{fndrop(&mutself){unsafe{ptr::drop_in_place(self.0)}}}let_tail=Tail(ptr::slice_from_raw_parts_mut(self.ptr.as_ptr(),b));unsafe{ptr::drop_in_place(ptr::slice_from_raw_parts_mut(self.ptr.as_ptr().add(self.head.get()),a,))}",
  ('deque/edit.rs', '', 'unsafe fn copy_ring('):
   'ifmem::size_of::<T>()==0||count==0||src==dst{return;}letcap=self.capacity();letp=self.ptr.as_ptr();ifbackward{src=geometry::physical(src,count,cap);dst=geometry::physical(dst,count,cap);whilecount!=0{let(chunk,next_src,next_dst,left)=geometry::backward_chunk(src,dst,count,cap);src=next_src;dst=next_dst;unsafe{ptr::copy(p.add(src),p.add(dst),chunk)};count=left;}}else{whilecount!=0{let(chunk,next_src,next_dst,left)=geometry::forward_chunk(src,dst,count,cap);unsafe{ptr::copy(p.add(src),p.add(dst),chunk)};count=left;src=next_src;dst=next_dst;}}',
  ('deque/edit.rs', '', 'pub fn swap('):

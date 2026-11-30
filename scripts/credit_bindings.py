@@ -25,6 +25,7 @@ def check(root):
                         (release,['alloc::alloc::dealloc(ptr.as_ptr(), layout)','budget.release(\n        layout.size(),'])]:
         indexes=[body.rindex(x) if x.startswith('Ok(') else body.index(x) for x in tokens];assert indexes==sorted(indexes)
     assert 'if old.size() == new.size()' in resize and 'let result = allocate(new, budget)?;' in resize
-    assert 'deallocate(ptr, old, budget)' in resize
+    # The cfg(verus_keep_ghost) arguments exist only in the Verus build.
+    assert 'deallocate(\n                ptr,\n                old,\n                budget,\n                #[cfg(verus_keep_ghost)]\n                &mut vstd::prelude::Tracked::assume_new(),\n                #[cfg(verus_keep_ghost)]\n                vstd::prelude::Tracked::assume_new(),\n            )' in resize
     return dict(kind='budget/storage identity and ordering audit',
                 numeric='src/budget_numeric.rs', caller_contract='actual Rust Kani plus direct numeric dual specifications')

@@ -1,6 +1,10 @@
 //! The only product allocation boundary; no OOM handler or infallible allocator API.
+#[cfg(verus_keep_ghost)]
+use crate::budget::ledger_ghost::{LedgerGhost, Token};
 use crate::{Error, budget::Accounting};
 use core::{alloc::Layout, ptr::NonNull};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 #[inline]
 pub(crate) fn allocate(layout: Layout, budget: Accounting<'_>) -> Result<NonNull<u8>, Error> {
     allocate_impl(layout, budget, false)
@@ -44,8 +48,23 @@ fn allocate_impl(
     Ok(ptr)
 }
 /// SAFETY: ptr is exclusively owned and was allocated with this exact layout/budget.
+// Verification build: the caller hands over the charge token of exactly
+// `layout.size()` bytes in the ledger `budget` names. `Layout::size`,
+// `NonNull::as_ptr` and `dealloc` are the trusted entries of
+// tools/direct-verus/std-specs.rs; the allocation ownership stays the Rust
+// safety contract above and is not checked by Verus.
 #[inline]
-pub(crate) unsafe fn deallocate(ptr: NonNull<u8>, layout: Layout, budget: Accounting<'_>) {
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires budget.charged_by(old(g)@, token@, jzap_verus_std_specs::layout_size(layout)),
+))]
+pub(crate) unsafe fn deallocate(
+    ptr: NonNull<u8>,
+    layout: Layout,
+    budget: Accounting<'_>,
+    #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+    #[cfg(verus_keep_ghost)] token: Tracked<Token>,
+) {
     if layout.size() != 0 {
         // SAFETY: inherited allocation ownership and exact layout from caller.
         unsafe {
@@ -55,9 +74,9 @@ pub(crate) unsafe fn deallocate(ptr: NonNull<u8>, layout: Layout, budget: Accoun
     budget.release(
         layout.size(),
         #[cfg(verus_keep_ghost)]
-        &mut vstd::prelude::Tracked::assume_new(),
+        g,
         #[cfg(verus_keep_ghost)]
-        vstd::prelude::Tracked::assume_new(),
+        token,
     );
 }
 
@@ -83,7 +102,17 @@ pub(crate) unsafe fn reallocate(
     if old.size() == 0 || new.size() == 0 {
         let result = allocate(new, budget)?;
         // SAFETY: no initialized bytes require preservation in either zero-size case.
-        unsafe { deallocate(ptr, old, budget) };
+        unsafe {
+            deallocate(
+                ptr,
+                old,
+                budget,
+                #[cfg(verus_keep_ghost)]
+                &mut vstd::prelude::Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                vstd::prelude::Tracked::assume_new(),
+            )
+        };
         return Ok(result);
     }
     let reservation = budget.reserve(new.size())?;

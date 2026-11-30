@@ -260,6 +260,12 @@ ROW_BASES = {
                               # verified with the charge token as a cfg-only ghost parameter; its seven
                               # bare-count callers are not verified and pass Tracked::assume_new().
                               ('src/budget.rs', 'Accounting', 'release'): 'direct-source'},
+    # storage::deallocate (issue #16 unit 2, 2026-11-30): verified with the charge
+    # token as a cfg-only ghost parameter over the owner-approved std entries of
+    # tools/direct-verus/std-specs.rs (Layout, NonNull, Layout::size, NonNull::as_ptr,
+    # alloc::alloc::dealloc). A free function: its impl is ''. Its callers are not
+    # verified and pass Tracked::assume_new(); their rows stay stated.
+    'released_credit': {('src/storage.rs', '', 'deallocate'): 'direct-source'},
 }
 ROW_BASIS_TARGET = 'direct:' + PINNED_DROP_TARGET
 CONCURRENT_TARGET = 'direct:concurrent-budget'
@@ -297,7 +303,8 @@ def _functions(text):
         # The attributes of this fn: back to the end of the previous method or
         # the header of its impl block (a specification may hold braces).
         line = text.rfind('\n', 0, m.start())
-        cut = max(text.rfind('\n    }\n', 0, line), at if at is not None else 0)
+        # A free function's attributes start after the previous item's closing brace.
+        cut = max(text.rfind('\n    }\n', 0, line), text.rfind('\n}\n', 0, line), at if at is not None else 0)
         out.append((owner, m.group(1), m.start(), text[cut:m.start()], at))
     return out
 
@@ -326,6 +333,7 @@ def _verified_function(text, owner, name, body=None):
     """The fn `name` of `owner` carries its own verus_spec and is under verus_verify.
 
     `body` (whitespace removed) selects one of several functions of that name."""
+    owner = owner or None  # '' names a free function (no impl)
     found = [row for row in _functions(text) if (row[0], row[1]) == (owner, name)]
     if body is not None:
         def own_body(row):
@@ -336,7 +344,7 @@ def _verified_function(text, owner, name, body=None):
     _, _, head, segment, at = found[0]
     assert 'verus_spec(' in segment, ('no verus_spec on the enclosing function', owner, name)
     # The impl's own attributes: the lines just above its header.
-    above = text[max(0, text.rfind('}\n', 0, at)):at]
+    above = text[max(0, text.rfind('}\n', 0, at)):at] if at is not None else ''
     assert 'verus_verify' in segment or 'verus_verify' in above, ('enclosing function is not verus_verify', owner, name)
     for word in ('external_body', 'external_fn_specification', 'assume_specification', 'verifier::external'):
         assert word not in segment, ('trusted enclosing function', owner, name, word)

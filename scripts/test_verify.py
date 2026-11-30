@@ -1513,7 +1513,7 @@ class LedgerBasisTests(unittest.TestCase):
         (Path(tmp)/'src/budget').mkdir(parents=True)
         (Path(tmp)/'src/budget.rs').write_text(text)
         for rel in ('src/budget/ledger_cell.rs','src/budget/ledger_ghost.rs','tools/verifast/proofs/budget/verified/budget/ledger_cell.rs',
-                    'src/budget/concurrent.rs','src/budget/concurrent/ledger_atomic.rs'):
+                    'src/budget/concurrent.rs','src/budget/concurrent/ledger_atomic.rs','src/storage.rs'):
             (Path(tmp)/rel).parent.mkdir(parents=True,exist_ok=True)
             (Path(tmp)/rel).write_text((ROOT/rel).read_text())
         if cell is not None:(Path(tmp)/'src/budget/ledger_cell.rs').write_text(cell)
@@ -1657,6 +1657,48 @@ class LedgerBasisTests(unittest.TestCase):
         from unittest.mock import patch
         with patch.dict(self.ps.ROW_BASES,{'ledger_release':{('src/budget/ledger_cell.rs','LedgerCell','fmt','{f.write_str("LedgerCell")}'):self.ps.INSTANTIATED}}):
             with self.assertRaisesRegex(AssertionError,'only the real-build Debug body'):self.ps.check_row_bases(ROOT)
+
+    def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):
+        """storage::deallocate callers pass cfg(verus_keep_ghost) ghost tokens inside unsafe blocks."""
+        import copy,json,subprocess
+        from scanner_tools import scanner
+        from caller_bindings import audit_operations
+        rows=json.loads(subprocess.check_output([str(scanner('unsafe_sites')),'src/boxed.rs','src/storage.rs','src/vec.rs'],cwd=ROOT,text=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            audit_operations(rows,Path(tmp))
+            hits=[r for r in rows if 'assume_new' in r.get('expression','')]
+            self.assertEqual(sorted((r['file'],r['function']) for r in hits),[('src/boxed.rs','drop'),('src/storage.rs','reallocate'),('src/vec.rs','drop')])
+            bad=copy.deepcopy(rows)
+            row=next(r for r in bad if 'assume_new' in r.get('expression',''))
+            cut=row['expression'].rfind('# [cfg (verus_keep_ghost)]')
+            row['expression']=row['expression'][:cut]+row['expression'][cut+len('# [cfg (verus_keep_ghost)]'):]
+            with self.assertRaisesRegex(AssertionError,'outside a cfg\\(verus_keep_ghost\\) argument'):audit_operations(bad,Path(tmp))
+
+    def test_deallocate_rows_move_and_its_callers_stay_stated(self):
+        """storage::deallocate (2026-11-30): direct-source; its unverified callers stay stated."""
+        ps=self.ps
+        verified={'released_credit','reallocation_credit',ps.ROW_BASIS_TARGET}
+        s='src/storage.rs'
+        cases=[('released_credit',dict(file=s,context='',function='deallocate',expression='unsafe { alloc :: alloc :: dealloc (ptr . as_ptr () , layout) ; }'),ps.PROVED),
+               ('released_credit',dict(file=s,context='',function='deallocate',expression='budget . release (layout . size () , # [cfg (verus_keep_ghost)] g , # [cfg (verus_keep_ghost)] token ,)'),ps.PROVED),
+               ('released_credit',dict(file=s,context='',function='reallocate',expression='deallocate (ptr , old , budget)'),ps.STATED_NOT_PROVED),
+               ('released_credit',dict(file='src/boxed.rs',context="AllocationGuard < '_ >",function='drop',expression=''),ps.STATED_NOT_PROVED),
+               ('reallocation_credit',dict(file=s,context='',function='reallocate',expression=''),ps.STATED_NOT_PROVED)]
+        for contract,site,expected in cases:
+            self.assertEqual(ps.disposition(contract,verified,None,site),expected,(contract,site))
+            self.assertEqual(ps.disposition(contract,verified-{ps.ROW_BASIS_TARGET},None,site),ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.check_row_bases(ROOT,[(s_,c) for c,s_,_ in cases],verified)['released_credit'],{'direct-source':2})
+        # deallocate without its verus_spec (or without verus_verify) is refused.
+        source=(ROOT/'src/storage.rs').read_text()
+        spec='#[cfg_attr(verus_keep_ghost, verus_spec(\n    requires budget.charged_by('
+        verify='#[cfg_attr(verus_keep_ghost, verus_verify)]\n#[cfg_attr(verus_keep_ghost, verus_spec(\n    requires budget.charged_by('
+        for name,old,new,message in [('no verus_spec',spec,'#[cfg_attr(verus_keep_ghost, verus_spec_removed(\n    requires budget.charged_by(','no verus_spec'),
+                                     ('no verus_verify',verify,'#[cfg_attr(verus_keep_ghost, verus_spec(\n    requires budget.charged_by(','not verus_verify')]:
+            self.assertEqual(source.count(old),1,name)
+            with tempfile.TemporaryDirectory() as tmp:
+                root=self.tree(tmp,self.source)
+                (root/'src/storage.rs').write_text(source.replace(old,new))
+                with self.assertRaisesRegex(AssertionError,message,msg=name):ps.check_row_bases(root)
 
     def test_budget_numeric_bases(self):
         ps=self.ps

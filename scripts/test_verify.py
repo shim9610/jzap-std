@@ -1509,16 +1509,19 @@ class LedgerBasisTests(unittest.TestCase):
         self.ps=premise_status
         self.source=(ROOT/'src/budget.rs').read_text()
 
-    def tree(self,tmp,text,cell=None,atomic=None,concurrent=None):
+    def tree(self,tmp,text,cell=None,atomic=None,concurrent=None,owned=None,owned_proofs=None):
         (Path(tmp)/'src/budget').mkdir(parents=True)
         (Path(tmp)/'src/budget.rs').write_text(text)
         for rel in ('src/budget/ledger_cell.rs','src/budget/ledger_ghost.rs','tools/verifast/proofs/budget/verified/budget/ledger_cell.rs',
-                    'src/budget/concurrent.rs','src/budget/concurrent/ledger_atomic.rs','src/storage.rs'):
+                    'src/budget/concurrent.rs','src/budget/concurrent/ledger_atomic.rs','src/storage.rs',
+                    'src/budget/owned.rs','src/budget/owned_proofs.rs'):
             (Path(tmp)/rel).parent.mkdir(parents=True,exist_ok=True)
             (Path(tmp)/rel).write_text((ROOT/rel).read_text())
         if cell is not None:(Path(tmp)/'src/budget/ledger_cell.rs').write_text(cell)
         if atomic is not None:(Path(tmp)/'src/budget/concurrent/ledger_atomic.rs').write_text(atomic)
         if concurrent is not None:(Path(tmp)/'src/budget/concurrent.rs').write_text(concurrent)
+        if owned is not None:(Path(tmp)/'src/budget/owned.rs').write_text(owned)
+        if owned_proofs is not None:(Path(tmp)/'src/budget/owned_proofs.rs').write_text(owned_proofs)
         return Path(tmp)
 
     def site(self,context,function,file='src/budget.rs'):
@@ -1692,6 +1695,53 @@ class LedgerBasisTests(unittest.TestCase):
         text=(ROOT/'scripts/source_certificate.py').read_text()
         self.assertIn("verified|={'kani-control:'+c['name'] for c in budget_native['controls'] if c['detected']}",text)
         self.assertIn('instantiated_kani_method_rows',text)
+
+    def test_policy_spec_pin_refuses_each_defect(self):
+        """Condition (c) (third set of decisions of 2026-11-30): the determinism of budget, pinned."""
+        import policy_spec as pol
+        ps=self.ps
+        report=pol.check(ROOT)
+        self.assertEqual([r['operation'] for r in report['clauses']],['OwnedBudget::budget','OwnedConcurrentBudget::budget'])
+        self.assertEqual(report['harnesses'],sorted(ps.ROW_KANI['src/budget/owned.rs']['harnesses']))
+        self.assertEqual(ps.ROW_KANI['src/budget/owned.rs']['control'],'owned-budget-changed')
+        owned=(ROOT/'src/budget/owned.rs').read_text();proofs=(ROOT/'src/budget/owned_proofs.rs').read_text()
+        def swap(text,old,new):
+            self.assertEqual(text.count(old),1,old)
+            return text.replace(old,new)
+        defects={
+            'changed budget body':(dict(owned=swap(owned,'        Accounting::Local(self.ledger())\n','        Accounting::Unmetered\n')),'policy method changed'),
+            'changed ledger getter':(dict(owned=swap(owned,'    pub fn ledger(&self) -> &MemoryBudget {\n        self.inner.as_ref()','    pub fn ledger(&self) -> &MemoryBudget {\n        &*self.inner')),'policy method changed'),
+            'a new writer of inner':(dict(owned=swap(owned,'    #[inline]\n    pub fn ledger(&self) -> &MemoryBudget {','    pub fn reset(&mut self, other: Self) {\n        self.inner = other.inner;\n    }\n    #[inline]\n    pub fn ledger(&self) -> &MemoryBudget {')),'inner'),
+            'weakened assertion':(dict(owned_proofs=swap(proofs,'assert!(matches!(second, Accounting::Local(b) if core::ptr::eq(b, policy.ledger())));','assert!(matches!(second, Accounting::Local(_)));')),'assertions changed'),
+            'restricted input':(dict(owned_proofs=swap(proofs,'fn concurrent_budget_names_one_ledger_on_every_call() {\n    let ledger = ConcurrentMemoryBudget::new(kani::any());','fn concurrent_budget_names_one_ledger_on_every_call() {\n    let limit: usize = kani::any();\n    kani::assume(limit < 8);\n    let ledger = ConcurrentMemoryBudget::new(limit);')),'restricts its inputs'),
+            'removed cover':(dict(owned_proofs=swap(proofs,'    match OwnedBudget::try_new(kani::any()) {\n        Ok(policy) => {\n            kani::cover!(true, "policy built");\n','    match OwnedBudget::try_new(kani::any()) {\n        Ok(policy) => {\n')),'cover changed'),
+        }
+        for name,(files,message) in defects.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                root=self.tree(tmp,self.source,**files)
+                with self.assertRaisesRegex(AssertionError,message,msg=name):pol.check(root)
+                with self.assertRaisesRegex(AssertionError,message,msg=name):ps.check_row_bases(root)
+        # A new policy type outside the sealed list.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=self.tree(tmp,swap(self.source,'    impl Sealed for super::Unmetered {}\n','    impl Sealed for super::Unmetered {}\n    impl Sealed for u8 {}\n'))
+            with self.assertRaisesRegex(AssertionError,'Sealed implementations changed'):pol.check(root)
+        # The basis admits exactly the two owning policies' budget methods.
+        from unittest.mock import patch
+        for key in (('src/budget/owned.rs','OwnedBudget','budget'),('src/budget/owned.rs','OwnedConcurrentBudget','budget')):
+            with patch.dict(ps.ROW_BASES,{'ledger_release':{key:ps.METHOD_KANI}}):ps.check_row_bases(ROOT)
+        for key in (('src/budget/owned.rs','OwnedBudget','limit'),('src/budget/owned.rs','OwnedBudget','reserve'),('src/budget.rs','Budget','budget')):
+            with patch.dict(ps.ROW_BASES,{'ledger_release':{key:ps.METHOD_KANI}}):
+                with self.assertRaisesRegex(AssertionError,'instantiated-kani@method row',msg=key):ps.check_row_bases(ROOT)
+        with patch.dict(ps.ROW_KANI,{'src/budget/owned.rs':dict(ps.ROW_KANI['src/budget/owned.rs'],control='ledger-cell-get-changed')}):
+            with self.assertRaisesRegex(AssertionError,'not the pinned body mutation'):ps.check_row_bases(ROOT)
+        # Condition (c) holds only with every harness and the control verified.
+        names={'kani:'+h for h in pol.harness_names()}
+        self.assertTrue(ps.policy_determinism(names|{'kani-control:owned-budget-changed'}))
+        self.assertFalse(ps.policy_determinism(names))
+        for h in names:self.assertFalse(ps.policy_determinism(names-{h}|{'kani-control:owned-budget-changed'}))
+        text=(ROOT/'scripts/verify_budget_native.py').read_text()
+        self.assertIn('covers_satisfied(text, determinism[\'covered\'])',text)
+        self.assertIn("controls.append(dict(name=policy_spec.CONTROL, detected=True, harness=owned_harness))",text)
 
     def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):
         """storage::deallocate callers pass cfg(verus_keep_ghost) ghost tokens inside unsafe blocks."""

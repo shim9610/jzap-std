@@ -138,3 +138,7 @@ impl AllocationPolicy for OwnedConcurrentBudget {
         Accounting::Concurrent(self.ledger())
     }
 }
+
+#[cfg(kani)]
+#[path = "owned_proofs.rs"]
+mod proofs;

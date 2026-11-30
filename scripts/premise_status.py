@@ -53,7 +53,10 @@ that day on the LedgerCell rows):
   whose actual-Rust Kani harness checks it over every input of the listed
   instantiation (no ``kani::assume``, every input ``kani::any()``), with the
   specification pinned against the Verus form by scripts/ledger_cell_spec.py,
-  and the body-mutation control of ``ROW_KANI`` detected. It is a per-method
+  and the body-mutation control of ``ROW_KANI`` detected. Since the third set of
+  owner decisions of 2026-11-30 it also admits exactly ``OwnedBudget::budget``
+  and ``OwnedConcurrentBudget::budget`` (scripts/policy_spec.py, ``METHOD_SPECS``),
+  the fact (c) of pinned-ownership-induction. It is a per-method
   functional proof, not an owner invariant with an inductive closure, and is
   never merged into ``instantiated-kani``. Reported under its own name.
 
@@ -303,7 +306,54 @@ ROW_KANI = {
                    'budget::ledger_cell::proofs::ledger_cell_set_stores_every_word_and_leaves_other_cells',
                    'budget::ledger_cell::proofs::ledger_cell_debug_reads_without_writing'),
         control='ledger-cell-get-changed'),
+    # Issue #16 unit 2, third set of owner decisions of 2026-11-30: exactly the two
+    # owning policies' budget methods (non-generic), their determinism pinned by
+    # scripts/policy_spec.py. No certificate row is in this file; the admission is
+    # the fact (c) of pinned-ownership-induction.
+    'src/budget/owned.rs': dict(
+        instantiation='OwnedBudget and OwnedConcurrentBudget (non-generic), every limit, a ledger transition and a '
+                      'try_clone between the two calls',
+        harnesses=('budget::owned::proofs::owned_budget_names_one_ledger_on_every_call',
+                   'budget::owned::proofs::owned_concurrent_budget_names_one_ledger_on_every_call'),
+        control='owned-budget-changed'),
 }
+# The pinning check of each instantiated-kani@method file (module of scripts/).
+METHOD_SPECS = {'src/budget/ledger_cell.rs': 'ledger_cell_spec', 'src/budget/owned.rs': 'policy_spec'}
+
+
+def method_spec(file):
+    import importlib
+    assert file in METHOD_SPECS, ('instantiated-kani@method row outside ROW_KANI', file)
+    return importlib.import_module(METHOD_SPECS[file])
+
+
+def method_admits(spec, report, owner, name):
+    """The pinned specification has a clause for this (type, method)."""
+    if hasattr(spec, 'METHODS'):
+        return (owner, name) in spec.METHODS
+    return owner == spec.TYPE and name in {row['operation'] for row in report['clauses']}
+
+
+def check_method_kani(root):
+    """Every ROW_KANI entry matches its pinned specification: harnesses and control."""
+    assert set(ROW_KANI) == set(METHOD_SPECS), ('ROW_KANI files differ from the pinned specifications', sorted(ROW_KANI))
+    out = {}
+    for file, row in ROW_KANI.items():
+        spec = method_spec(file)
+        report = spec.check(root)
+        assert file == spec.SOURCE, ('instantiated-kani@method row outside ROW_KANI', file)
+        assert sorted(row['harnesses']) == report['harnesses'], ('ROW_KANI harnesses differ from the pinned clauses', file)
+        assert row.get('control') == spec.CONTROL, ('ROW_KANI control is not the pinned body mutation', file)
+        out[file] = report
+    return out
+
+
+def policy_determinism(verified):
+    """Condition (c) of pinned-ownership-induction: every determinism harness of
+    scripts/policy_spec.py and the body-mutation control are in the verified set."""
+    import policy_spec
+    return all('kani:' + h in verified for h in policy_spec.harness_names()) \
+        and 'kani-control:' + policy_spec.CONTROL in verified
 _IMPL = re.compile(r"(?m)^impl\b[^{]*\{")
 
 
@@ -448,15 +498,15 @@ def check_row_bases(root, rows=(), verified=()):
             text = texts.setdefault(file, (root / file).read_text())
             assert basis != INSTANTIATED, ('instantiated-kani is an owner-closure basis, not a row basis', contract, key)
             if basis == METHOD_KANI:
-                import ledger_cell_spec
-                assert file in ROW_KANI and file == ledger_cell_spec.SOURCE, ('instantiated-kani@method row outside ROW_KANI', contract, key)
-                report = ledger_cell_spec.check(root)
+                assert file in ROW_KANI and file in METHOD_SPECS, ('instantiated-kani@method row outside ROW_KANI', contract, key)
+                spec = method_spec(file)
+                report = spec.check(root)
+                assert file == spec.SOURCE, ('instantiated-kani@method row outside ROW_KANI', contract, key)
                 assert sorted(ROW_KANI[file]['harnesses']) == report['harnesses'], ('ROW_KANI harnesses differ from the pinned clauses', key)
-                assert ROW_KANI[file].get('control') == ledger_cell_spec.CONTROL, ('ROW_KANI control is not the pinned body mutation', key)
-                assert owner == ledger_cell_spec.TYPE and name in {row['operation'] for row in report['clauses']}, \
-                    ('instantiated-kani@method row without a pinned clause', key)
+                assert ROW_KANI[file].get('control') == spec.CONTROL, ('ROW_KANI control is not the pinned body mutation', key)
+                assert method_admits(spec, report, owner, name), ('instantiated-kani@method row without a pinned clause', key)
                 if name == 'fmt':
-                    assert len(key) == 4 and key[3] == ledger_cell_spec.REAL_BUILD['fmt'].split('Result', 1)[1], \
+                    assert len(key) == 4 and key[3] == spec.REAL_BUILD['fmt'].split('Result', 1)[1], \
                         ('only the real-build Debug body is covered', key)
                 continue
             if basis == RELAXED:
@@ -470,6 +520,7 @@ def check_row_bases(root, rows=(), verified=()):
                 _verified_function(text, owner, name, key[3] if len(key) == 4 else None)
             else:
                 assert basis == PINNED_DROP and name == 'drop' and owner in pinned, ('unpinned Drop row', contract, owner)
+    check_method_kani(root)
     used = {}
     for site, contract in rows:
         basis = row_basis(contract, site, verified)

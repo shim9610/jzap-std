@@ -609,10 +609,10 @@ def main():
     source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
     counts=obligation_counts(source_obligations)
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.
-    from premise_status import METHOD_KANI,PINNED_DROP_FACT,ROW_KANI,RELAXED_FACT
+    from premise_status import METHOD_KANI,METHOD_SPECS,PINNED_DROP_FACT,ROW_KANI,RELAXED_FACT
     row_bases=dict(rows=check_row_bases(ROOT,[(row['site'],row['contract']) for row in source_obligations],verified),
                    budget_numeric_callers=check_verified_callers(ROOT),pinned_drop_model=PINNED_DROP_FACT,relaxed_projection=RELAXED_FACT,
-                   instantiated_kani_method_rows={f:dict(v,basis=METHOD_KANI,harnesses=list(v['harnesses']),note='per-method actual-Rust Kani for the named instantiation, spec pinned by scripts/ledger_cell_spec.py, body-mutation control detected; not an owner closure and not a solver proof for every T') for f,v in ROW_KANI.items()})
+                   instantiated_kani_method_rows={f:dict(v,basis=METHOD_KANI,harnesses=list(v['harnesses']),note=f'per-method actual-Rust Kani for the named instantiation, spec pinned by scripts/{METHOD_SPECS[f]}.py, body-mutation control detected; not an owner closure and not a solver proof for every T') for f,v in ROW_KANI.items()})
     # A row whose premise is only stated is open: the certificate is complete
     # only when no row is premise-stated-not-proved or unproved. Rows of the
     # approved named bases do not block and are reported under their own names.

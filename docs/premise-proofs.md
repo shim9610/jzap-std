@@ -5638,3 +5638,96 @@ owners are not started.
 | 2 | For the ledger sum, cite the direct product-source Verus proofs (targets `local-budget` and `concurrent-budget`: the ledger word equals the sum of the live tokens and is at most the limit) instead of the `owner-credit` projection wherever that suffices; a row that still needs the projection stays stated | Rule text revised: the projection is no longer cited by the basis; (b) and (c) need only the direct targets for the ledger sum |
 | 3 | The scanner that pins the writer set is the same mechanism the existing `instantiated-kani` owner closure uses; keep it as that and state this in the rule text | Stated in the rule text |
 | 4 | Do not change completion handling of any other basis; continue the plan otherwise unchanged | Recorded |
+
+### Step 2: policy determinism by `instantiated-kani@method` (2026-11-30)
+
+Condition (c) of `pinned-ownership-induction`, decision 1 of the third set.
+
+**Harnesses** (`src/budget/owned_proofs.rs`, `#[cfg(kani)]` module of
+`src/budget/owned.rs`; run by `scripts/verify_budget_native.py`): six
+actual-Rust Kani harnesses on the real `budget` methods. Each calls `budget`
+twice on one policy value with, between the calls, a ledger transition (a
+reservation over an arbitrary byte count that is cancelled, committed and
+dropped, or committed and retained) and, where the policy has one, a
+`try_clone`; it asserts the same `Accounting` variant with the same pointer
+(`core::ptr::eq`), and for the owning policies equality with `ledger()`.
+Inputs are `kani::any()` (limits, byte counts, branch choices); no
+`kani::assume`. Harnesses that pass through a fallible construction
+(`OwnedBudget::try_new`, `OwnedConcurrentBudget::try_new`) carry a
+`kani::cover!` on that path, and `verify_budget_native.py` requires every cover
+property of them satisfied.
+
+| Harness | Policy | Basis use |
+| --- | --- | --- |
+| `owned_budget_names_one_ledger_on_every_call` | `OwnedBudget` | `instantiated-kani@method` (`OwnedBudget::budget`) |
+| `owned_concurrent_budget_names_one_ledger_on_every_call` | `OwnedConcurrentBudget` | `instantiated-kani@method` (`OwnedConcurrentBudget::budget`) |
+| `budget_and_unmetered_name_one_ledger_on_every_call` | `Budget` (both variants), `Unmetered` | fact (c) only |
+| `concurrent_budget_names_one_ledger_on_every_call` | `ConcurrentBudget` | fact (c) only |
+| `reference_policies_name_one_ledger_on_every_call` | `&Budget`, `&OwnedBudget` | fact (c) only |
+| `reference_concurrent_policies_name_one_ledger_on_every_call` | `&ConcurrentBudget`, `&OwnedConcurrentBudget` | fact (c) only |
+
+`&P` is covered for the four listed `P`; `&&P` and `&Unmetered` are not
+separately harnessed (`&P::budget` is the pinned text `P::budget(self)`).
+
+**Pins** (`scripts/policy_spec.py`): the two real methods and the `ledger`
+getters; the writers of the field `inner` (only the `try_new` and `try_clone`
+literals, no `&mut`, assignment, `swap` or `replace`); the four simple
+`budget` implementations; the `Sealed` list of `AllocationPolicy` (six
+implementations, all in the `budget` module, so the policy set is closed);
+the harness set, each harness's assertions (whitespace removed) and its cover
+count; the helper `same`; no `kani::assume`/`any_where` in the module.
+
+**Basis** (`scripts/premise_status.py`): `ROW_KANI['src/budget/owned.rs']`
+with the two `@method` harnesses and the control `owned-budget-changed`;
+`METHOD_SPECS` maps each `ROW_KANI` file to its pinning check;
+`check_method_kani` (called by `check_row_bases`) checks every `ROW_KANI`
+entry against its check; `method_admits` admits exactly `(OwnedBudget,
+budget)` and `(OwnedConcurrentBudget, budget)`; `policy_determinism(verified)`
+is the fact (c) for step 3 (all six harnesses and the control verified). No
+certificate row is in `src/budget/owned.rs`, so no row moves in this step.
+
+**Control** (`verify_budget_native.py --mutations`, isolated from the two
+earlier mutations of the copy): the real `OwnedBudget::budget` returns
+`Accounting::Unmetered`; `owned_budget_names_one_ledger_on_every_call` fails,
+every failure an assertion `matches!` of `src/budget/owned_proofs.rs`.
+Refusal controls (`scripts/test_verify.py`,
+`LedgerBasisTests.test_policy_spec_pin_refuses_each_defect`): a changed
+`budget` body, a changed `ledger` getter, a new writer of `inner`, a weakened
+assertion, a `kani::assume`, a removed cover, a new `Sealed` implementation;
+`@method` on `OwnedBudget::limit`, `OwnedBudget::reserve` and `Budget::budget`
+refused; a `ROW_KANI` control other than the pinned one refused; fact (c)
+false when any harness or the control is missing.
+
+**First failure.** `bash scripts/verify.sh` (quick) failed at `format` on the
+new proof file (rustfmt layout); the file was formatted and the assertion pins
+of `policy_spec.py` now compare balanced `assert!(..)` expressions with
+whitespace removed instead of source lines; the check list was rerun from the
+start.
+
+**Machine code.** Product file touched: `src/budget/owned.rs` (a
+`#[cfg(kani)]` module declaration). Rule F (2) as before (`git archive
+72c1872` and this tree in the same directory): byte-identical by `cmp` for all
+five executables, `codegen_diff.py` 691, 834, 706, 645 and 573 bodies with 0
+differing.
+
+**Checks** (2026-11-30, all fresh on the final tree of this step, run one at a
+time after the formatting fix):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity | five executables byte-identical, 0 differing bodies | 43 s |
+| `python3 scripts/verify_direct_verus.py` (all 34 targets, `--no-cheating`) | PASS; `local-budget` 348, `concurrent-budget` 334 | 6 min 11 s |
+| `scripts/verify_direct_verus.py --target local-budget --mutations` | PASS; 5 controls detected | 59 s |
+| `python3 scripts/verus_std_specs.py --controls` | 13 controls refused | 1 s |
+| `python3 tools/verifast/check.py --offline` | ALL PASSED | 32 s |
+| `scripts/ledger_cell_spec.py`, `scripts/ledger_atomic_spec.py`, `scripts/policy_spec.py` | exit 0 | under 1 s each |
+| `python3 scripts/test_verify.py` | 93 tests, OK | 3 min 10 s |
+| `bash scripts/verify.sh` (quick) | PASS | 4 min 38 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 450 passed, 0 failed; 462 passed, 0 failed | 39 s; 19 s |
+| loom (`tools/shared-loom`, `--test concurrent`, `--cfg jzap_loom --cfg jzap_small_counts`) | 12 passed, 0 failed | 4 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 14 harnesses, 3 controls (`owned-budget-changed` new) | 2 min 47 s |
+| `python3 scripts/verify_shared.py` | PASS, 186 shared source bindings | 57 s |
+| `python3 scripts/verify_wrapping_memory.py --mutations` | exit 0; 53 calls: 30 established, 1 pinned-drop-model, 22 stated (unchanged) | 11 min 43 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0 | 24 min 9 s |
+
+Not run: the full certificate campaign (`scripts/verify_panic_paths.py`).

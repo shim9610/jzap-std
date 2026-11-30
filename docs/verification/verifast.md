@@ -9,10 +9,13 @@ supplementary evidence. They change no disposition in
 Two subset crates are checked: `capacity` (this section up to
 [Scaling limits](#scaling-limits-found-in-the-evaluation-spikes)) and
 `budget`, the issue #16 unit 2 probe of the local budget ledger
-([Budget ledger probe](#budget-ledger-probe-issue-16-unit-2)). The budget
-probe is work in progress: its first step verified, its second step stopped
-at a VeriFast limitation, and since the ledger cell wrapper its port does not
-pass (see [Port to the ledger cell wrapper](#port-to-the-ledger-cell-wrapper-2026-11-30-not-passing)).
+([Budget ledger probe](#budget-ledger-probe-issue-16-unit-2)). Since the
+owner approval of 2026-11-30 the budget proof is narrowed: the ledger
+conservation is proved by the Verus direct target `local-budget`, and VeriFast
+checks the numeric kernels and the real-build `LedgerCell` for every word
+([Scope narrowed](#scope-narrowed-2026-11-30-passing)). Its earlier
+conservation proof, and why its port to the ledger cell wrapper did not pass,
+are kept below as history.
 
 VeriFast is a verification tool dependency only. It is downloaded to a cache
 outside the repository; the product crate, its manifest, lock file and build
@@ -268,7 +271,9 @@ target); 6 of 6 controls rejected. Budget: see
 
 ## Budget ledger probe (issue #16 unit 2)
 
-Status: work in progress, auxiliary, no disposition change. Unit 2 of
+Status: narrowed on 2026-11-30 ([Scope narrowed](#scope-narrowed-2026-11-30-passing));
+the subsections up to the port are the history of the conservation proof that
+it replaced. Auxiliary, no disposition change. Unit 2 of
 [`docs/premise-proofs.md`](../premise-proofs.md#unit-2-budget-ledger)
 stopped because "charge ownership" (every release, commit or cancel moves
 bytes that a live reservation or charge holds) is a conservation invariant
@@ -469,9 +474,81 @@ Making `MemoryBudget::new` unsafe without its value postcondition would get
 past the first error, but that drops the proof that a new budget's ledger
 balances, so it was not done.
 
+### Scope narrowed (2026-11-30): passing
+
+Owner approval of 2026-11-30 (docs/premise-proofs.md, unit 2, "LedgerCell:
+real-build form, and VeriFast narrowed"): VeriFast is kept for what Verus and
+Kani do not cover. The ledger conservation (reserve, commit, cancel and
+release moving exactly the bytes of a live token) is proved on the product
+source by the Verus direct target `local-budget` under `--no-cheating`, so it
+is removed from this proof's scope. This is a transfer of scope, not a hidden
+failure: the port above did not pass (VeriFast 26.10 loses the value of a
+`LedgerCell` field when it rebuilds a `MemoryBudget` value, in
+`MemoryBudget::new` and in `MemoryBudget_share_full`), and its minimal probes
+are local under `target/verification/i16/unit2/dec/vf/` (`mini`, `mini2`,
+`exp` to `exp4`); the ported proof is in the Git history (`bda28dd`,
+`tools/verifast/proofs/budget/verified/budget.rs`).
+
+| Item | Now |
+| --- | --- |
+| `src/budget.rs`, verified side | the desugared product with 8 edits, each putting calls of the then-unsafe `LedgerCell::get`/`set` into an `unsafe` block (`occupied`, `reserved`, `available`, `reserve`, `release` twice, `commit`, the `Reservation` `Drop`); no annotation; every function `skipped-specless`. The `release` signature, the `reserve` lifetime and the `Charge`/`Accounting` call sites are unchanged product text |
+| `src/budget/ledger_cell.rs` | new pin; two dropped ranges (the `cfg(all(kani, not(verus_keep_ghost)))` Kani module and the Verus form); `new`, `get`, `set` verified as before |
+| subset root | the harness `retained_charge_round_trip` removed |
+| verified | `budget_numeric::{pending, reserve, credit, retire}`, `bounded::{wrapping_add, wrapping_sub, wrapping_mul}`, `LedgerCell::{new, get, set}`: 120 statements |
+| not claimed any more | the ledger predicates, the token fractions and every value postcondition of the `MemoryBudget` methods, including `MemoryBudget::new` (`occupied` 0, `available` the limit). That one is claimed by the Verus target (`new` ensures `r.fresh(..)`) |
+
+The real-build `LedgerCell` is now the basis of four certificate rows through
+actual-Rust Kani over every `usize` (premise-proofs, unit 2); the VeriFast
+specifications of `new`, `get` and `set` stay as supplementary evidence over
+the trusted `Cell` overlay, and their postcondition lines are pinned by
+`scripts/ledger_cell_spec.py` to the same clauses.
+
+**The two `Drop` bodies.** Tried: a functional specification of the
+`Reservation` `Drop` body (the value clause of its pinned Verus model). VeriFast
+checks a `Drop::drop` specification against the prototype of `Drop::drop`,
+whose precondition is the type's `own` predicate, and the points-to and the
+no-wrap fact the clause needs are not in an `own` predicate without the
+ledger. Minimal reproduction: [`tools/verifast/repro/drop-functional-spec.rs`](../../tools/verifast/repro/drop-functional-spec.rs)
+(`No matching heap chunks: Reservation_budget<'a>(self, _)`, "Function
+prototype implementation check"). With the ledger in the predicates it is the
+conservation proof above, which stops at the struct rebuild; that route was
+not tried again. Both `Drop` bodies keep the basis `pinned-drop-model`.
+
+Trusted overlay: the `Cell` items are still used (by `LedgerCell`); the
+weakened `mem::forget`, `upcast_usize` and `shared_ref_param_initialized` stay
+in the shared patch but are no longer used by the budget proof.
+
+Controls ([`controls.json`](../../tools/verifast/proofs/budget/controls.json)),
+all 9 rejected:
+
+| Control | Mutation | Rejected by |
+| --- | --- | --- |
+| `verifast-ledger-cell-get-off-by-one` | `get` specified to return the value plus one | VeriFast |
+| `verifast-ledger-cell-set-stores-zero` | `set` stores 0 | VeriFast, refinement checker, edit list |
+| `verifast-credit-spec-unconditional` | `credit` specified as `current + bytes` also where it wraps | VeriFast |
+| `refinement-release-retire-swapped` | the specless `release` credits `occupied` | refinement checker, edit list |
+| `refinement-accounting-release-zero` | `Accounting::release` releases 0 bytes | refinement checker, edit list |
+| `strip-non-comment-edit` | `#[inline(never)]` in the annotations-only `budget_numeric.rs` | comment-strip check, refinement checker |
+| `mir-desugar-changes-behaviour` | the desugared side credits 0 bytes in `Drop for Reservation` | MIR comparison |
+| `autotrait-probe-detects-a-sync-type` | the probe asserts `Error` is not `Sync` | auto-trait probe |
+| `identity-product-changed` | one character added to a copy of `src/budget.rs` | identity check |
+
+The earlier conservation controls (`verifast-release-without-charge`,
+`verifast-commit-adds-one-byte`, `verifast-ledger-invariant-changed`) tested
+the removed scope and are removed with it; their counterparts are the
+`local-budget` controls in premise-proofs ("Ledger proof with real ghost
+parameters", controls).
+
+Run (2026-11-30, working tree of this change, cached archive, fresh unpack):
+`python3 tools/verifast/check.py --offline`: all 20 checks passed, 32 s wall;
+budget: VeriFast 120 statements, 9 of 9 controls rejected; capacity
+unchanged (6 of 6 controls rejected, Kani 4 of 4).
+
 ### Effort to extend, and the owner decision
 
-These are estimates, not measurements.
+Written before the scope narrowing above; item 4 below describes the
+conservation proof that was then in scope. These are estimates, not
+measurements.
 
 | Target | Blocker | Estimate |
 | --- | --- | --- |

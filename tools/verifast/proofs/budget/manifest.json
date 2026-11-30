@@ -1,6 +1,6 @@
 {
   "name": "budget",
-  "description": "Subset crate for the VeriFast proof of the local budget ledger (MemoryBudget, Reservation, Charge): the ledger invariant and byte conservation for every word. Supplementary evidence only; it does not change any certificate disposition.",
+  "description": "Subset crate for the auxiliary VeriFast checks of the local budget ledger module, narrowed on 2026-11-30: the numeric kernels (budget_numeric, bounded wrapping) and the real-build LedgerCell (new, get, set) for every word. The ledger conservation (reserve/commit/release, the token invariant) is outside its scope: it is proved by the Verus direct target local-budget. Supplementary evidence only; it does not change any certificate disposition.",
   "rustc_args": "--edition=2024 --cfg feature=\"alloc\"",
   "verifast_flags": [
     "-skip_specless_fns",
@@ -13,11 +13,6 @@
     "note": "New file, not a product file. Declares the product modules the ledger needs, a stand-in TryClone trait, three negative auto-trait impls (checked by the auto-trait probe) and the retained-charge harness. Used unchanged for both sides."
   },
   "root_functions": [
-    {
-      "name": "retained_charge_round_trip",
-      "class": "verified-harness",
-      "vf_name": "retained_charge_round_trip"
-    },
     {
       "name": "try_clone",
       "class": "skipped-specless",
@@ -270,31 +265,6 @@
         "over": "desugared side of src/budget.rs",
         "edits": [
           {
-            "old": "    pub fn reserve(\n        &self,",
-            "new": "    pub fn reserve<'a>(\n        &'a self,",
-            "reason": "names the elided lifetime, which the safety proof needs"
-          },
-          {
-            "old": "    ) -> Result<Reservation<'_>, Error> {",
-            "new": "    ) -> Result<Reservation<'a>, Error> {",
-            "reason": "names the elided lifetime (result type)"
-          },
-          {
-            "old": "    pub(crate) fn release(\n        &self,",
-            "new": "    pub(crate) unsafe fn release(\n        &self,",
-            "reason": "VeriFast checks every safe function against its semantic type; the bare-count release is correct only when the caller holds a charge of exactly `bytes` in this ledger, which its type cannot express. As an unsafe function it gets that precondition (Charge_valid) and every verified caller must establish it"
-          },
-          {
-            "old": "        self.budget.release(\n            self.bytes,\n            #[cfg(verus_keep_ghost)]\n            &mut Tracked::assume_new(),\n            #[cfg(verus_keep_ghost)]\n            Tracked::assume_new(),\n        );\n",
-            "new": "        unsafe {\n            self.budget.release(\n                self.bytes,\n                #[cfg(verus_keep_ghost)]\n                &mut Tracked::assume_new(),\n                #[cfg(verus_keep_ghost)]\n                Tracked::assume_new(),\n            )\n        };\n",
-            "reason": "Charge::drop calls the now unsafe release"
-          },
-          {
-            "old": "            Self::Local(b) => b.release(\n                bytes,\n                #[cfg(verus_keep_ghost)]\n                &mut Tracked::assume_new(),\n                #[cfg(verus_keep_ghost)]\n                Tracked::assume_new(),\n            ),\n",
-            "new": "            Self::Local(b) => unsafe {\n                b.release(\n                    bytes,\n                    #[cfg(verus_keep_ghost)]\n                    &mut Tracked::assume_new(),\n                    #[cfg(verus_keep_ghost)]\n                    Tracked::assume_new(),\n                )\n            },\n",
-            "reason": "Accounting::release calls the now unsafe release; Accounting::release itself stays safe and is not verified"
-          },
-          {
             "old": "    pub fn occupied(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {\n        self.occupied.get(\n            #[cfg(verus_keep_ghost)]\n            g,\n        )\n    }",
             "new": "    pub fn occupied(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {\n        unsafe {\n            self.occupied.get(\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        }\n    }",
             "reason": "the call of LedgerCell::get, unsafe on the verified side, in an unsafe block"
@@ -323,28 +293,46 @@
             "old": "        self.budget.available.set(\n            budget_numeric::credit(\n                self.budget.available.get(\n                    #[cfg(verus_keep_ghost)]\n                    &Tracked::assume_new(),\n                ),\n                self.bytes,\n            ),\n            #[cfg(verus_keep_ghost)]\n            &mut Tracked::assume_new(),\n        );\n",
             "new": "        unsafe {\n            self.budget.available.set(\n                budget_numeric::credit(\n                    self.budget.available.get(\n                        #[cfg(verus_keep_ghost)]\n                        &Tracked::assume_new(),\n                    ),\n                    self.bytes,\n                ),\n                #[cfg(verus_keep_ghost)]\n                &mut Tracked::assume_new(),\n            )\n        };\n",
             "reason": "the calls of LedgerCell::get and ::set in Drop for Reservation, in an unsafe block"
+          },
+          {
+            "old": "        self.occupied.set(\n            budget_numeric::retire(\n                self.occupied.get(\n                    #[cfg(verus_keep_ghost)]\n                    g,\n                ),\n                bytes,\n            ),\n            #[cfg(verus_keep_ghost)]\n            g,\n        );\n",
+            "new": "        unsafe {\n            self.occupied.set(\n                budget_numeric::retire(\n                    self.occupied.get(\n                        #[cfg(verus_keep_ghost)]\n                        g,\n                    ),\n                    bytes,\n                ),\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        };\n",
+            "reason": "the calls of LedgerCell::get and ::set for occupied in MemoryBudget::release, in an unsafe block"
+          },
+          {
+            "old": "        self.available.set(\n            budget_numeric::credit(\n                self.available.get(\n                    #[cfg(verus_keep_ghost)]\n                    g,\n                ),\n                bytes,\n            ),\n            #[cfg(verus_keep_ghost)]\n            g,\n        );\n",
+            "new": "        unsafe {\n            self.available.set(\n                budget_numeric::credit(\n                    self.available.get(\n                        #[cfg(verus_keep_ghost)]\n                        g,\n                    ),\n                    bytes,\n                ),\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        };\n",
+            "reason": "the calls of LedgerCell::get and ::set for available in MemoryBudget::release, in an unsafe block"
           }
         ],
-        "reason": "Structural rewrite listed in `edits`; check.py checks that the verified side, with VeriFast comments removed, equals the desugared side with these edits, token for token. The refinement checker connects the desugared side to the verified side (its known limits: unwind paths and storage liveness are not compared). In MemoryBudget::release the calls of the unsafe LedgerCell methods need no block: release is an unsafe fn on the verified side."
+        "reason": "Rewrite listed in `edits`: every call of LedgerCell::get and ::set (unsafe on the verified side) in an unsafe block. No VeriFast annotation: since 2026-11-30 the ledger conservation is outside the VeriFast scope (proved by the Verus direct target local-budget), so every function of this file is specless and skipped."
       }
     },
     {
       "path": "budget/ledger_cell.rs",
       "product": "src/budget/ledger_cell.rs",
-      "product_sha256": "917975bd1dcaccdf3f3b928483ad86aca97c8ef1becb05d8dda926ac0d2816a2",
+      "product_sha256": "04381781f8fb71c370ab80e30eed20ad1223962544743533dcf046adda89b01f",
       "original": {
         "kind": "product-drop-lines",
         "drop": [
           {
             "lines": [
-              41,
-              85
+              35,
+              78
+            ],
+            "sha256": "d56eb10c642c7857eb6719d2b5e4da7f04779b3bc9c40d1441fec2590e533f5e",
+            "reason": "cfg(all(kani, not(verus_keep_ghost))) Kani harnesses of the real-build form (issue #16 unit 2, instantiated-kani); not compiled in the VeriFast build"
+          },
+          {
+            "lines": [
+              87,
+              131
             ],
             "sha256": "664f29bd36914d2784e67c0a4a9dfc87c98baf5064a7fad067c029219a3311fa",
             "reason": "cfg(verus_keep_ghost) form of LedgerCell over vstd PCell (ledger cell wrapper, Verus build only) and its Debug impl"
           }
         ],
-        "note": "The dropped range starts with a #[cfg(..)] attribute; the kept items are the real-build LedgerCell over Cell<usize>."
+        "note": "Each dropped range starts with a #[cfg(..)] attribute; the kept items are the real-build LedgerCell over Cell<usize>. The comment lines before the Kani module are kept (ordinary comments, matched by the strip check)."
       },
       "verified": {
         "kind": "rewrite",
@@ -676,47 +664,43 @@
       "file": "budget.rs",
       "name": "new",
       "count": 1,
-      "class": "verified",
-      "vf_name": "budget::MemoryBudget::new"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here"
     },
     {
       "file": "budget.rs",
       "name": "limit",
       "count": 1,
-      "class": "verified",
-      "vf_name": "budget::MemoryBudget::limit"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here"
     },
     {
       "file": "budget.rs",
       "name": "occupied",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::MemoryBudget::occupied",
-      "note": "calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here; calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
     },
     {
       "file": "budget.rs",
       "name": "reserved",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::MemoryBudget::reserved",
-      "note": "calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here; calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
     },
     {
       "file": "budget.rs",
       "name": "available",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::MemoryBudget::available",
-      "note": "calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here; calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
     },
     {
       "file": "budget.rs",
       "name": "reserve",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::MemoryBudget::reserve",
-      "note": "lifetime named (edit); LedgerCell::set in an unsafe block (edit)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here; lifetime named (edit); LedgerCell::set in an unsafe block (edit)"
     },
     {
       "file": "budget.rs",
@@ -729,9 +713,8 @@
       "file": "budget.rs",
       "name": "release",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::MemoryBudget::release",
-      "note": "unsafe on the verified side (edit); precondition Charge_valid"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here"
     },
     {
       "file": "budget.rs",
@@ -744,9 +727,8 @@
       "file": "budget.rs",
       "name": "commit",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::Reservation::<'a>::commit",
-      "note": "calls of LedgerCell::get and ::set in an unsafe block (edit)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here; calls of LedgerCell::get and ::set in an unsafe block (edit)"
     },
     {
       "file": "budget.rs",
@@ -759,25 +741,22 @@
       "file": "budget.rs",
       "name": "drop",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::<budget::Reservation<'a> as core::ops::Drop>::drop",
-      "note": "Drop for Reservation (cancel); impl header desugared (MIR-checked); LedgerCell calls in an unsafe block (edit)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here; the Drop body is covered by its pinned model (pinned-drop-model). A VeriFast functional specification of a Drop body is refused by the prototype check against Drop::drop (docs/verification/verifast.md, Drop bodies); Drop for Reservation (cancel); impl header desugared (MIR-checked); LedgerCell calls in an unsafe block (edit)"
     },
     {
       "file": "budget.rs",
       "name": "drop",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::<budget::Charge<'a> as core::ops::Drop>::drop",
-      "note": "Drop for Charge; impl header desugared (MIR-checked); calls release in an unsafe block (edit)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here; the Drop body is covered by its pinned model (pinned-drop-model). A VeriFast functional specification of a Drop body is refused by the prototype check against Drop::drop (docs/verification/verifast.md, Drop bodies); Drop for Charge; impl header desugared (MIR-checked); calls release in an unsafe block (edit)"
     },
     {
       "file": "budget.rs",
       "name": "retain",
       "count": 1,
-      "class": "verified-rewrite-refined",
-      "vf_name": "budget::Charge::<'a>::retain",
-      "note": "impl header desugared (MIR-checked)"
+      "class": "skipped-specless",
+      "note": "Since 2026-11-30 outside the VeriFast scope: the ledger conservation and the value postconditions of the ledger methods are proved by the Verus direct target local-budget (--no-cheating); specless, not checked here"
     },
     {
       "file": "budget.rs",

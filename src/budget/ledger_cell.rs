@@ -32,12 +32,58 @@ impl fmt::Debug for LedgerCell {
     }
 }
 
+#[cfg(all(kani, not(verus_keep_ghost)))]
+mod proofs {
+    // Actual-Rust Kani proofs of the real-build form above over every machine
+    // word (instantiated-kani, docs/premise-proofs.md, unit 2, "LedgerCell:
+    // real-build form"). The asserted clauses are pinned against the Verus
+    // form's specifications below by scripts/ledger_cell_spec.py.
+    use super::LedgerCell;
+    #[kani::proof]
+    fn ledger_cell_new_holds_every_word() {
+        let value: usize = kani::any();
+        let cell = LedgerCell::new(value);
+        assert!(cell.get() == value);
+    }
+    #[kani::proof]
+    fn ledger_cell_get_reads_without_writing() {
+        let value: usize = kani::any();
+        let cell = LedgerCell::new(value);
+        let first = cell.get();
+        assert!(first == value && cell.get() == value);
+    }
+    #[kani::proof]
+    fn ledger_cell_set_stores_every_word_and_leaves_other_cells() {
+        let value: usize = kani::any();
+        let other_value: usize = kani::any();
+        let stored: usize = kani::any();
+        let cell = LedgerCell::new(value);
+        let other = LedgerCell::new(other_value);
+        cell.set(stored);
+        assert!(cell.get() == stored && other.get() == other_value);
+    }
+    #[kani::proof]
+    fn ledger_cell_debug_reads_without_writing() {
+        struct Sink;
+        impl core::fmt::Write for Sink {
+            fn write_str(&mut self, _: &str) -> core::fmt::Result {
+                Ok(())
+            }
+        }
+        let value: usize = kani::any();
+        let cell = LedgerCell::new(value);
+        let _ = core::fmt::write(&mut Sink, format_args!("{:?}", cell));
+        assert!(cell.get() == value);
+    }
+}
+
 // Verification build only (`verus_keep_ghost`): the same three methods over a
 // vstd `PCell<usize>`, each taking the ghost ledger (or, for `new`, the
 // opening slots) as an extra parameter, so that every read and write needs
-// the tracked permission of the word. Trusted correspondence (ledger cell
-// wrapper, trusted fact): `Cell::new`/`get`/`set` above behave as
-// `PCell::new`, `borrow` and `replace` with the permission below.
+// the tracked permission of the word. Correspondence: the real-build `new`,
+// `get` and `set` above are proved by actual-Rust Kani over every `usize`
+// (module `proofs`) to meet the clauses of the specifications below;
+// scripts/ledger_cell_spec.py pins both sides.
 #[cfg(verus_keep_ghost)]
 use super::ledger_ghost::{LedgerGhost, LedgerOpening};
 #[cfg(verus_keep_ghost)]

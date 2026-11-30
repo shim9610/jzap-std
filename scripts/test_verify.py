@@ -1416,6 +1416,10 @@ class VeriFastTests(unittest.TestCase):
         self.assertTrue(all(bool(f.get('vf_name'))==f['class'].startswith('verified') for f in manifest['functions']))
         controls=json.loads((proof/'controls.json').read_text())
         self.assertTrue({'refinement','verifast','strip','identity','mir','autotrait'}<={c for row in controls for c in row['expect']})
+        # Narrowed on 2026-11-30: the ledger conservation is the Verus target's, not VeriFast's.
+        self.assertFalse([f for f in manifest['functions'] if f['file']=='budget.rs' and f['class']!='skipped-specless'])
+        self.assertNotIn('/*@',(proof/'verified/budget.rs').read_text())
+        self.assertEqual({f['name'] for f in manifest['functions'] if f['file']=='budget/ledger_cell.rs' and f.get('vf_name')},{'new','get','set'})
 
     def test_verifast_check_is_local_and_outside_the_profiles(self):
         from verify import QUICK
@@ -1488,9 +1492,13 @@ class LedgerBasisTests(unittest.TestCase):
         self.ps=premise_status
         self.source=(ROOT/'src/budget.rs').read_text()
 
-    def tree(self,tmp,text):
-        (Path(tmp)/'src').mkdir()
+    def tree(self,tmp,text,cell=None):
+        (Path(tmp)/'src/budget').mkdir(parents=True)
         (Path(tmp)/'src/budget.rs').write_text(text)
+        for rel in ('src/budget/ledger_cell.rs','src/budget/ledger_ghost.rs','tools/verifast/proofs/budget/verified/budget/ledger_cell.rs'):
+            (Path(tmp)/rel).parent.mkdir(parents=True,exist_ok=True)
+            (Path(tmp)/rel).write_text((ROOT/rel).read_text())
+        if cell is not None:(Path(tmp)/'src/budget/ledger_cell.rs').write_text(cell)
         return Path(tmp)
 
     def site(self,context,function,file='src/budget.rs'):
@@ -1498,14 +1506,18 @@ class LedgerBasisTests(unittest.TestCase):
 
     def test_rows_inside_the_verified_methods_move_and_the_rest_stay_stated(self):
         ps=self.ps
-        verified={'ledger_reserve','ledger_commit','ledger_release','ledger_cancel',ps.ROW_BASIS_TARGET}
+        kani={'kani:'+h for h in ps.ROW_KANI['src/budget/ledger_cell.rs']['harnesses']}
+        verified={'ledger_reserve','ledger_commit','ledger_release','ledger_cancel',ps.ROW_BASIS_TARGET}|kani
         cases=[('ledger_reserve',self.site('MemoryBudget','reserve'),ps.PROVED),
                ('ledger_commit',self.site("Reservation < 'a >",'commit'),ps.PROVED),
                ('ledger_release',self.site('MemoryBudget','release'),ps.PROVED),
                ('ledger_cancel',self.site("Reservation < '_ >",'drop'),ps.PINNED_DROP),
                ('ledger_cancel',self.site("Charge < '_ >",'drop_model'),ps.PINNED_DROP),
-               # The real-build LedgerCell bodies are not verified: they stay stated.
-               ('ledger_release',self.site('LedgerCell','set','src/budget/ledger_cell.rs'),ps.STATED_NOT_PROVED),
+               # The real-build LedgerCell bodies: instantiated-kani with their harnesses.
+               ('ledger_release',self.site('LedgerCell','set','src/budget/ledger_cell.rs'),ps.INSTANTIATED),
+               ('ledger_release',dict(self.site('LedgerCell','fmt','src/budget/ledger_cell.rs'),expression='{ fmt :: Debug :: fmt (& self . 0 , f) }'),ps.INSTANTIATED),
+               # The Verus-form Debug body (verification build only) stays stated.
+               ('ledger_release',dict(self.site('LedgerCell','fmt','src/budget/ledger_cell.rs'),expression='{ f . write_str ("LedgerCell") }'),ps.STATED_NOT_PROVED),
                # A row of the contract in another function stays stated.
                ('ledger_reserve',self.site('Accounting','reserve'),ps.STATED_NOT_PROVED),
                ('ledger_cancel',self.site("Charge < '_ >",'retain'),ps.STATED_NOT_PROVED)]
@@ -1518,7 +1530,52 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(ps.disposition('ledger_reserve',verified),ps.STATED_NOT_PROVED)
         self.assertEqual(ps.check_row_bases(ROOT,[(s,c) for c,s,_ in cases],verified),
                          {'ledger_reserve':{'direct-source':1},'ledger_commit':{'direct-source':1},
-                          'ledger_release':{'direct-source':1},'ledger_cancel':{ps.PINNED_DROP:2}})
+                          'ledger_release':{'direct-source':1,ps.INSTANTIATED:2},'ledger_cancel':{ps.PINNED_DROP:2}})
+        # Without one LedgerCell harness in the verified set its rows stay stated.
+        cell=self.site('LedgerCell','get','src/budget/ledger_cell.rs')
+        self.assertEqual(ps.disposition('ledger_release',verified-{sorted(kani)[0]},None,cell),ps.STATED_NOT_PROVED)
+
+    def test_ledger_cell_spec_pin_refuses_each_defect(self):
+        import ledger_cell_spec as lcs
+        report=lcs.check(ROOT)
+        self.assertEqual([r['operation'] for r in report['clauses']],['new','get','set','fmt'])
+        self.assertEqual(report['harnesses'],sorted(self.ps.ROW_KANI['src/budget/ledger_cell.rs']['harnesses']))
+        cell=(ROOT/'src/budget/ledger_cell.rs').read_text()
+        def swap(old,new):
+            self.assertEqual(cell.count(old),1,old)
+            return cell.replace(old,new)
+        defects={
+            # The Verus form assumes another specification.
+            'changed spec':(swap('ensures r == g@.value_of(self.id()),','ensures r == g@.value_of(self.id()) || r == 0,'),'Verus-form specification changed'),
+            # The real-build body changes.
+            'changed body':(swap('        self.0.get()\n','        self.0.get() ^ 1\n'),'real-build form changed'),
+            # A Kani postcondition is weakened.
+            'weakened postcondition':(swap('assert!(cell.get() == stored && other.get() == other_value);','assert!(cell.get() == stored);'),'Kani assertions changed'),
+            # A harness input is restricted.
+            'restricted input':(swap('        let stored: usize = kani::any();\n','        let stored: usize = kani::any();\n        kani::assume(stored < 8);\n'),'restricts its inputs'),
+            'harness input not a whole word':(swap('        let stored: usize = kani::any();\n','        let stored: usize = 7;\n'),'not a whole word'),
+        }
+        for name,(text,message) in defects.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                root=self.tree(tmp,self.source,cell=text)
+                with self.assertRaisesRegex(AssertionError,message,msg=name):lcs.check(root)
+                with self.assertRaisesRegex(AssertionError,message,msg=name):self.ps.check_row_bases(root)
+        # A changed ghost definition the Verus form relies on.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=self.tree(tmp,self.source)
+            ghost=(root/'src/budget/ledger_ghost.rs').read_text()
+            (root/'src/budget/ledger_ghost.rs').write_text(ghost.replace('self.value_of(id) == value && self.occupied_id','self.occupied_id'))
+            with self.assertRaisesRegex(AssertionError,'ghost definition changed'):lcs.check(root)
+        # A changed VeriFast postcondition of the auxiliary specification.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=self.tree(tmp,self.source)
+            vf=root/'tools/verifast/proofs/budget/verified/budget/ledger_cell.rs'
+            vf.write_text(vf.read_text().replace('//@ ens std::cell::Cell_value(result.0) == value;','//@ ens true;'))
+            with self.assertRaisesRegex(AssertionError,'VeriFast LedgerCell postcondition changed'):lcs.check(root)
+        # The Verus-form Debug body cannot be given the basis.
+        from unittest.mock import patch
+        with patch.dict(self.ps.ROW_BASES,{'ledger_release':{('src/budget/ledger_cell.rs','LedgerCell','fmt','{f.write_str("LedgerCell")}'):self.ps.INSTANTIATED}}):
+            with self.assertRaisesRegex(AssertionError,'only the real-build Debug body'):self.ps.check_row_bases(ROOT)
 
     def test_budget_numeric_bases(self):
         ps=self.ps

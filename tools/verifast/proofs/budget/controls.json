@@ -1,20 +1,20 @@
 [
   {
-    "name": "verifast-release-without-charge",
-    "description": "The harness releases the retained charge twice; the second bare-count release has no charge (Charge_valid) to consume.",
-    "file": "lib.rs",
-    "old": "        budget.release(bytes)\n    };",
-    "new": "        budget.release(bytes);\n        budget.release(bytes)\n    };",
+    "name": "verifast-ledger-cell-get-off-by-one",
+    "description": "LedgerCell::get is specified to return one more than the value held. VeriFast must refuse it.",
+    "file": "budget/ledger_cell.rs",
+    "old": "//@ ens [f](*ref_origin(self) |-> c) &*& result == std::cell::Cell_value(c.0);",
+    "new": "//@ ens [f](*ref_origin(self) |-> c) &*& result == std::cell::Cell_value(c.0) + 1;",
     "expect": [
       "verifast"
     ]
   },
   {
-    "name": "verifast-commit-adds-one-byte",
-    "description": "Reservation::commit adds one byte more than the reservation held to `occupied`. The ledger invariant cannot be re-established.",
-    "file": "budget.rs",
-    "old": "                    self.budget.occupied.get(\n                        #[cfg(verus_keep_ghost)]\n                        g,\n                    ),\n                    bytes,\n",
-    "new": "                    self.budget.occupied.get(\n                        #[cfg(verus_keep_ghost)]\n                        g,\n                    ),\n                    bytes + 1,\n",
+    "name": "verifast-ledger-cell-set-stores-zero",
+    "description": "LedgerCell::set stores 0 instead of the value. VeriFast (its postcondition), the refinement checker and the edit list must refuse it.",
+    "file": "budget/ledger_cell.rs",
+    "old": "        self.0.set(value)\n",
+    "new": "        self.0.set(0)\n",
     "expect": [
       "verifast",
       "refinement",
@@ -22,21 +22,32 @@
     ]
   },
   {
-    "name": "verifast-ledger-invariant-changed",
-    "description": "The ledger's reservation fraction stands for `limit - occupied` bytes instead of the reserved `limit - occupied - available`.",
-    "file": "budget.rs",
-    "old": "[1 - byte_frac(w, limit - occupied - available)]ghost_cell::<nat>(gr, w) &*&",
-    "new": "[1 - byte_frac(w, limit - occupied)]ghost_cell::<nat>(gr, w) &*&",
+    "name": "verifast-credit-spec-unconditional",
+    "description": "budget_numeric::credit is specified to return current + bytes for every word, also where wrapping_add wraps. VeriFast must refuse it.",
+    "file": "budget_numeric.rs",
+    "old": "//@ ens if current + bytes <= usize::MAX { result == current + bytes } else { true };\n//@ on_unwind_ens false;\n{\n    wrapping_add(current, bytes)",
+    "new": "//@ ens result == current + bytes;\n//@ on_unwind_ens false;\n{\n    wrapping_add(current, bytes)",
     "expect": [
       "verifast"
+    ]
+  },
+  {
+    "name": "refinement-release-retire-swapped",
+    "description": "MemoryBudget::release (specless since the scope narrowing) credits occupied instead of retiring it. Only the refinement checker and the edit list can reject it.",
+    "file": "budget.rs",
+    "old": "                budget_numeric::retire(\n",
+    "new": "                budget_numeric::credit(\n",
+    "expect": [
+      "refinement",
+      "strip"
     ]
   },
   {
     "name": "refinement-accounting-release-zero",
     "description": "Accounting::release (not verified by VeriFast) releases 0 bytes instead of `bytes`. Only the refinement checker and the edit list can reject it.",
     "file": "budget.rs",
-    "old": "                b.release(\n                    bytes,",
-    "new": "                b.release(\n                    0,",
+    "old": "            Self::Local(b) => b.release(\n                bytes,",
+    "new": "            Self::Local(b) => b.release(\n                0,",
     "expect": [
       "refinement",
       "strip"

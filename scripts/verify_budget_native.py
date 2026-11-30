@@ -13,6 +13,12 @@ HARNESSES = [
     'budget::panic_proofs::reservation_and_commit_preserve_every_valid_state',
     'budget::panic_proofs::release_preserves_every_valid_owned_charge_partition',
     'budget::panic_proofs::every_other_owner_transition_preserves_existing_entitlements',
+    # The real-build LedgerCell over every machine word (issue #16 unit 2);
+    # their assertions are pinned by scripts/ledger_cell_spec.py.
+    'budget::ledger_cell::proofs::ledger_cell_new_holds_every_word',
+    'budget::ledger_cell::proofs::ledger_cell_get_reads_without_writing',
+    'budget::ledger_cell::proofs::ledger_cell_set_stores_every_word_and_leaves_other_cells',
+    'budget::ledger_cell::proofs::ledger_cell_debug_reads_without_writing',
 ]
 
 
@@ -36,7 +42,13 @@ def main():
     with (out / 'native.log').open('w') as log:
         result = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=log)
     text = (out / 'native.log').read_text()
-    assert result.returncode == 0 and 'Complete - 4 successfully verified harnesses, 0 failures, 4 total.' in text, 'actual budget verification failed; see native.log'
+    count = len(HARNESSES)
+    assert result.returncode == 0 and f'Complete - {count} successfully verified harnesses, 0 failures, {count} total.' in text, 'actual budget verification failed; see native.log'
+    import sys
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import ledger_cell_spec
+    assert sorted(h for h in HARNESSES if h.startswith(ledger_cell_spec.HARNESS_MODULE + '::')) == ledger_cell_spec.harness_names(), 'LedgerCell harness list differs from the pinned clauses'
+    cell_spec = ledger_cell_spec.check(ROOT)
     controls = []
     if args.mutations:
         with tempfile.TemporaryDirectory(prefix='jzap-budget-native-') as temporary:
@@ -62,12 +74,25 @@ def main():
             assert re.search(r'Check \d+: budget::MemoryBudget::reserve.assertion.\d+\s+- Status: FAILURE', text)
             assert re.search(r'Location: src/budget\.rs:'+str(line)+r':\d+ in function budget::MemoryBudget::reserve', text), 'mutation failed at a different location'
             controls.append(dict(name='unmodeled-reserve-panic', detected=True, location=f'src/budget.rs:{line}'))
+            # A changed real-build LedgerCell body must fail its Kani harness.
+            cell = work / 'src/budget/ledger_cell.rs'
+            cell_source = cell.read_text()
+            cell_anchor = '        self.0.get()\n'
+            assert cell_source.count(cell_anchor) == 1, 'LedgerCell control anchor requires review'
+            cell.write_text(cell_source.replace(cell_anchor, '        self.0.get() ^ 1\n'))
+            cell_harness = 'budget::ledger_cell::proofs::ledger_cell_new_holds_every_word'
+            mutation = ['cargo', 'kani', '--manifest-path', str(work / 'Cargo.toml'), '--lib', '-Z', 'loop-contracts', '--exact', '--harness', cell_harness]
+            with (out / 'mutation-ledger-cell.log').open('w') as log:
+                result = subprocess.run(mutation, cwd=ROOT, env=mutant_env, stdout=log, stderr=log)
+            text = (out / 'mutation-ledger-cell.log').read_text()
+            assert result.returncode != 0 and 'Complete - 0 successfully verified harnesses, 1 failures, 1 total.' in text, 'LedgerCell mutation did not reach the expected solver failure'
+            controls.append(dict(name='ledger-cell-get-changed', detected=True, harness=cell_harness))
     assert digest() == before, 'budget verification inputs changed'
     report = dict(status='pass', source_sha256=before, source_unchanged=True,
-                  kani_harnesses=HARNESSES, controls=controls, mutations_run=args.mutations,
+                  kani_harnesses=HARNESSES, controls=controls, mutations_run=args.mutations, ledger_cell_spec=cell_spec,
                   scope='Actual Rust transitions over valid local-budget word states; charge ownership is a release precondition, with caller conservation checked separately.')
     (out / 'summary.json').write_text(json.dumps(report, indent=2)+'\n')
-    print('Four actual Rust budget harnesses passed; unmodeled-branch control='+str(bool(controls)), flush=True)
+    print(f'{count} actual Rust budget harnesses passed; unmodeled-branch control='+str(bool(controls)), flush=True)
 
 
 if __name__ == '__main__':

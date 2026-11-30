@@ -59,35 +59,3 @@ mod autotrait_probe {
         let _ = <crate::error::Error as AmbiguousIfSync<_>>::item;
     }
 }
-
-/// VeriFast harness (not product code). A storage owner's charge: `retain` keeps the charge
-/// as a ghost resource of the caller (standing for the owner's predicate), and the bare-count
-/// `MemoryBudget::release` consumes exactly that charge. Stated for 'static because VeriFast
-/// 26.10 instantiates the erased lifetime arguments of calls in a verified body as 'static.
-pub unsafe fn retained_charge_round_trip(
-    budget: &'static budget::MemoryBudget,
-    reservation: budget::Reservation<'static>,
-    bytes: usize,
-)
-//@ req thread_token(?t) &*& <budget::Reservation<'static>>.own(t, reservation) &*& reservation.budget == budget &*& reservation.bytes == bytes;
-//@ ens thread_token(t);
-//@ on_unwind_ens false;
-{
-    //@ produce_lifetime_token_static();
-    let charge = reservation.commit();
-    charge.retain();
-    //@ open budget::Charge_valid('static, t, budget, bytes);
-    //@ assert [_]budget::MemoryBudget_cells_borrow('static, t, budget, ?limit, ?gr, ?gc, ?w);
-    //@ close budget::Charge_valid('static, t, budget, bytes);
-    //@ assert [?q]lifetime_token('static);
-    //@ open_frac_borrow('static, ref_initialized_(budget), q/2);
-    //@ open [?f]ref_initialized_::<budget::MemoryBudget>(budget)();
-    // The owner releases the bytes of the charge it holds.
-    #[allow(unused_unsafe)]
-    unsafe {
-        budget.release(bytes)
-    };
-    //@ close [f]ref_initialized_::<budget::MemoryBudget>(budget)();
-    //@ close_frac_borrow(f, ref_initialized_(budget));
-    //@ leak [_]lifetime_token('static);
-}

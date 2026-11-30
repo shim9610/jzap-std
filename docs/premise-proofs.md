@@ -296,6 +296,14 @@ design stops at the two `Drop` impls (unit 2, "Ledger cell wrapper"). Step 2 (th
 ghost ledger as a cfg-only parameter) applied in `03819df` (unit 2, "Ledger
 proof with real ghost parameters"), byte-identical.
 
+Since the second owner approval of 2026-11-30 (unit 2, "LedgerCell: real-build
+form, and VeriFast narrowed"), the correspondence of item 3 is no longer
+trusted for `new`, `get`, `set` and the real-build `Debug` body: actual-Rust
+Kani harnesses prove the real-build bodies over every `usize` against the
+clauses the Verus form assumes, and `scripts/ledger_cell_spec.py` pins both
+sides. What Kani itself trusts (its model of `core`, CBMC) is the
+`instantiated-kani` boundary.
+
 ### Pinned Drop model (approved by the owner on 2026-11-30)
 
 **`pinned-drop-model`.** Approved by the owner on 2026-11-30 ("해") for unit 2.
@@ -4531,3 +4539,151 @@ ghost parameters").
 | `storage::deallocate` and one owner | Not reached |
 | Product files changed | None |
 | Loom | The existing `tools/shared-loom` test `concurrent` (with `--cfg jzap_loom --cfg jzap_small_counts`, including `budget_reservation_commit_cancellation`) run as a baseline: 12 passed, 0 failed; nothing in the concurrent ledger changed |
+
+### LedgerCell: real-build form, and VeriFast narrowed (owner approval of 2026-11-30)
+
+The owner approved two steps on 2026-11-30; this section is the first. It
+closes the two gaps the ledger proof left beside the Verus target
+`local-budget`, as far as the tools allow, and narrows the auxiliary VeriFast
+budget proof to what Verus and Kani do not cover.
+
+| Step | Result |
+| --- | --- |
+| 1. Ledger conservation out of the VeriFast scope | Done. The VeriFast budget proof no longer states or proves the ledger (reserve, commit, cancel, release, the token fractions). That conservation is proved by the Verus direct target `local-budget` under `--no-cheating` ("Ledger proof with real ghost parameters"). This is a transfer of scope: the earlier VeriFast proof did not pass after the ledger cell wrapper, and its failure and probes are kept on record ([verifast.md](verification/verifast.md#port-to-the-ledger-cell-wrapper-2026-11-30-not-passing)) |
+| 2. Gap 1: the real-build `LedgerCell` (`Cell` form) | Done with actual-Rust Kani over every `usize`; four of the five rows move to `instantiated-kani` (below) |
+| 3. Gap 2: the two pinned `Drop` bodies by VeriFast | Not possible in VeriFast 26.10 without the ledger; both stay `pinned-drop-model`. Minimal reproduction: `tools/verifast/repro/drop-functional-spec.rs` |
+| 4. One specification for both forms, pinned | Done: `scripts/ledger_cell_spec.py`, with controls |
+| 5. `tools/verifast/check.py` | Passes for both proofs (capacity unchanged; budget narrowed) |
+
+**Gap 1, the real-build form.** `src/budget/ledger_cell.rs` gains a module
+`proofs` compiled only under `cfg(all(kani, not(verus_keep_ghost)))` (the
+existing pattern of `src/budget/concurrent.rs`). Its four harnesses run the
+real-build bodies on the real `core::cell::Cell` with every input a
+`kani::any::<usize>()` and no assumption:
+
+| Harness | Clause (the same clause the Verus form assumes) | Verus form |
+| --- | --- | --- |
+| `ledger_cell_new_holds_every_word` | `new(v)` holds `v` | `new` ensures `final(opening)@.added(old(opening)@, r.id(), value)` |
+| `ledger_cell_get_reads_without_writing` | `get` returns the value held and does not change it | `get` requires `g@.word(self.id())`, ensures `r == g@.value_of(self.id())` (the ledger is a shared borrow, so unchanged) |
+| `ledger_cell_set_stores_every_word_and_leaves_other_cells` | after `set(v)` the cell holds `v`; another cell keeps its value | `set` ensures `final(g)@.updated(old(g)@, self.id(), value)` (the word map changes at this cell only) |
+| `ledger_cell_debug_reads_without_writing` | the real-build `Debug::fmt` reads the word and leaves it | none: the Verus form's `Debug` prints a fixed name and exists only under `verus_keep_ghost` |
+
+"Other cells" is as far as Kani can express it here: two live cells, the
+second unchanged by a store to the first. The harnesses run in
+`scripts/verify_budget_native.py` (now 8 harnesses), whose `--mutations` run
+adds the control `ledger-cell-get-changed` (the real `get` returns
+`self.0.get() ^ 1` in a copy; the harness `ledger_cell_new_holds_every_word`
+fails as required). The source certificate requires both budget-native
+controls.
+
+**The spec pin.** `scripts/ledger_cell_spec.py` holds, per operation, the
+Verus form's `requires`/`ensures` text, the SHA-256 of each ghost definition
+it uses (`added`, `word`, `value_of`, `updated` in
+`src/budget/ledger_ghost.rs`), the exact assertion lines of the Kani harness,
+and the postcondition line of the auxiliary VeriFast specification; and the
+real-build struct and bodies token for token. It refuses a harness with
+`kani::assume` or an input that is not `kani::any()`. A change on either side
+fails until the pairing is reviewed. Controls (`scripts/test_verify.py`,
+`LedgerBasisTests.test_ledger_cell_spec_pin_refuses_each_defect`), each
+refused by the pin and by `check_row_bases`: a changed Verus `ensures` of
+`get`; a changed real-build body (`self.0.get() ^ 1`); a weakened Kani
+postcondition (the other-cell conjunct removed); a restricted input
+(`kani::assume`); a harness input that is a constant; a changed ghost
+definition (`updated` without the value conjunct, refused by the pin); a
+changed VeriFast postcondition; and the Verus-form `Debug` row listed for the
+basis.
+
+**Row basis and certificate.** `premise_status.ROW_BASES['ledger_release']`
+lists the real-build `new`, `get`, `set` and the real-build `Debug` body (a
+key with the body text, since both `Debug` bodies are `LedgerCell::fmt`) as
+`instantiated-kani`. A row gets the basis only while the local-budget target
+and all four harnesses (`ROW_KANI`) are in the verified set;
+`check_row_bases` runs the spec pin. The certificate reports these rows under
+`instantiated-kani`, separate from every solver proof for all `T`, and lists
+the instantiation (`LedgerCell real-build form (Cell<usize>), every usize
+value`) in `row_bases.instantiated_kani_rows`. The trusted fact of the ledger
+cell wrapper (item 3 of its approval) is no longer needed for these four
+bodies; what remains trusted is Kani's own boundary (its model of `core` and
+CBMC).
+
+| Contract | Rows | Where | Old basis | New basis |
+| --- | ---: | --- | --- | --- |
+| `ledger_release` | 4 | real-build `LedgerCell::new`, `get`, `set`, `Debug::fmt` | `premise-stated-not-proved` | `instantiated-kani` |
+| `ledger_release` | 1 | Verus-form `Debug::fmt` (verification build only) | `premise-stated-not-proved` | unchanged |
+
+**Gap 2, the `Drop` bodies.** VeriFast checks the specification of a
+`Drop::drop` impl against the prototype of `Drop::drop` ("Function prototype
+implementation check"): its precondition is the type's `own` predicate. A
+functional specification of the `Reservation` `Drop` body (the pinned model's
+value clause: `available` grows by exactly the reservation's bytes) needs a
+points-to of the `available` word and the fact that the addition does not
+wrap, and neither is in the `own` predicate unless the ledger itself is; the
+minimal crate `tools/verifast/repro/drop-functional-spec.rs` (an `own`
+predicate without the ledger) is refused with `No matching heap chunks:
+Reservation_budget<'a>(self, _)` in the prototype check. Putting the ledger
+into the `own` and `share` predicates is the earlier VeriFast proof, which
+fails at the struct rebuild of `MemoryBudget` (the limitation of the port);
+that route was not tried again. The `Charge` body calls `release`, so it has
+the same need. Both `Drop` bodies keep `pinned-drop-model`; the VeriFast
+manifest classifies them `skipped-specless` with this reason.
+
+**VeriFast, what remains.** The budget subset crate is unchanged in its
+assembly (pins, cut ranges, the impl-header desugar with its MIR check, the
+auto-trait probe), with these changes: `src/budget.rs` on the verified side is
+the desugared product with 8 edits that only put the calls of the then-unsafe
+`LedgerCell::get`/`set` into `unsafe` blocks, and no annotation; every
+function of `src/budget.rs` is `skipped-specless`; the harness
+`retained_charge_round_trip` is removed from the subset root. VeriFast
+verifies `budget_numeric::{pending, reserve, credit, retire}`,
+`bounded::{wrapping_add, wrapping_sub, wrapping_mul}` and
+`LedgerCell::{new, get, set}` for every word. The `MemoryBudget::new` value
+postcondition (`occupied` 0, `available` the limit) is no longer claimed by
+VeriFast; it is claimed by the Verus target (`new` ensures `r.fresh(..)`,
+which fixes both values), and no claim of it was dropped there. The overlay
+items added for the conservation proof (the weakened `mem::forget`,
+`upcast_usize`, `shared_ref_param_initialized`) stay in the shared overlay
+patch but are no longer used by the budget proof; the `Cell` specifications
+are still used by `LedgerCell`.
+
+**Machine code.** Product file touched: `src/budget/ledger_cell.rs` (the
+`cfg(all(kani, not(verus_keep_ghost)))` module and one comment). The check of
+rule F (2), with `RUSTFLAGS="-C symbol-mangling-version=v0"`, `cargo build
+--release --locked --offline` of the five executables in
+`tools/throughput-analysis` after `cargo clean -p` of both packages: `git
+archive 72c1872` and then this tree, built in the same directory
+(`/home/user/cgC/w`); `cmp`: all five byte-identical (`deque`,
+`jzap-throughput-analysis`, `string`, `binary_heap`, `scratch_slice`);
+`tools/perf-audit/codegen_diff.py`: 691, 834, 706, 645 and 573 bodies, 0
+differing.
+
+**Certificate counts.** From the certificate's own `obligations` and
+`obligation_counts` (local `target/verification/i16/unit2/t1/counts.py`):
+fresh `budget-native` (8 harnesses, 2 controls) and `shared` summaries; the
+other summaries reused from the runs of the owner decisions of 2026-11-30
+(`owner-protocol` and all 33 direct targets of that run; their inputs other
+than `src/budget/ledger_cell.rs` are unchanged, and the `local-budget` target
+was rerun on this tree: PASS, 330). The full certificate campaign was not run.
+
+| Disposition | Before | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 117 | 117 |
+| instantiated-kani | 38 | 42 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| pinned-drop-model | 4 | 4 |
+| premise-stated-not-proved | 975 | 971 |
+| unproved | 0 | 0 |
+| total | 1,188 | 1,188 |
+
+**Checks** (2026-11-30):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 8 harnesses, controls `unmodeled-reserve-panic` and `ledger-cell-get-changed` detected, 2 min 36 s |
+| `python3 tools/verifast/check.py --offline` (both proofs) | PASS, 20 checks, 32 s |
+| `python3 scripts/test_verify.py` | 86 tests, OK, 3 min 11 s |
+| `bash scripts/verify.sh` (quick) | PASS, 4 min 9 s |
+| `cargo test --locked --offline` (default) | 450 passed, 0 failed |
+| `scripts/verify_direct_verus.py --target local-budget` | PASS, 330 verified, 15 s |
+| `python3 scripts/verify_shared.py` | PASS, 177 shared source bindings, 63 s |

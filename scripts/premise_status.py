@@ -155,6 +155,7 @@ ESTABLISHED = {
 # intact, and not after mem::forget (compiler item). Reported under its own
 # name; it is not direct-source.
 PINNED_DROP = 'pinned-drop-model'
+INSTANTIATED_ROW = 'instantiated-kani'
 PINNED_DROP_TARGET = 'local-budget'
 PINNED_DROP_FACT = ('each Drop body is the pinned text (scripts/pinned_drop.py); its model, token for token the same '
                     'statements, is verified under --no-cheating by the direct target local-budget; trusted: Rust '
@@ -191,13 +192,34 @@ BUDGET_NUMERIC_CONTRACTS = {'reserved': ('pending', 'verified-caller'), 'reserve
 ROW_BASES = {
     'ledger_reserve': {('src/budget.rs', 'MemoryBudget', 'reserve'): 'direct-source'},
     'ledger_commit': {('src/budget.rs', 'Reservation', 'commit'): 'direct-source'},
-    'ledger_release': {('src/budget.rs', 'MemoryBudget', 'release'): 'direct-source'},
+    'ledger_release': {('src/budget.rs', 'MemoryBudget', 'release'): 'direct-source',
+                       # The real-build LedgerCell form (issue #16 unit 2, 2026-11-30): actual-Rust
+                       # Kani over every machine word, its clauses pinned against the Verus form by
+                       # scripts/ledger_cell_spec.py. The Verus-form Debug body (a fixed name, compiled
+                       # only under verus_keep_ghost) is not listed and stays stated.
+                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'new'): 'instantiated-kani',
+                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'get'): 'instantiated-kani',
+                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'set'): 'instantiated-kani',
+                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'fmt', '{fmt::Debug::fmt(&self.0,f)}'):
+                           'instantiated-kani'},
     'ledger_cancel': {('src/budget.rs', 'Reservation', 'drop'): PINNED_DROP,
                       ('src/budget.rs', 'Charge', 'drop'): PINNED_DROP,
                       ('src/budget.rs', 'Reservation', 'drop_model'): PINNED_DROP,
                       ('src/budget.rs', 'Charge', 'drop_model'): PINNED_DROP},
 }
 ROW_BASIS_TARGET = 'direct:' + PINNED_DROP_TARGET
+# instantiated-kani row bases: the file of the rows, the instantiation named in
+# the certificate and the Kani harnesses (actual Rust, every machine word) whose
+# results must be in the verified set; their clauses are pinned against the Verus
+# form by scripts/ledger_cell_spec.py (checked by check_row_bases).
+ROW_KANI = {
+    'src/budget/ledger_cell.rs': dict(
+        instantiation='LedgerCell real-build form (Cell<usize>), every usize value',
+        harnesses=('budget::ledger_cell::proofs::ledger_cell_new_holds_every_word',
+                   'budget::ledger_cell::proofs::ledger_cell_get_reads_without_writing',
+                   'budget::ledger_cell::proofs::ledger_cell_set_stores_every_word_and_leaves_other_cells',
+                   'budget::ledger_cell::proofs::ledger_cell_debug_reads_without_writing')),
+}
 _IMPL = re.compile(r"(?m)^impl\b[^{]*\{")
 
 
@@ -281,12 +303,29 @@ def check_verified_callers(root):
     return {contract: basis for contract, (_, basis) in BUDGET_NUMERIC_CONTRACTS.items()}
 
 
+def _compact(text):
+    return re.sub(r',(?=\))', '', re.sub(r'\s+', '', text or ''))
+
+
 def row_basis(contract, site, verified):
-    """The basis of one row of a contract listed in ROW_BASES, or None."""
+    """The basis of one row of a contract listed in ROW_BASES, or None.
+
+    A key may name a function (file, impl, function) or one body of it
+    (file, impl, function, body text with whitespace removed); the body key is
+    tried first. An instantiated-kani row needs its harnesses in `verified`."""
     if contract not in ROW_BASES or site is None or ROW_BASIS_TARGET not in verified:
         return None
     context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
-    return ROW_BASES[contract].get((site.get('file'), context, site.get('function')))
+    key = (site.get('file'), context, site.get('function'))
+    table = ROW_BASES[contract]
+    basis = table.get(key + (_compact(site.get('expression')),)) if site.get('expression') else None
+    if basis is None:
+        basis = table.get(key)
+    if basis == INSTANTIATED_ROW:
+        kani = ROW_KANI.get(site.get('file'))
+        if kani is None or not all('kani:' + h in verified for h in kani['harnesses']):
+            return None
+    return basis
 
 
 def check_row_bases(root, rows=(), verified=()):
@@ -297,8 +336,19 @@ def check_row_bases(root, rows=(), verified=()):
     pinned = {row['type'] for row in pinned_drop.check(root)['models']}
     for contract, table in ROW_BASES.items():
         assert premise(contract)['status'] == 'stated-not-proved', ('row-based contract must default to stated', contract)
-        for (file, owner, name), basis in table.items():
+        for key, basis in table.items():
+            file, owner, name = key[:3]
             text = texts.setdefault(file, (root / file).read_text())
+            if basis == INSTANTIATED_ROW:
+                import ledger_cell_spec
+                assert file in ROW_KANI and file == ledger_cell_spec.SOURCE, ('instantiated-kani row outside ROW_KANI', contract, key)
+                report = ledger_cell_spec.check(root)
+                assert sorted(ROW_KANI[file]['harnesses']) == report['harnesses'], ('ROW_KANI harnesses differ from the pinned clauses', key)
+                assert name in {row['operation'] for row in report['clauses']}, ('instantiated-kani row without a pinned clause', key)
+                if name == 'fmt':
+                    assert len(key) == 4 and key[3] == ledger_cell_spec.REAL_BUILD['fmt'].split('Result', 1)[1], \
+                        ('only the real-build Debug body is covered', key)
+                continue
             if basis == 'direct-source' or name == 'drop_model':
                 _verified_function(text, owner, name)
             else:
@@ -552,8 +602,9 @@ STATED = {
               '(owner decisions of 2026-11-30): the rows of ledger_reserve, ledger_commit and '
               'ledger_release inside MemoryBudget::reserve, Reservation::commit and '
               'MemoryBudget::release are direct-source and the four ledger_cancel rows '
-              'pinned-drop-model (ROW_BASES below); the five LedgerCell forwarding rows of '
-              'ledger_release stay stated (the real-build Cell form is not verified) '
+              'pinned-drop-model (ROW_BASES below); four of the five LedgerCell forwarding rows of '
+              'ledger_release (the real-build new, get, set and Debug bodies) are instantiated-kani by '
+              'actual-Rust Kani over every usize (ROW_KANI), the Verus-form Debug body stays stated '
               '(tools/direct-verus/budget-ledger.rs, budget-adapters.rs, '
               'tools/memory-proof/owner-credit.verus.rs, shared.verus.rs:172)',
               ['ledger_reserve', 'ledger_commit', 'ledger_cancel', 'ledger_release',
@@ -720,6 +771,8 @@ def disposition(contract, verified, closure=None, site=None):
         return PROVED
     if basis == PINNED_DROP:
         return PINNED_DROP
+    if basis == INSTANTIATED_ROW:
+        return INSTANTIATED
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

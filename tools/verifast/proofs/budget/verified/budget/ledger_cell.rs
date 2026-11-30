@@ -74,6 +74,7 @@ impl fmt::Debug for LedgerCell {
 // Verification build only (`verus_keep_ghost`): the same three methods over a
 // vstd `PCell<usize>`, each taking the ghost ledger (or, for `new`, the
 // opening slots) as an extra parameter, so that every read and write needs
-// the tracked permission of the word. Trusted correspondence (ledger cell
-// wrapper, trusted fact): `Cell::new`/`get`/`set` above behave as
-// `PCell::new`, `borrow` and `replace` with the permission below.
+// the tracked permission of the word. Correspondence: the real-build `new`,
+// `get` and `set` above are proved by actual-Rust Kani over every `usize`
+// (module `proofs`) to meet the clauses of the specifications below;
+// scripts/ledger_cell_spec.py pins both sides.

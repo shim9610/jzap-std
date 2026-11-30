@@ -382,7 +382,17 @@ memory orderings. Implemented in `scripts/premise_status.py` (`RELAXED`,
 ### Per-method instantiated Kani (approved by the owner on 2026-11-30)
 
 **`instantiated-kani@method`.** Chosen by the owner on 2026-11-30 for the four
-real-build `LedgerCell` rows of unit 2. It is a different form of evidence
+real-build `LedgerCell` rows of unit 2. Extended by the owner on 2026-11-30
+(third set of decisions on charge ownership) to admit exactly two more
+methods, `OwnedBudget::budget` and `OwnedConcurrentBudget::budget`
+(`src/budget/owned.rs`), in the same way: their determinism specification and
+harness names pinned by `scripts/policy_spec.py`, every input a `kani::any()`
+with no `kani::assume`, and the body-mutation control `owned-budget-changed`
+(the real `OwnedBudget::budget` returns `Accounting::Unmetered` in a copy and
+its harness fails) detected in the `budget-native` summary. Conditions 1 to 4
+below read, for these two methods, `src/budget/owned.rs`, the types
+`OwnedBudget` and `OwnedConcurrentBudget`, `scripts/policy_spec.py` and that
+control in place of the `LedgerCell` file, type, pin and control. It is a different form of evidence
 from `instantiated-kani`: no owner invariant and no inductive closure, and
 `scripts/owner_closure.py` is not consulted. The basis is reported under its
 own name and count; it is never merged into `instantiated-kani` or any other
@@ -419,6 +429,9 @@ own boundary (its model of `core`, CBMC). It is not a solver proof for every
 ### Pinned ownership induction (approved by the owner on 2026-11-30)
 
 **`pinned-ownership-induction`.** Approved by the owner on 2026-11-30 for the
+charge-ownership premise; conditions (b) and (c), the trusted facts and the
+completion effect revised by the owner on 2026-11-30 (unit 2, "Charge
+ownership: owner decisions of 2026-11-30, third set"). The basis covers the
 charge-ownership premise of the four credit contracts of unit 2
 (`allocation_credit`, `reallocation_credit`, `released_credit`,
 `transferred_credit`). It is reported under its own name and count and is
@@ -426,7 +439,8 @@ never merged into `direct-source`, `verified-caller`, `pinned-drop-model`,
 `relaxed-projection`, any form of `instantiated-kani`, `trust-boundary` or
 any other basis. It is not a solver proof: it combines a solver-verified
 ledger, a scanner-pinned induction over the writers of the ledger words and
-of an owner's charge fields, and named trusted facts.
+of an owner's charge fields with actual-Rust Kani harnesses for the listed
+instantiations, and named trusted facts.
 
 *What it justifies.* At a row of an owner's allocation, transfer or release
 (a call of `storage::allocate`, `storage::reallocate`,
@@ -471,88 +485,146 @@ call, provided the token premises of those transitions hold, which is what
 Verus form is `instantiated-kani@method` (Kani over every `usize`), stated
 with the row.
 
-**(b) Token.** For the owner type that holds the row (for the pilot: the
-Box owners `Box<T, P>`, `Box<[T], P>`, `Buffer`, the Box slice `IntoIter`,
-`AllocationGuard` and `CallRelease`), the fields that name its charge (the
-pointer, the layout or byte count, and the policy) satisfy:
+**(b) Charge invariant (revised by the owner on 2026-11-30, third set).**
+The token part is not checked by a text pattern alone. For each owner type
+of the pilot, the fields that name its charge are an owner invariant proved
+in the manner of the `instantiated-kani` owner closure
+(`scripts/owner_closure.py`): a scanner-pinned writer set, actual-Rust Kani
+harnesses on the real product functions, and an inductive closure. The
+owner types and their charge fields are:
 
-1. *Construction after a committed charge.* Each constructor literal that
-   writes these fields directly follows, in the same function, a committed
-   charge of exactly those bytes by exactly that policy value: a successful
-   `storage::allocate` (or `allocate_zeroed`) of the same layout expression
-   with `policy.budget()` of the same binding, or a `reserve` of the same
-   byte expression followed by `commit().retain()`, with no write, move or
-   reborrow of the policy binding and no write of the layout binding in
-   between; or it is a *verified transfer*: the fields are taken from
-   another owner of the same policy value and the same bytes that is itself
-   covered by this basis, and the source owner is consumed (moved, or
-   forgotten by `mem::forget`/`ManuallyDrop` in the same function) so that
-   only one of the two releases the charge.
-2. *Never changed afterwards.* Outside the constructor literals of 1, no
-   non-proof product site assigns these fields, takes them by `&mut`, binds
-   them in a mutable pattern, or passes the owner to `mem::swap`,
-   `mem::replace`, `ptr::write` or `ptr::read` except at a transfer of 1.
-   The writer set is pinned by the checker (a sha256 pin of each
-   constructor's comment-stripped body and the list of sites), and a new
-   writer refuses the table.
-3. *Release names the same charge.* The release site (the `Drop` body or a
-   consuming method) computes the released bytes and the accounting from
-   the same fields: the layout field, or for `Box` `Layout::for_value` of
-   the pointee (equal to `Layout::new::<T>()` for a sized `T`, and to the
-   array layout of the slice length for `[T]`, by the compiler item), and
-   `self.policy.budget()` on the unchanged policy field.
-4. *Single ownership and at most one release.* Trusted language fact, a
-   compiler item: a value of a type that is not `Copy` is moved, not
-   duplicated, by safe code; a moved-from value is not dropped; `drop` runs
-   at most once per value, with its fields intact, and not after
-   `mem::forget`. The owner types are not `Copy` and do not implement
-   `Clone`; their `TryClone` builds a new charge (condition 1).
-5. *Ledger sum.* The Verus protocol model
-   `tools/memory-proof/owner-credit.verus.rs` (with `shared.verus.rs`)
-   proves, over the ghost ledger, that an `AllocationCredit` created by
-   `allocation_credit` is `owns(l, c)`, that it survives every other owner's
-   transition (`preserved_credit`, `release_other_owner`: keys are
-   distinct), that `transferred_credit` keeps it for the same policy and
-   bytes, and that `released_credit` removes exactly it and keeps `wf`.
-   The connection to the product is the binding of the four contracts to
-   the rows (`scripts/credit_bindings.py`, `scripts/caller_bindings.py`);
-   that the model's `Ledger` and key stand for the product ledger and for
-   one live owner is a projection, stated with the row: the model is not
-   verified on the product source.
+| Owner | Charge fields | Bytes of the charge |
+| --- | --- | --- |
+| `Box<T, P>` (`src/boxed.rs`; also `Box<[T], P>`, `Box<str, P>` and the other unsized forms) | `ptr`, `policy` | `Layout::for_value(*ptr).size()` |
+| `Buffer<T, P>` (`src/boxed/buffer.rs`) | `ptr`, `layout`, `policy` | `layout.size()` |
+| the Box slice `IntoIter<T, P>` (`src/boxed/slice.rs`) | `ptr`, `layout`, `policy` | `layout.size()` |
+| `AllocationGuard` (`src/boxed.rs`) | `.0`, `.1`, `.2` | `.1.size()` |
+| `CallRelease<P>` (`src/boxed/call.rs`) | `policy`, `bytes` | `bytes` |
 
-**(c) Policy determinism.** For the policy type of the owner,
-`AllocationPolicy::budget` returns the same ledger at the allocation and at
-the release of one policy value: the fact of step A of the pilot (unit 2,
-"Charge ownership: owner decisions of 2026-11-30, second set"). A row whose
-owner can hold a policy type without this fact does not get the basis.
+The charge invariant of an owner value: the ledger that its policy (for a
+guard, its `Accounting`) names holds a committed charge of exactly the
+owner's bytes, created for this owner's allocation, and no other live owner
+holds that charge. The checker of the basis, `scripts/charge_closure.py`,
+wired into `scripts/premise_status.py` and the certificate's obligation
+table, establishes for a row:
+
+1. *Writer set.* From the scanner inventory of `scripts/caller_bindings.py`
+   (struct literals, assignments, `&mut` borrows and pattern bindings, and
+   the protocol calls) it collects every product site, in every non-proof
+   file, that writes a charge field of an owner: a struct literal of the
+   owner (for the tuple struct `AllocationGuard`, its construction call),
+   an assignment to a charge field or to a whole owner (`*self = ..`), a
+   `&mut` borrow or pattern binding of a charge field, a call of the
+   owner's public `unsafe` constructors (`Box::from_raw_parts` under any
+   path, `CallRelease::new`), and an extraction of a charge field
+   (`Box::into_raw_parts`, `ptr::read` of a charge field). Each site is
+   mapped in the pinned table `SITES` to Kani harnesses, to `open` with a
+   reason, or to `excluded` (a public `unsafe` entry point or a macro that
+   expands at user sites). A site without an entry, an entry without a site,
+   or a changed body of a function that holds a mapped site (sha256 of the
+   comment-stripped item) refuses the table.
+2. *Harnesses.* Actual-Rust Kani harnesses run the real product functions
+   with the real ledger (no stub of `storage`, `budget` or the allocator
+   calls). For a constructor: on success the ledger's committed bytes grew
+   by exactly the new owner's bytes, and the owner's policy names that same
+   ledger (`Accounting::same_domain`); on failure the ledger is unchanged.
+   For a writer or a transfer: the committed bytes are unchanged, the new
+   owner's bytes equal the old one's, and the policy names the same ledger.
+   For a release (a `Drop` body, an error path that drops a guard, a
+   consuming method that frees): the committed bytes fall by exactly the
+   owner's bytes on that ledger. Every harness ends by releasing what it
+   built and asserts that the committed bytes are back at their starting
+   value. The checker pins each harness body (sha256 of the comment-stripped
+   item) and its assertion lines, refuses any `kani::assume` or
+   `kani::any_where` in the proof file, requires every input to be a
+   `kani::any()` or a value of the listed instantiation, and requires each
+   harness to have a `kani::cover!` on its success path that Kani reports
+   satisfied. The ledger starts from `MemoryBudget::new(kani::any())` (or
+   the concurrent and owning forms) after an arbitrary prior retained
+   charge. Instantiations, listed with each row: the element `T = ()` and
+   `T = u64` (for slices, the listed lengths; for the slice copy, `[u64; N]`
+   arrays of the listed `N`), and the policy types listed with the harness.
+3. *Closure.* An owner is closed when every site of its writer set is mapped
+   to harnesses that all verified (in the certificate's verified set);
+   `open` and `excluded` sites leave it not closed. A row in a function that
+   creates the charge and sets the fields in the same function (an
+   allocation or a std adoption followed by the owner's construction, with
+   the guard that releases on its error path) needs the harnesses of that
+   function. A row that consumes the charge of an owner that existed before
+   the function (a release, a reallocation, a transfer out of an existing
+   owner) needs, in addition, that owner closed.
+
+**(c) Policy determinism (revised by the owner on 2026-11-30, third set).**
+`AllocationPolicy::budget` names the same ledger at the allocation and at
+the release of one policy value. For `OwnedBudget::budget` and
+`OwnedConcurrentBudget::budget` (`src/budget/owned.rs`, both non-generic)
+this is `instantiated-kani@method`: actual-Rust Kani harnesses on the real
+methods show that two calls on one value, with a ledger transition and a
+`try_clone` of the policy between them, return the same `Accounting`
+variant with the same pointer (`core::ptr::eq`), equal to `ledger()`; the
+specification and harness names are pinned (`scripts/policy_spec.py`) and a
+body-mutation control is detected (rule "Per-method instantiated Kani"). The
+simple policies (`Budget`, `Unmetered`, `ConcurrentBudget`, and `&P` of
+these and of the two owning policies) get the same fact from pinned Kani
+harnesses in the same check; they are not `instantiated-kani@method` rows.
+`AllocationPolicy` is sealed; the checker pins the list of its `Sealed`
+implementations, so the policy set is closed. A row whose policy type has no
+such harness does not get the basis.
 
 **Excluded.** Public `unsafe` entry points through which the user hands raw
 ownership to the library or takes it out (`Box::from_raw_parts`,
-`Box::from_raw`, `Box::into_raw_parts`-style functions, `CallRelease::new`,
-the `assume_init` functions, `Box<str>::from_utf8_unchecked`,
+`Box::from_raw`, `CallRelease::new`, the `assume_init` functions,
+`Box<str>::from_utf8_unchecked`, the `from_bytes_unchecked` functions,
 `Vec::from_raw_parts`) and the rows of macros that expand at user sites
 (`box_unsize`, `pin_box_unsize`, `box_call_once`, the downcast macros) are
 not covered. Such a row goes to the fixed trust-boundary list only if it is
 exactly one item there ("the caller of a public `unsafe fn` meets its
 documented contract"), under the rules of `trust-boundary`; otherwise it
-stays `premise-stated-not-proved`. A library call of such a function (for
-example `Box::from_raw_parts` inside `try_new_uninit_in`) is covered only
-when that call site meets (b) 1 as a verified transfer.
+stays `premise-stated-not-proved`. A library call of such a function is a
+site of its own in the writer set.
 
-**Controls.** The checker refuses, each in a test: (1) a new writer of an
-owner charge field; (2) a writer of a ledger word outside the verified
-functions; (3) a construction site that writes the charge fields without a
-preceding committed charge of the same bytes; (4) a policy changed between
-allocation and release (a write or replacement of the policy binding or
-field between the charge and the constructor, or after construction).
+**Controls.** The checker refuses, or the Kani run detects, each in a
+recorded control: (1) a new writer of a charge field (refused); (2) a writer
+of a ledger word outside the verified functions of (a) (refused); (3) a
+construction that sets the charge fields without a committed charge of the
+same bytes (the allocation of a constructor made against another
+accounting: its harness fails); (4) a release of a different byte count
+(its harness fails); (5) a policy changed between allocation and release
+(a release made against another accounting: its harness fails); (6) a
+harness with a `kani::assume` narrowing its inputs (refused).
 
-**Trusted and stated with every such row:** the compiler item for (b) 3 and
-(b) 4; the writer-site induction of (a) is over the pinned source text, not
-MIR; the projection of (b) 5; the `instantiated-kani@method` correspondence
-of `LedgerCell` and, for a concurrent ledger, the `relaxed-projection`
-fact; the allocator item ("a successful allocation or reallocation returns
-storage valid for the requested layout") where the row allocates; and the
-fact of (c) with the evidence it carries.
+**Trusted and stated with every such row** (exactly these):
+
+1. compiler items ("the compiler, `core` and `alloc` behave as documented"):
+   Rust move semantics (a value of a type that is not `Copy` is moved, not
+   duplicated, by safe code, and a moved-from value is not dropped); `drop`
+   runs at most once per value, with its fields intact, and not after
+   `mem::forget` or inside `ManuallyDrop`; private fields are written only
+   inside their module, so the scanner's file set holds every writer;
+2. the projection `tools/memory-proof/owner-credit.verus.rs` (with
+   `shared.verus.rs`) for the ledger sum: it proves that a credit created by
+   `allocation_credit` is owned, survives other owners' transitions
+   (`preserved_credit`, `release_other_owner`), is kept by
+   `transferred_credit` for the same policy and bytes, and is removed
+   exactly by `released_credit`; that its `Ledger` and key stand for the
+   product ledger and one live owner is a projection, not a proof on the
+   product source;
+3. the already-reported bases it rests on: `instantiated-kani@method` (the
+   real-build `LedgerCell` over every `usize`, and (c) for the two owning
+   policies; Kani's own boundary, its model of `core` and CBMC, is the
+   boundary of that basis and of the harnesses of (b)) and
+   `relaxed-projection` (the concurrent ledger word).
+
+Limits stated with the rows (not trusted facts): the writer-site induction
+of (a) and (b) is over the pinned source text and the scanner's channels,
+not MIR; the Kani harnesses of (b) cover the listed instantiations only and
+are not a solver proof for every `T` or every policy value.
+
+**Completion effect: pending owner decision.** The certificate reports the
+rows of this basis under its own name and count. Whether they block
+completion is not decided by the owner; until it is, the certificate counts
+them as open (`complete` stays false while one exists). How completion is
+computed for every other basis is unchanged.
 
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
@@ -5535,3 +5607,18 @@ credit contracts.
    change of what a row's basis states and needs approval.
 3. Approve making `TryClone`, `AllocationPolicy`, `SharedPolicy` and
    `Counter` known to Verus (option 1 above), as a separate unit of work.
+
+### Charge ownership: owner decisions of 2026-11-30, third set
+
+After the stop of step A the owner decided on 2026-11-30:
+
+| # | Decision (2026-11-30) | Status |
+| --- | --- | --- |
+| 1 | Condition (c), policy determinism, is proved by actual-Rust Kani on the real `OwnedBudget::budget` and `OwnedConcurrentBudget::budget` (`src/budget/owned.rs`; both types are non-generic): two calls on one value return the same ledger (`core::ptr::eq` on the returned references; the same `Accounting` variant and the same pointer). The basis `instantiated-kani@method` is extended to admit exactly these two methods (specification pinned, harness names pinned, a body-mutation control detected), in the same way as the `LedgerCell` rows. The simple policies (`Budget`, `Unmetered`, `ConcurrentBudget`, `&P` of these) get the same fact from Kani harnesses too, if cheap; otherwise they are listed as not covered | Rule text revised ("Per-method instantiated Kani", "Pinned ownership induction" (c)); implementation in step 2 below |
+| 2 | Condition (b), the token part, is not checked by text pattern alone. The owner's charge fields (pointer, layout or byte count, policy) are a Box owner invariant proved like the existing `instantiated-kani` owner closure: the writer set of the fields is pinned by the scanner, and actual-Rust Kani harnesses show that every constructor establishes "the policy's ledger was charged exactly `layout.size()` bytes (committed) for this owner's allocation before the fields are set", that every writer and transfer preserves it (same policy, same bytes), and that every release (the `Drop` guards, `into_inner`, conversions that free) returns exactly `layout.size()` to the same ledger. Instantiations as the existing closure rules allow (zero-sized and sized elements), named with each row | Rule text revised ("Pinned ownership induction" (b)); implementation in step 3 below |
+| 3 | The remaining trusted facts of `pinned-ownership-induction` are only: Rust move semantics, at-most-once `Drop` and private-field visibility (compiler); the projection `owner-credit.verus.rs` for the ledger sum (stated as a projection); and the already-reported bases it rests on (`instantiated-kani@method`, `relaxed-projection`). Public `unsafe` entry points and macros that expand at user sites stay excluded (trust-boundary only if they match the fixed list, otherwise stated) | Rule text revised ("Trusted and stated with every such row", "Excluded") |
+| 4 | Whether rows of this basis block completion is not yet decided: the certificate reports the basis under its own name and count. Completion effect: pending owner decision. How completion is computed for the other bases does not change | Rule text revised ("Completion effect: pending owner decision"): until the decision, the certificate counts these rows as open |
+
+The pilot stays on Box (the owners `Box`, `Buffer`, the Box slice `IntoIter`,
+`AllocationGuard` and `CallRelease`) and stops after it; Vec and the other
+owners are not started.

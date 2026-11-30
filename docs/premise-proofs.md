@@ -416,6 +416,144 @@ own boundary (its model of `core`, CBMC). It is not a solver proof for every
 `T` and the instantiation is listed in the certificate
 (`row_bases.instantiated_kani_method_rows`).
 
+### Pinned ownership induction (approved by the owner on 2026-11-30)
+
+**`pinned-ownership-induction`.** Approved by the owner on 2026-11-30 for the
+charge-ownership premise of the four credit contracts of unit 2
+(`allocation_credit`, `reallocation_credit`, `released_credit`,
+`transferred_credit`). It is reported under its own name and count and is
+never merged into `direct-source`, `verified-caller`, `pinned-drop-model`,
+`relaxed-projection`, any form of `instantiated-kani`, `trust-boundary` or
+any other basis. It is not a solver proof: it combines a solver-verified
+ledger, a scanner-pinned induction over the writers of the ledger words and
+of an owner's charge fields, and named trusted facts.
+
+*What it justifies.* At a row of an owner's allocation, transfer or release
+(a call of `storage::allocate`, `storage::reallocate`,
+`storage::deallocate`, `Accounting::release`, the commit and `retain` of a
+std adoption, the construction of an allocation guard, or a constructor
+field naming the charge), the verification build passes
+`#[cfg(verus_keep_ghost)]` arguments `Tracked::assume_new()` for the ledger
+ghost `g` and for the charge token, because the site is not verified. The
+basis states that these two ghost values exist in the real execution: `g`
+is a ledger ghost with `wf(g)` for the ledger the owner's policy names, and
+the token is a live charge token of exactly the bytes the site names.
+
+A row has the basis only when the checker of the basis (a scanner in the
+manner of `scripts/owner_closure.py`, wired into
+`scripts/premise_status.py` and the certificate's obligation table)
+establishes all of (a), (b) and (c) for it, and its contract is one of the
+four above.
+
+**(a) Ledger state.** The set of product sites that write the ledger words
+is pinned and consists only of verified ledger functions:
+
+1. `MemoryBudget::occupied` and `MemoryBudget::available` (`LedgerCell`) are
+   written only by `LedgerCell::set` calls inside `MemoryBudget::reserve`,
+   `MemoryBudget::release` and `Reservation::commit` (`direct-source`, target
+   `local-budget`) and inside the `Reservation` and `Charge` `Drop` bodies
+   (`pinned-drop-model`), and created only by `MemoryBudget::new`
+   (`direct-source`);
+2. `ConcurrentMemoryBudget::used` (`LedgerAtomic`) is written only by the
+   wrapper's `compare_exchange` and `fetch_sub` inside the verified
+   `ConcurrentMemoryBudget::reserve` and `release` (target
+   `concurrent-budget`), under the trusted fact of `relaxed-projection`, and
+   created only by `ConcurrentMemoryBudget::new`;
+3. no other site names these fields, takes them by `&mut`, binds them in a
+   pattern, replaces or swaps them.
+
+The writer-site induction pinned by a scanner was accepted as a separate
+basis on 2026-11-26 (AGENTS.md); here it gives: every real-build ledger
+state is reached from a verified constructor by verified transitions, each
+called under its `requires`, so the ledger invariant `wf` holds at every
+call, provided the token premises of those transitions hold, which is what
+(b) supplies. The correspondence of the real-build `LedgerCell` to its
+Verus form is `instantiated-kani@method` (Kani over every `usize`), stated
+with the row.
+
+**(b) Token.** For the owner type that holds the row (for the pilot: the
+Box owners `Box<T, P>`, `Box<[T], P>`, `Buffer`, the Box slice `IntoIter`,
+`AllocationGuard` and `CallRelease`), the fields that name its charge (the
+pointer, the layout or byte count, and the policy) satisfy:
+
+1. *Construction after a committed charge.* Each constructor literal that
+   writes these fields directly follows, in the same function, a committed
+   charge of exactly those bytes by exactly that policy value: a successful
+   `storage::allocate` (or `allocate_zeroed`) of the same layout expression
+   with `policy.budget()` of the same binding, or a `reserve` of the same
+   byte expression followed by `commit().retain()`, with no write, move or
+   reborrow of the policy binding and no write of the layout binding in
+   between; or it is a *verified transfer*: the fields are taken from
+   another owner of the same policy value and the same bytes that is itself
+   covered by this basis, and the source owner is consumed (moved, or
+   forgotten by `mem::forget`/`ManuallyDrop` in the same function) so that
+   only one of the two releases the charge.
+2. *Never changed afterwards.* Outside the constructor literals of 1, no
+   non-proof product site assigns these fields, takes them by `&mut`, binds
+   them in a mutable pattern, or passes the owner to `mem::swap`,
+   `mem::replace`, `ptr::write` or `ptr::read` except at a transfer of 1.
+   The writer set is pinned by the checker (a sha256 pin of each
+   constructor's comment-stripped body and the list of sites), and a new
+   writer refuses the table.
+3. *Release names the same charge.* The release site (the `Drop` body or a
+   consuming method) computes the released bytes and the accounting from
+   the same fields: the layout field, or for `Box` `Layout::for_value` of
+   the pointee (equal to `Layout::new::<T>()` for a sized `T`, and to the
+   array layout of the slice length for `[T]`, by the compiler item), and
+   `self.policy.budget()` on the unchanged policy field.
+4. *Single ownership and at most one release.* Trusted language fact, a
+   compiler item: a value of a type that is not `Copy` is moved, not
+   duplicated, by safe code; a moved-from value is not dropped; `drop` runs
+   at most once per value, with its fields intact, and not after
+   `mem::forget`. The owner types are not `Copy` and do not implement
+   `Clone`; their `TryClone` builds a new charge (condition 1).
+5. *Ledger sum.* The Verus protocol model
+   `tools/memory-proof/owner-credit.verus.rs` (with `shared.verus.rs`)
+   proves, over the ghost ledger, that an `AllocationCredit` created by
+   `allocation_credit` is `owns(l, c)`, that it survives every other owner's
+   transition (`preserved_credit`, `release_other_owner`: keys are
+   distinct), that `transferred_credit` keeps it for the same policy and
+   bytes, and that `released_credit` removes exactly it and keeps `wf`.
+   The connection to the product is the binding of the four contracts to
+   the rows (`scripts/credit_bindings.py`, `scripts/caller_bindings.py`);
+   that the model's `Ledger` and key stand for the product ledger and for
+   one live owner is a projection, stated with the row: the model is not
+   verified on the product source.
+
+**(c) Policy determinism.** For the policy type of the owner,
+`AllocationPolicy::budget` returns the same ledger at the allocation and at
+the release of one policy value: the fact of step A of the pilot (unit 2,
+"Charge ownership: owner decisions of 2026-11-30, second set"). A row whose
+owner can hold a policy type without this fact does not get the basis.
+
+**Excluded.** Public `unsafe` entry points through which the user hands raw
+ownership to the library or takes it out (`Box::from_raw_parts`,
+`Box::from_raw`, `Box::into_raw_parts`-style functions, `CallRelease::new`,
+the `assume_init` functions, `Box<str>::from_utf8_unchecked`,
+`Vec::from_raw_parts`) and the rows of macros that expand at user sites
+(`box_unsize`, `pin_box_unsize`, `box_call_once`, the downcast macros) are
+not covered. Such a row goes to the fixed trust-boundary list only if it is
+exactly one item there ("the caller of a public `unsafe fn` meets its
+documented contract"), under the rules of `trust-boundary`; otherwise it
+stays `premise-stated-not-proved`. A library call of such a function (for
+example `Box::from_raw_parts` inside `try_new_uninit_in`) is covered only
+when that call site meets (b) 1 as a verified transfer.
+
+**Controls.** The checker refuses, each in a test: (1) a new writer of an
+owner charge field; (2) a writer of a ledger word outside the verified
+functions; (3) a construction site that writes the charge fields without a
+preceding committed charge of the same bytes; (4) a policy changed between
+allocation and release (a write or replacement of the policy binding or
+field between the charge and the constructor, or after construction).
+
+**Trusted and stated with every such row:** the compiler item for (b) 3 and
+(b) 4; the writer-site induction of (a) is over the pinned source text, not
+MIR; the projection of (b) 5; the `instantiated-kani@method` correspondence
+of `LedgerCell` and, for a concurrent ledger, the `relaxed-projection`
+fact; the allocator item ("a successful allocation or reallocation returns
+storage valid for the requested layout") where the row allocates; and the
+fact of (c) with the evidence it carries.
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),
@@ -5300,3 +5438,23 @@ the count table of `test_certificate_rows_have_no_fixed_disposition`, which
 gained the zero entry of the new disposition. `verify.sh` (quick) first failed
 on the review hash of `src/deque.rs` in `scripts/verify_deque.py`, before the
 pins were renewed.
+
+### Charge ownership: owner decisions of 2026-11-30, second set
+
+Background: the premise of the four credit contracts (`allocation_credit`,
+`reallocation_credit`, `released_credit`, `transferred_credit`; 123 stated
+rows, 94 of them in Box) is charge ownership. Two blockers were found before
+any change: (A) an owner calls `policy.budget()` at allocation and again at
+release, so the two calls must name the same ledger, and for `OwnedBudget`
+and `OwnedConcurrentBudget` (`src/budget/owned.rs`) the ledger comes through
+`Strong::as_ref` (`unsafe { &*data(self.ptr) }`, `src/shared/traits.rs`),
+which Verus does not accept; (B) releases happen in `Drop` bodies, which
+cannot take the ghost ledger `g`, and a local-ledger invariant field cannot
+be built under the Verus cfg alone (local probes,
+`target/verification/i16/unit2/localinv-probe/`). The owner decided:
+
+| # | Decision (2026-11-30) | Status |
+| --- | --- | --- |
+| 1 | The change of the unsafe-operation scanner in `1313c04`/`834b3fa` is approved: `parsed_operations` (`scripts/caller_bindings.py`) drops `vstd::prelude::Tracked::assume_new` from an unsafe block's operations only when every textual occurrence in the block is a `#[cfg(verus_keep_ghost)]` argument, and fails otherwise | Approved; recorded here. No change |
+| 2 | Blocker A is solved by a Verus form of `Strong::as_ref` over vstd raw pointers with a tracked read permission (`ptr_ref(self.ptr, Tracked(self.perm.borrow()))`, `requires perm.ptr() == ptr && perm.is_init()`, `ensures *r == perm.value()`, so two calls return the same value), in the dual-form pattern of `LedgerCell`: the real-build body unchanged, a cfg-only ghost permission field on the handle, a cfg-only Verus body, and real-build correspondence evidence. Where the permission is created (Rc/Arc construction) and duplicated (clone) and those paths are not verified, one cfg-only `assume_new` at construction is allowed and that row stays stated (the unit 6 premise "payload live while a strong handle exists"). Goal: a verified determinism postcondition of `OwnedBudget::budget` and the concurrent form, usable by owners. A non-cfg change, a new trusted fact, or touching the shared counter protocol beyond cfg-only fields stops the step | Pending (step A) |
+| 3 | Blocker B is solved by a new basis, `pinned-ownership-induction`, defined in the rule section ("Pinned ownership induction") before it is used: the ghost arguments at owner release and transfer sites are justified by (a) the scanner-pinned writer set of the ledger words, (b) the scanner-pinned writer set of each owner's charge fields with Rust move semantics and the Verus protocol model `owner-credit.verus.rs`, and (c) the policy determinism of step A. Public `unsafe` entry points and user-site macro rows are not covered. Pilot on Box only, then stop | Rule defined; pilot pending |

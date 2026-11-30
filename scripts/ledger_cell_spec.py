@@ -36,6 +36,12 @@ SOURCE = 'src/budget/ledger_cell.rs'
 VERIFAST = 'tools/verifast/proofs/budget/verified/budget/ledger_cell.rs'
 GHOST = 'src/budget/ledger_ghost.rs'
 HARNESS_MODULE = 'budget::ledger_cell::proofs'
+# The type of the rows and the body-mutation control of the real-build form
+# (scripts/verify_budget_native.py --mutations: `get` returns `self.0.get() ^ 1`
+# and ledger_cell_new_holds_every_word fails). The basis instantiated-kani@method
+# (scripts/premise_status.py) needs this control detected.
+TYPE = 'LedgerCell'
+CONTROL = 'ledger-cell-get-changed'
 
 # One shared clause per operation: the Verus form's specification (whitespace
 # removed), the ghost definitions it names, and the Kani assertions of the

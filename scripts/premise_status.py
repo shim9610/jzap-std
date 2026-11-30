@@ -46,6 +46,17 @@ A second basis was approved on 2026-11-30 (issue #16, unit 2):
   location's modification order; load is related to no ghost state. Reported
   under its own name.
 
+A third basis was approved on 2026-11-30 (issue #16, unit 2, owner decision of
+that day on the LedgerCell rows):
+
+- ``instantiated-kani@method``: the row is in a method listed in ``ROW_KANI``
+  whose actual-Rust Kani harness checks it over every input of the listed
+  instantiation (no ``kani::assume``, every input ``kani::any()``), with the
+  specification pinned against the Verus form by scripts/ledger_cell_spec.py,
+  and the body-mutation control of ``ROW_KANI`` detected. It is a per-method
+  functional proof, not an owner invariant with an inductive closure, and is
+  never merged into ``instantiated-kani``. Reported under its own name.
+
 Row bases (``ROW_BASES``, 2026-11-30): a contract whose rows do not all meet
 one basis lists the functions whose rows do; its other rows stay stated.
 
@@ -165,7 +176,14 @@ ESTABLISHED = {
 # intact, and not after mem::forget (compiler item). Reported under its own
 # name; it is not direct-source.
 PINNED_DROP = 'pinned-drop-model'
-INSTANTIATED_ROW = 'instantiated-kani'
+# Issue #16, unit 2: the basis instantiated-kani@method (approved by the owner on
+# 2026-11-30, docs/premise-proofs.md, "Per-method instantiated Kani"). A row is in
+# a method of ROW_KANI proved by its own actual-Rust Kani harness over every input
+# of the listed instantiation, the clauses pinned by scripts/ledger_cell_spec.py
+# and the ROW_KANI body-mutation control detected. Not an owner invariant with an
+# inductive closure (that is instantiated-kani, which needs owner_closure.py);
+# reported under its own name and never merged into instantiated-kani.
+METHOD_KANI = 'instantiated-kani@method'
 # Issue #16, unit 2: the basis relaxed-projection (approved by the owner on
 # 2026-11-30, docs/premise-proofs.md, "Relaxed projection"). A row is in the
 # wrapper of the concurrent ledger word (src/budget/concurrent/ledger_atomic.rs),
@@ -223,11 +241,11 @@ ROW_BASES = {
                        # Kani over every machine word, its clauses pinned against the Verus form by
                        # scripts/ledger_cell_spec.py. The Verus-form Debug body (a fixed name, compiled
                        # only under verus_keep_ghost) is not listed and stays stated.
-                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'new'): 'instantiated-kani',
-                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'get'): 'instantiated-kani',
-                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'set'): 'instantiated-kani',
+                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'new'): METHOD_KANI,
+                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'get'): METHOD_KANI,
+                       ('src/budget/ledger_cell.rs', 'LedgerCell', 'set'): METHOD_KANI,
                        ('src/budget/ledger_cell.rs', 'LedgerCell', 'fmt', '{fmt::Debug::fmt(&self.0,f)}'):
-                           'instantiated-kani'},
+                           METHOD_KANI},
     'ledger_cancel': {('src/budget.rs', 'Reservation', 'drop'): PINNED_DROP,
                       ('src/budget.rs', 'Charge', 'drop'): PINNED_DROP,
                       ('src/budget.rs', 'Reservation', 'drop_model'): PINNED_DROP,
@@ -271,17 +289,20 @@ ROW_BASIS_TARGET = 'direct:' + PINNED_DROP_TARGET
 CONCURRENT_TARGET = 'direct:concurrent-budget'
 # The direct target that must be verified for a row basis, by file.
 ROW_TARGETS = {'src/budget/concurrent.rs': CONCURRENT_TARGET, 'src/budget/concurrent/ledger_atomic.rs': CONCURRENT_TARGET}
-# instantiated-kani row bases: the file of the rows, the instantiation named in
-# the certificate and the Kani harnesses (actual Rust, every machine word) whose
-# results must be in the verified set; their clauses are pinned against the Verus
-# form by scripts/ledger_cell_spec.py (checked by check_row_bases).
+# instantiated-kani@method row bases: the file of the rows, the instantiation
+# named in the certificate, the Kani harnesses (actual Rust, every machine word)
+# whose results must be in the verified set, and the body-mutation control of
+# scripts/verify_budget_native.py --mutations that must be detected (in the
+# verified set as 'kani-control:<name>'); their clauses are pinned against the
+# Verus form by scripts/ledger_cell_spec.py (checked by check_row_bases).
 ROW_KANI = {
     'src/budget/ledger_cell.rs': dict(
         instantiation='LedgerCell real-build form (Cell<usize>), every usize value',
         harnesses=('budget::ledger_cell::proofs::ledger_cell_new_holds_every_word',
                    'budget::ledger_cell::proofs::ledger_cell_get_reads_without_writing',
                    'budget::ledger_cell::proofs::ledger_cell_set_stores_every_word_and_leaves_other_cells',
-                   'budget::ledger_cell::proofs::ledger_cell_debug_reads_without_writing')),
+                   'budget::ledger_cell::proofs::ledger_cell_debug_reads_without_writing'),
+        control='ledger-cell-get-changed'),
 }
 _IMPL = re.compile(r"(?m)^impl\b[^{]*\{")
 
@@ -396,7 +417,8 @@ def row_basis(contract, site, verified):
 
     A key may name a function (file, impl, function) or one body of it
     (file, impl, function, body text with whitespace removed); the body key is
-    tried first. An instantiated-kani row needs its harnesses in `verified`."""
+    tried first. An instantiated-kani@method row needs its harnesses and its
+    body-mutation control in `verified`."""
     if contract not in ROW_BASES or site is None or ROW_TARGETS.get(site.get('file'), ROW_BASIS_TARGET) not in verified:
         return None
     context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
@@ -405,9 +427,10 @@ def row_basis(contract, site, verified):
     basis = table.get(key + (_compact(site.get('expression')),)) if site.get('expression') else None
     if basis is None:
         basis = table.get(key)
-    if basis == INSTANTIATED_ROW:
+    if basis == METHOD_KANI:
         kani = ROW_KANI.get(site.get('file'))
-        if kani is None or not all('kani:' + h in verified for h in kani['harnesses']):
+        if kani is None or not all('kani:' + h in verified for h in kani['harnesses']) \
+                or 'kani-control:' + kani['control'] not in verified:
             return None
     return basis
 
@@ -423,12 +446,15 @@ def check_row_bases(root, rows=(), verified=()):
         for key, basis in table.items():
             file, owner, name = key[:3]
             text = texts.setdefault(file, (root / file).read_text())
-            if basis == INSTANTIATED_ROW:
+            assert basis != INSTANTIATED, ('instantiated-kani is an owner-closure basis, not a row basis', contract, key)
+            if basis == METHOD_KANI:
                 import ledger_cell_spec
-                assert file in ROW_KANI and file == ledger_cell_spec.SOURCE, ('instantiated-kani row outside ROW_KANI', contract, key)
+                assert file in ROW_KANI and file == ledger_cell_spec.SOURCE, ('instantiated-kani@method row outside ROW_KANI', contract, key)
                 report = ledger_cell_spec.check(root)
                 assert sorted(ROW_KANI[file]['harnesses']) == report['harnesses'], ('ROW_KANI harnesses differ from the pinned clauses', key)
-                assert name in {row['operation'] for row in report['clauses']}, ('instantiated-kani row without a pinned clause', key)
+                assert ROW_KANI[file].get('control') == ledger_cell_spec.CONTROL, ('ROW_KANI control is not the pinned body mutation', key)
+                assert owner == ledger_cell_spec.TYPE and name in {row['operation'] for row in report['clauses']}, \
+                    ('instantiated-kani@method row without a pinned clause', key)
                 if name == 'fmt':
                     assert len(key) == 4 and key[3] == ledger_cell_spec.REAL_BUILD['fmt'].split('Result', 1)[1], \
                         ('only the real-build Debug body is covered', key)
@@ -694,8 +720,8 @@ STATED = {
               'ledger_release inside MemoryBudget::reserve, Reservation::commit and '
               'MemoryBudget::release are direct-source and the four ledger_cancel rows '
               'pinned-drop-model (ROW_BASES below); four of the five LedgerCell forwarding rows of '
-              'ledger_release (the real-build new, get, set and Debug bodies) are instantiated-kani by '
-              'actual-Rust Kani over every usize (ROW_KANI), the Verus-form Debug body stays stated '
+              'ledger_release (the real-build new, get, set and Debug bodies) are instantiated-kani@method '
+              'by actual-Rust Kani over every usize (ROW_KANI), the Verus-form Debug body stays stated '
               '(tools/direct-verus/budget-ledger.rs, budget-adapters.rs, '
               'tools/memory-proof/owner-credit.verus.rs, shared.verus.rs:172)',
               ['ledger_reserve', 'ledger_commit', 'ledger_cancel', 'ledger_release',
@@ -829,10 +855,10 @@ PROVED = 'solver-and-source-connected'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
-DISPOSITIONS = (PROVED, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED,
-                STATED_NOT_PROVED, UNPROVED)
+DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP,
+                RELAXED, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED)
+NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED)
 
 
 def premise(contract):
@@ -862,8 +888,8 @@ def disposition(contract, verified, closure=None, site=None):
         return PROVED
     if basis == PINNED_DROP:
         return PINNED_DROP
-    if basis == INSTANTIATED_ROW:
-        return INSTANTIATED
+    if basis == METHOD_KANI:
+        return METHOD_KANI
     if basis == RELAXED:
         return RELAXED
     if status == PINNED_DROP:

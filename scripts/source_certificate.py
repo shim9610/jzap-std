@@ -10,7 +10,8 @@ Each source obligation has one disposition of premise_status.DISPOSITIONS:
 solver-and-source-connected (verified contract, premise established),
 instantiated-kani and trust-boundary (the two bases approved on 2026-11-26,
 reported under their own names), the rule A/C forms of instantiated-kani,
-pinned-drop-model and relaxed-projection (approved on 2026-11-30), premise-stated-not-proved (verified
+pinned-drop-model, relaxed-projection and instantiated-kani@method (approved on
+2026-11-30, each under its own name), premise-stated-not-proved (verified
 contract, premise only stated) and unproved (no verified contract).
 Completion requires no premise-stated-not-proved and no unproved row.
 """
@@ -500,6 +501,8 @@ def main():
     native=next(r for r in owner['results'] if r['name']=='owner-protocol')
     assert hashlib.sha256(generated.encode()).hexdigest()==native['generated_sha256'],'generated proof input differs from the verified input'
     verified=verified_function_names(generated) | set(string['verified_functions']) | set(shared['verified_functions']) | set(btree['verified_functions']) | {'kani:'+h for h in budget_native['kani_harnesses']+string['core']['kani_harnesses']+shared['kani_harnesses']+btree['kani_harnesses']}
+    # Detected budget-native body-mutation controls (the basis instantiated-kani@method needs its control).
+    verified|={'kani-control:'+c['name'] for c in budget_native['controls'] if c['detected']}
     # These compatibility calls are checked inside the actual product crate in
     # the owner composition. Their bodies only invoke the original state methods.
     producer_root=Path(collected['owner-protocol']['checkout']) if collected is not None else ROOT
@@ -606,10 +609,10 @@ def main():
     source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
     counts=obligation_counts(source_obligations)
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.
-    from premise_status import PINNED_DROP_FACT,ROW_KANI,RELAXED_FACT
+    from premise_status import METHOD_KANI,PINNED_DROP_FACT,ROW_KANI,RELAXED_FACT
     row_bases=dict(rows=check_row_bases(ROOT,[(row['site'],row['contract']) for row in source_obligations],verified),
                    budget_numeric_callers=check_verified_callers(ROOT),pinned_drop_model=PINNED_DROP_FACT,relaxed_projection=RELAXED_FACT,
-                   instantiated_kani_rows={f:dict(v,harnesses=list(v['harnesses']),note='actual-Rust Kani for the named instantiation; not a solver proof for every T') for f,v in ROW_KANI.items()})
+                   instantiated_kani_method_rows={f:dict(v,basis=METHOD_KANI,harnesses=list(v['harnesses']),note='per-method actual-Rust Kani for the named instantiation, spec pinned by scripts/ledger_cell_spec.py, body-mutation control detected; not an owner closure and not a solver proof for every T') for f,v in ROW_KANI.items()})
     # A row whose premise is only stated is open: the certificate is complete
     # only when no row is premise-stated-not-proved or unproved. Rows of the
     # approved named bases do not block and are reported under their own names.
@@ -623,7 +626,7 @@ def main():
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
         source_obligation_counts=counts,owner_closure=closure,instantiations=instantiations,row_bases=row_bases,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
-            'and zero unproved link edges; instantiated-kani, instantiated-kani+local, instantiated-kani+trust, '
+            'and zero unproved link edges; instantiated-kani, instantiated-kani@method, instantiated-kani+local, instantiated-kani+trust, '
             'trust-boundary, pinned-drop-model and relaxed-projection rows are reported under their own '
             'names and counts and do not block',
         steps=steps,reused_models=args.reuse_models,bplus=bplus,

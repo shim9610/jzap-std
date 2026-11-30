@@ -721,7 +721,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -1526,16 +1526,17 @@ class LedgerBasisTests(unittest.TestCase):
 
     def test_rows_inside_the_verified_methods_move_and_the_rest_stay_stated(self):
         ps=self.ps
-        kani={'kani:'+h for h in ps.ROW_KANI['src/budget/ledger_cell.rs']['harnesses']}
+        kani={'kani:'+h for h in ps.ROW_KANI['src/budget/ledger_cell.rs']['harnesses']}|{'kani-control:ledger-cell-get-changed'}
         verified={'ledger_reserve','ledger_commit','ledger_release','ledger_cancel',ps.ROW_BASIS_TARGET}|kani
         cases=[('ledger_reserve',self.site('MemoryBudget','reserve'),ps.PROVED),
                ('ledger_commit',self.site("Reservation < 'a >",'commit'),ps.PROVED),
                ('ledger_release',self.site('MemoryBudget','release'),ps.PROVED),
                ('ledger_cancel',self.site("Reservation < '_ >",'drop'),ps.PINNED_DROP),
                ('ledger_cancel',self.site("Charge < '_ >",'drop_model'),ps.PINNED_DROP),
-               # The real-build LedgerCell bodies: instantiated-kani with their harnesses.
-               ('ledger_release',self.site('LedgerCell','set','src/budget/ledger_cell.rs'),ps.INSTANTIATED),
-               ('ledger_release',dict(self.site('LedgerCell','fmt','src/budget/ledger_cell.rs'),expression='{ fmt :: Debug :: fmt (& self . 0 , f) }'),ps.INSTANTIATED),
+               # The real-build LedgerCell bodies: instantiated-kani@method with their harnesses
+               # and their body-mutation control.
+               ('ledger_release',self.site('LedgerCell','set','src/budget/ledger_cell.rs'),ps.METHOD_KANI),
+               ('ledger_release',dict(self.site('LedgerCell','fmt','src/budget/ledger_cell.rs'),expression='{ fmt :: Debug :: fmt (& self . 0 , f) }'),ps.METHOD_KANI),
                # The Verus-form Debug body (verification build only) stays stated.
                ('ledger_release',dict(self.site('LedgerCell','fmt','src/budget/ledger_cell.rs'),expression='{ f . write_str ("LedgerCell") }'),ps.STATED_NOT_PROVED),
                # A row of the contract in another function stays stated.
@@ -1550,10 +1551,13 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(ps.disposition('ledger_reserve',verified),ps.STATED_NOT_PROVED)
         self.assertEqual(ps.check_row_bases(ROOT,[(s,c) for c,s,_ in cases],verified),
                          {'ledger_reserve':{'direct-source':1},'ledger_commit':{'direct-source':1},
-                          'ledger_release':{'direct-source':1,ps.INSTANTIATED:2},'ledger_cancel':{ps.PINNED_DROP:2}})
-        # Without one LedgerCell harness in the verified set its rows stay stated.
+                          'ledger_release':{'direct-source':1,ps.METHOD_KANI:2},'ledger_cancel':{ps.PINNED_DROP:2}})
+        # Without one LedgerCell harness, or without the detected body-mutation
+        # control, in the verified set its rows stay stated.
         cell=self.site('LedgerCell','get','src/budget/ledger_cell.rs')
-        self.assertEqual(ps.disposition('ledger_release',verified-{sorted(kani)[0]},None,cell),ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.disposition('ledger_release',verified,None,cell),ps.METHOD_KANI)
+        for missing in sorted(kani):
+            self.assertEqual(ps.disposition('ledger_release',verified-{missing},None,cell),ps.STATED_NOT_PROVED,missing)
 
     def test_concurrent_rows_move_only_with_the_concurrent_target(self):
         ps=self.ps
@@ -1655,8 +1659,39 @@ class LedgerBasisTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError,'VeriFast LedgerCell postcondition changed'):lcs.check(root)
         # The Verus-form Debug body cannot be given the basis.
         from unittest.mock import patch
-        with patch.dict(self.ps.ROW_BASES,{'ledger_release':{('src/budget/ledger_cell.rs','LedgerCell','fmt','{f.write_str("LedgerCell")}'):self.ps.INSTANTIATED}}):
+        with patch.dict(self.ps.ROW_BASES,{'ledger_release':{('src/budget/ledger_cell.rs','LedgerCell','fmt','{f.write_str("LedgerCell")}'):self.ps.METHOD_KANI}}):
             with self.assertRaisesRegex(AssertionError,'only the real-build Debug body'):self.ps.check_row_bases(ROOT)
+
+    def test_method_kani_basis_is_separate_and_refused_off_the_spec(self):
+        """instantiated-kani@method (owner decision of 2026-11-30): its own name, only on pinned rows."""
+        ps=self.ps
+        from unittest.mock import patch
+        self.assertEqual(ps.METHOD_KANI,'instantiated-kani@method')
+        self.assertNotEqual(ps.METHOD_KANI,ps.INSTANTIATED)
+        self.assertIn(ps.METHOD_KANI,ps.DISPOSITIONS);self.assertIn(ps.METHOD_KANI,ps.NAMED_BASES)
+        self.assertEqual(sorted(k[2] for k,b in ps.ROW_BASES['ledger_release'].items() if b==ps.METHOD_KANI),['fmt','get','new','set'])
+        self.assertNotIn(ps.INSTANTIATED,{b for table in ps.ROW_BASES.values() for b in table.values()})
+        self.assertEqual(ps.ROW_KANI['src/budget/ledger_cell.rs']['control'],'ledger-cell-get-changed')
+        # Rows not pinned by scripts/ledger_cell_spec.py are refused by the certificate check.
+        unpinned={
+            'row of another file':('src/budget.rs','MemoryBudget','occupied'),
+            'unpinned method of the wrapper':('src/budget/ledger_cell.rs','LedgerCell','replace'),
+            'another type in the wrapper file':('src/budget/ledger_cell.rs','OtherCell','get'),
+        }
+        for name,key in unpinned.items():
+            with patch.dict(ps.ROW_BASES,{'ledger_release':{key:ps.METHOD_KANI}}):
+                with self.assertRaisesRegex(AssertionError,'instantiated-kani@method row',msg=name):ps.check_row_bases(ROOT)
+        # The owner-closure basis cannot be used as a row basis.
+        with patch.dict(ps.ROW_BASES,{'ledger_release':{('src/budget/ledger_cell.rs','LedgerCell','get'):ps.INSTANTIATED}}):
+            with self.assertRaisesRegex(AssertionError,'not a row basis'):ps.check_row_bases(ROOT)
+        # A ROW_KANI control that is not the pinned body mutation is refused.
+        cell=dict(ps.ROW_KANI['src/budget/ledger_cell.rs'],control='unmodeled-reserve-panic')
+        with patch.dict(ps.ROW_KANI,{'src/budget/ledger_cell.rs':cell}):
+            with self.assertRaisesRegex(AssertionError,'not the pinned body mutation'):ps.check_row_bases(ROOT)
+        # The certificate builds the control marker from the budget-native summary.
+        text=(ROOT/'scripts/source_certificate.py').read_text()
+        self.assertIn("verified|={'kani-control:'+c['name'] for c in budget_native['controls'] if c['detected']}",text)
+        self.assertIn('instantiated_kani_method_rows',text)
 
     def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):
         """storage::deallocate callers pass cfg(verus_keep_ghost) ghost tokens inside unsafe blocks."""

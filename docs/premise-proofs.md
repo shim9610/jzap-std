@@ -34,7 +34,10 @@ Both are implemented in `scripts/premise_status.py` (step 9 below):
 is exactly the owner invariant (plus `call_requires`) and every bound row is in
 a function of the owner generic in its element type; the certificate fails
 otherwise. The certificate reports the two bases under their own names and
-counts; their rows do not block completion.
+counts; their rows do not block completion. The per-method form
+`instantiated-kani@method` (2026-11-30) is a separate basis with its own
+acceptance condition ("Per-method instantiated Kani" below); its rows are not
+counted under `instantiated-kani`.
 
 ### Extended acceptance and storage validity (approved by the owner on 2026-11-28)
 
@@ -301,8 +304,9 @@ form, and VeriFast narrowed"), the correspondence of item 3 is no longer
 trusted for `new`, `get`, `set` and the real-build `Debug` body: actual-Rust
 Kani harnesses prove the real-build bodies over every `usize` against the
 clauses the Verus form assumes, and `scripts/ledger_cell_spec.py` pins both
-sides. What Kani itself trusts (its model of `core`, CBMC) is the
-`instantiated-kani` boundary.
+sides. What Kani itself trusts (its model of `core`, CBMC) is the Kani
+boundary of the basis `instantiated-kani@method` ("Per-method instantiated
+Kani" below).
 
 ### Pinned Drop model (approved by the owner on 2026-11-30)
 
@@ -374,6 +378,43 @@ block completion. It is to be replaced by a solver proof when Verus supports
 memory orderings. Implemented in `scripts/premise_status.py` (`RELAXED`,
 `ROW_BASES`, `ROW_TARGETS`: a row gets it only while the direct target
 `concurrent-budget` is verified).
+
+### Per-method instantiated Kani (approved by the owner on 2026-11-30)
+
+**`instantiated-kani@method`.** Chosen by the owner on 2026-11-30 for the four
+real-build `LedgerCell` rows of unit 2. It is a different form of evidence
+from `instantiated-kani`: no owner invariant and no inductive closure, and
+`scripts/owner_closure.py` is not consulted. The basis is reported under its
+own name and count; it is never merged into `instantiated-kani` or any other
+basis, and it does not block completion. A row has it only when all of the
+following hold (`scripts/premise_status.py`, `METHOD_KANI`, `ROW_KANI`,
+`row_basis`, `check_row_bases`):
+
+1. the row is in a method listed for this basis in `ROW_BASES`, of the type and
+   file named in `ROW_KANI` (`LedgerCell`, `src/budget/ledger_cell.rs`), and
+   that method has a pinned clause in `scripts/ledger_cell_spec.py`; for
+   `Debug::fmt` only the real-build body;
+2. each method's actual-Rust Kani harness (the `ROW_KANI` harnesses, equal to
+   the harnesses pinned by `ledger_cell_spec.py`) is in the verified set, and
+   runs over every input of the listed instantiation (`Cell<usize>`, every
+   `usize`): every input a `kani::any()` and no `kani::assume`, checked by the
+   pin;
+3. the specification of each harness is pinned by `ledger_cell_spec.py`
+   against the clause the Verus form assumes (the `requires`/`ensures` text,
+   the ghost definitions it names, the Kani assertions and the real-build
+   bodies);
+4. the body-mutation control of `ROW_KANI` (`ledger-cell-get-changed`: the
+   real `get` returns `self.0.get() ^ 1` in a copy and
+   `ledger_cell_new_holds_every_word` fails), the control pinned in
+   `ledger_cell_spec.CONTROL`, is detected in the `budget-native` summary
+   (`kani-control:ledger-cell-get-changed` in the certificate's verified set).
+
+`check_row_bases` refuses the table when a listed row is outside `ROW_KANI`,
+names another type, has no pinned clause, or when `ROW_KANI` names another
+control; it also refuses `instantiated-kani` as a row basis. Trusted: Kani's
+own boundary (its model of `core`, CBMC). It is not a solver proof for every
+`T` and the instantiation is listed in the certificate
+(`row_bases.instantiated_kani_method_rows`).
 
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
@@ -4659,6 +4700,10 @@ CBMC).
 | Contract | Rows | Where | Old basis | New basis |
 | --- | ---: | --- | --- | --- |
 | `ledger_release` | 4 | real-build `LedgerCell::new`, `get`, `set`, `Debug::fmt` | `premise-stated-not-proved` | `instantiated-kani` |
+
+(Reported since the owner decision of 2026-11-30 under the separate basis
+`instantiated-kani@method`; see "Per-method Kani basis for the `LedgerCell`
+rows" below.)
 | `ledger_release` | 1 | Verus-form `Debug::fmt` (verification build only) | `premise-stated-not-proved` | unchanged |
 
 **Gap 2, the `Drop` bodies.** VeriFast checks the specification of a
@@ -5135,3 +5180,123 @@ twice: after the product change, and again on the final tree of both steps.
 Certificate counts and the checks of this step are recorded with the next
 step, in "Certificate counts and checks after both steps" below; the checks
 were run once, on the tree of both steps.
+
+### Per-method Kani basis for the `LedgerCell` rows (owner decision of 2026-11-30)
+
+The four real-build `LedgerCell` rows (`new`, `get`, `set`, the real-build
+`Debug::fmt`; contract `ledger_release`) were reported under
+`instantiated-kani`, but that basis is defined as an owner invariant with an
+inductive closure, accepted only while `scripts/owner_closure.py` reports the
+owner closed. These rows are per-method functional Kani proofs over every
+`usize` with a specification pinned by `scripts/ledger_cell_spec.py`. The owner
+chose to report them under their own basis name, `instantiated-kani@method`,
+defined in the rule section ("Per-method instantiated Kani"), never merged
+into `instantiated-kani` or any other basis.
+
+**Implementation** (`scripts/premise_status.py`): `METHOD_KANI =
+'instantiated-kani@method'`, a disposition and a named basis of its own
+(`DISPOSITIONS`, `NAMED_BASES`); the four `ROW_BASES['ledger_release']`
+entries use it; `ROW_KANI` names the body-mutation control
+`ledger-cell-get-changed` (pinned as `ledger_cell_spec.CONTROL`); `row_basis`
+gives the basis only while all four harnesses and
+`kani-control:ledger-cell-get-changed` are in the verified set;
+`check_row_bases` refuses a row outside `ROW_KANI`, of another type than
+`ledger_cell_spec.TYPE`, without a pinned clause, a `ROW_KANI` control other
+than the pinned one, and `instantiated-kani` used as a row basis.
+`scripts/source_certificate.py` adds `kani-control:<name>` for every
+detected `budget-native` control to the verified set (the stage already
+requires both controls detected), lists the instantiation under
+`row_bases.instantiated_kani_method_rows` (was `instantiated_kani_rows`) and
+names the basis in the completion rule.
+
+**Controls** (`scripts/test_verify.py`,
+`LedgerBasisTests.test_method_kani_basis_is_separate_and_refused_off_the_spec`
+and the updated `test_rows_inside_the_verified_methods_move_and_the_rest_stay_stated`):
+the basis on a row of another file (`MemoryBudget::occupied`), on an unpinned
+method of the wrapper (`LedgerCell::replace`) and on another type in the
+wrapper file is refused by `check_row_bases` (the certificate's check);
+`instantiated-kani` as a row basis is refused; a `ROW_KANI` control other
+than the pinned body mutation is refused; each of the four harnesses and the
+control marker, when missing from the verified set, leaves the row stated;
+the Verus-form `Debug` body is still refused.
+
+**Rows moved:**
+
+| Contract | Rows | Where | Old basis | New basis |
+| --- | ---: | --- | --- | --- |
+| `ledger_release` | 4 | real-build `LedgerCell::new`, `get`, `set`, `Debug::fmt` | `instantiated-kani` | `instantiated-kani@method` |
+
+### Certificate counts and checks after both steps (2026-11-30)
+
+**Counts.** From the certificate's own `obligations` and `obligation_counts`
+(local `target/verification/i16/unit2/t3/counts/counts.py`), with fresh
+`owner-protocol` (with mutations), all 34 direct targets, `budget-native`
+(with mutations) and `shared` summaries of this tree. The `string`,
+`btree-set`, `hash-set`, `binary-heap` and `scratch-slice` summaries are
+reused from earlier runs. `verify_deque.py`, `verify_hash_map.py` and
+`verify_btree.py` were run fresh without `--kani` (their pins changed); their
+summaries then list no Kani harnesses for VecDeque and HashMap, so 18 rows
+bound to those harnesses count as `unproved` in that raw run. Counted with
+those harness names (`verify_deque.HARNESSES`, `verify_hash_map.HARNESSES`,
+whose Kani runs were not repeated in this session) taken as verified, as in
+the earlier runs, the counts are:
+
+| Disposition | Before | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 123 | 125 |
+| instantiated-kani | 42 | 38 |
+| instantiated-kani@method | (none) | 4 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| pinned-drop-model | 8 | 8 |
+| relaxed-projection | 6 | 6 |
+| premise-stated-not-proved | 964 | 962 |
+| unproved | 0 | 0 |
+| total | 1,197 | 1,197 |
+
+**The full certificate campaign (`scripts/verify_panic_paths.py`) was not run
+on this source.** No certificate was assembled; the counts above come from the
+obligation table.
+
+**Checks** (2026-11-30, all fresh on the final tree unless stated):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity (`git archive 72c1872` vs this tree, same directory) | five executables byte-identical, 0 differing bodies | 47 s |
+| `python3 scripts/verify_direct_verus.py` (all 34 targets, `--no-cheating`) | PASS; `local-budget` 348, `concurrent-budget` 334 | 6 min 43 s |
+| `scripts/verify_direct_verus.py --target local-budget --mutations` | PASS; 5 controls detected (the 4 budget controls and `dealloc-charge-bytes`) | 63 s |
+| `python3 scripts/verus_std_specs.py --controls` | 13 controls refused | under 1 s |
+| `python3 tools/verifast/check.py --offline` (both proofs) | ALL PASSED | 33 s |
+| `python3 scripts/ledger_cell_spec.py`, `python3 scripts/ledger_atomic_spec.py` | exit 0 | under 1 s each |
+| `python3 scripts/test_verify.py` | 92 tests, OK | 3 min 19 s |
+| `bash scripts/verify.sh` (quick) | PASS | 4 min 47 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 450 passed, 0 failed; 462 passed, 0 failed | 44 s; 23 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 8 harnesses, 2 controls | 2 min 51 s |
+| `python3 scripts/verify_shared.py` | PASS, 186 shared source bindings | 61 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0 (third rerun; first failures below) | 27 min 38 s |
+| `python3 scripts/verify_wrapping_memory.py --mutations` | exit 0; 53 calls: 30 established, 1 pinned-drop-model, 22 stated (unchanged) | 13 min 3 s |
+| `python3 scripts/verify_deque.py`, `verify_hash_map.py`, `verify_btree.py` (pins changed; without `--kani`) | pass (`complete=False`, as without `--kani`) | 16 s, 25 s, 9 min 42 s |
+
+`verify_wrapping_memory.py`, `verify_deque.py`, `verify_hash_map.py` and
+`verify_btree.py` ran before the last change to `scripts/caller_bindings.py`
+and `scripts/verify_owner_protocol.py`, which none of them reads. Not run:
+the Kani harnesses of the VecDeque, HashMap and B-tree stages (`--kani`),
+`scripts/verify_panic_state.py` (part of the 2.5-hour `direct-foundation`
+certificate stage; its `deallocate` order assertions read text that did not
+change), and the full certificate campaign.
+
+**First failures** (each fixed without weakening and rerun):
+`verify_owner_protocol.py --mutations` failed three times before passing:
+(1) `caller_bindings.audit_operations` refused `vstd::prelude::Tracked::assume_new`
+as an unbound call inside the callers' unsafe blocks (15 min 24 s); (2) after
+that was allowed only in `audit_operations`, `callsite_projection.generate`
+refused the same call (15 min 40 s), so the cfg-only filter moved into
+`parsed_operations`, used by every consumer; (3) the anchor of its
+`duplicate_release` mutation still had the old `assume_new` arguments of
+`deallocate`'s release call (25 min 59 s); it now duplicates the call with the
+new ghost arguments, the same control. `test_verify.py` first failed once on
+the count table of `test_certificate_rows_have_no_fixed_disposition`, which
+gained the zero entry of the new disposition. `verify.sh` (quick) first failed
+on the review hash of `src/deque.rs` in `scripts/verify_deque.py`, before the
+pins were renewed.

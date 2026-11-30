@@ -5731,3 +5731,228 @@ time after the formatting fix):
 | `python3 scripts/verify_owner_protocol.py --mutations` | exit 0 | 24 min 9 s |
 
 Not run: the full certificate campaign (`scripts/verify_panic_paths.py`).
+
+### Step 3: Box pilot of `pinned-ownership-induction` (2026-11-30)
+
+Conditions (a) and (b) for the Box owners, with (c) from step 2. The pilot
+stops here; Vec and the other owners are not started.
+
+**Harnesses** (`src/boxed/charge_proofs.rs`, a `#[cfg(kani)]` module of
+`src/boxed.rs`; run by `scripts/verify_budget_native.py`): 14 actual-Rust Kani
+harnesses on the real product functions with the real ledger (no stub). Each
+builds a local ledger `MemoryBudget::new(kani::any())` and retains an
+arbitrary prior charge (`reserve(kani::any())`, committed and retained when
+admitted), then runs the function and asserts, through the ledger's committed
+bytes: on success the bytes grew by exactly the owner's bytes
+(`size_of::<T>()`, or `N * size_of::<T>()` for slices, also checked against
+`Box::allocation_layout`) and the owner's policy names the same ledger
+(`Accounting::same_domain`); on failure the ledger is unchanged; and after the
+owner (or the guard on an initializer error) is dropped, the committed bytes
+are back at their start. Initializer callbacks assert the charge while they
+run; initializer failures are chosen by `kani::any()`. No `kani::assume` or
+`any_where`; each harness has `#[kani::unwind(5)]` (Kani's unwinding
+assertions stay on, so the bound is checked, not assumed: the CAS loop of
+`ConcurrentMemoryBudget::reserve` is reached symbolically through the
+`Accounting` dispatch and the bound makes symbolic execution terminate) and
+its cover properties must all be satisfied (`covers_satisfied`).
+
+| Harness | Product functions | Instantiations |
+| --- | --- | --- |
+| `box_try_new_in_local` | `Box::try_new_in` | `T = ()`, `u64`; `Budget::Limited` |
+| `box_try_new_in_owned` | `Box::try_new_in` | `T = ()`, `u64`; `OwnedBudget` (its own ledger, arbitrary limit and prior charge) |
+| `box_try_init_in_local` | `Box::try_init_in` (success and initializer error) | `T = ()`, `u64`; `Budget::Limited` |
+| `box_try_clone_local` | `Box::try_clone` (the copy-witness path) | `T = ()`, `u64`; `Budget::Limited` |
+| `box_try_new_uninit_and_zeroed_in_local` | `Box::try_new_uninit_in`, `try_new_zeroed_in` | `T = ()`, `u64`; `Budget::Limited` |
+| `box_try_from_std_in_local` | `Box::try_from_std_in` | `T = ()`, `u64`; `Budget::Limited` |
+| `box_slice_empty_in_local` | `Box<[T]>::empty_in` | `T = ()`, `u64`; `Budget::Limited` |
+| `box_slice_try_init_slice_in_local` | `try_init_slice_in` (error at an arbitrary index) | `[()]` length 3, `[u64]` lengths 0, 1, 3; `Budget::Limited` |
+| `box_slice_try_copy_from_slice_in_local` | `try_copy_from_slice_in` | `[(); 3]`, `[u64; 0]`, `[u64; 1]`, `[u64; 3]`; `Budget::Limited` |
+| `box_slice_try_new_uninit_and_zeroed_slice_in_local` | `try_new_uninit_slice_in`, `try_new_zeroed_slice_in` | lengths as above; `Budget::Limited` |
+| `box_slice_try_from_std_vec_in_local` | `try_from_std_vec_in` | `Vec<()>` len 3 cap 3; `Vec<u64>` (len, cap) = (0, 0), (1, 3), (3, 3); `Budget::Limited` |
+| `buffer_push_and_drop_local` | `Buffer::new`, `push` (`reserve`), `Drop` | `T = ()` arbitrary hints; `T = u64` hints 1 then 3; `Budget::Limited` |
+| `buffer_push_and_finish_local` | `Buffer::push`, `finish` (shrinking `reallocate`, `Box::from_raw_parts`) | `T = ()` arbitrary hint; `T = u64` hint 3; `Budget::Limited` |
+| `buffer_append_and_finish_local` | `Buffer::append`, `finish` | `T = ()`, `u64` (two values); `Budget::Limited` |
+
+Not covered (listed, not claimed): `ConcurrentBudget` and
+`OwnedConcurrentBudget` as the Box policy (a harness over the concurrent
+ledger did not finish within the probe's time: the CAS loop; not retried with
+a bound for this pilot), `&P` policies, unsized `T` other than slices, and
+sized Buffer runs with symbolic hints (CBMC ran out of memory on a shrinking
+`finish` after two symbolic pushes; the listed hints are fixed).
+
+**Checker** (`scripts/charge_closure.py`; the mechanism of the
+`instantiated-kani` owner closure: the scanner inventory of
+`scripts/caller_bindings.py`, sha256 pins of the mapped items):
+
+- (a): from the inventory's protocol `set` calls, the local ledger words are
+  set only in `MemoryBudget::reserve`, `MemoryBudget::release`,
+  `Reservation::commit`, the `Reservation` `Drop` body and its model, and
+  created only by `MemoryBudget::new`; `used` is created only by the two
+  `ConcurrentMemoryBudget::new` forms; no assignment, `&mut` borrow or pattern
+  binding of a ledger word. Two supplementary fail-closed text checks cover
+  channels the inventory does not record (a `LedgerCell::set`/`new` path call;
+  an access of `occupied`/`available` other than `get`, `set`, `id`), and
+  `scripts/ledger_atomic_spec.py` (the condition of `relaxed-projection`)
+  pins every access of `used` to the wrapper's operations.
+- (b): 89 charge sites (struct literals, `AllocationGuard` constructions,
+  charge-field and whole-owner assignments, calls of `Box::from_raw_parts`
+  and `Box::into_raw_parts` under every path in every file, `ptr::read` of a
+  charge field, calls of the other public `unsafe` Box constructors, and the
+  macro bodies). Each is in `SITES`: 22 to harnesses, 52 `open`, 15
+  `excluded`. 16 functions are body-pinned (every harness-mapped function and
+  every `CHARGE_ROWS` function); the 29 items of the proof file are pinned;
+  the proof file holds no `kani::assume`, `any_where` or stub.
+
+| Owner | Sites | Harness | Open | Excluded | Closed |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Box` | 75 | 13 | 48 | 14 | no |
+| `Buffer` | 6 | 6 | 0 | 0 | yes (with its harnesses verified) |
+| `IntoIter` | 1 | 0 | 1 | 0 | no (built from an existing `Box`) |
+| `AllocationGuard` | 6 | 3 | 3 | 0 | no (built in `Box::drop`, `into_inner`, the `IntoIter` `Drop`) |
+| `CallRelease` | 1 | 0 | 0 | 1 | no (public `unsafe` constructor, macro only) |
+
+`Box` is open for: library functions that consume an existing `Box`
+(`into_inner`, `take`, `into_boxed_slice`, `write`, `try_into_array`,
+`into_iter`, `into_bytes`, the `CStr`/`OsStr`/`Path` conversions, the
+`try_clone_from` replacements, `Box::drop`), the conversions through
+`from_utf8_unchecked`/`from_bytes_unchecked`, `Box::from_std`, and the
+constructions from other owners (`Vec::try_into_boxed_slice`,
+`String::try_into_boxed_str`, `Rc`/`Arc::try_from_box_with`,
+`Vec::from_boxed_slice`), whose charge invariants are not in this pilot.
+
+**Basis** (`scripts/premise_status.py`): `OWNERSHIP =
+'pinned-ownership-induction'`, a disposition and a named basis of its own;
+`charge_basis(contract, site, verified)` gives it to a row of the four credit
+contracts in a `CHARGE_ROWS` function only when all of these are in the
+verified set: the marker `charge-closure:checked` (added by
+`scripts/source_certificate.py` after `charge_closure.report` passes on this
+source), `direct:local-budget` and `direct:concurrent-budget` (the ledger
+sum), the function's harnesses, the three Kani controls below, the four
+`LedgerCell` `@method` harnesses and their control, and every harness and the
+control of `policy_spec.py`; for a `consume` function (`Buffer::reserve`,
+`finish`, `Drop`) also every harness of every `Buffer` site
+(`charge_closure.closed`). The owner-credit projection is not consulted. It
+does not block completion (fourth set of decisions); every row that does not
+meet it stays `premise-stated-not-proved`. A row basis of `ROW_BASES` takes
+precedence (`storage::deallocate` stays `direct-source`).
+
+**Controls.**
+
+| # | Control | Mechanism | Result |
+| --- | --- | --- | --- |
+| 1 | new writer of a charge field (`self.layout = ..` in `Buffer::push`) | `charge_closure.controls` | refused: charge site without an entry |
+| 2 | ledger word written outside the verified functions (`self.available.set(0)` in `MemoryBudget::limit`) | `charge_closure.controls` | refused: ledger word writer set changed |
+| 3 | construction without a committed charge of the same bytes (`try_new_in` allocates against `Accounting::Unmetered`) | Kani, `verify_budget_native.py --mutations` (`charge-construct-other-accounting`) | detected: `assertion failed: committed(ledger) == ..` in the proof file |
+| 4 | release of a different byte count (`Box::drop` uses `Layout::new::<u8>()`) | Kani (`charge-release-other-bytes`) | detected, as above |
+| 5 | policy changed between allocation and release (`Box::drop` releases to `Accounting::Unmetered`) | Kani (`charge-release-other-policy`) | detected, as above |
+| 6 | harness with a `kani::assume` | `charge_closure.controls` | refused: a charge harness restricts its inputs |
+| - | changed constructor body | `charge_closure.controls` | refused: pinned function body changed |
+
+Unit tests (`scripts/test_verify.py`, `LedgerBasisTests`):
+`test_charge_basis_needs_every_proved_fact` (a create row and a consume row
+get the basis; `Box::drop` and a row outside the table stay stated; each
+required fact, when missing, leaves the row stated; one missing `Buffer`
+harness leaves the consume row stated; `Box` is not closed),
+`test_charge_closure_refuses_each_scanner_control`.
+
+**Rows** (counted from the certificate's obligation table, see below):
+
+| Contract | Box rows | Moved | Stayed | Moved rows (function: count) | Why the others stay |
+| --- | ---: | ---: | ---: | --- | --- |
+| `allocation_credit` | 24 | 24 | 0 | `try_new_in` 4, `try_init_in` 4, `try_clone` 4, `try_from_std_in` 3, `try_new_uninit_in` 1, `try_new_zeroed_in` 1, `try_init_slice_in` 1, `try_copy_from_slice_in` 1, `try_new_uninit_slice_in` 1, `try_new_zeroed_slice_in` 1, `try_from_std_vec_in` 3 | - |
+| `reallocation_credit` | 3 | 3 | 0 | `Buffer::reserve` 1, `Buffer::finish` 1 (consume, `Buffer` closed), `try_from_std_vec_in` 1 (the unmetered shrink of the adopted std storage; its harness checks the whole function) | - |
+| `released_credit` | 2 | 0 | 2 | - | `AllocationGuard::drop` (the guard is not closed: built in `Box::drop`, `into_inner`, the `IntoIter` `Drop`); `CallRelease::drop` (public `unsafe` constructor, macro only) |
+| `transferred_credit` | 65 | 11 | 54 | `try_init_in` 1 (the guard), `try_new_uninit_in` 1, `try_new_zeroed_in` 1, `try_from_std_in` 1, `empty_in` 1, `try_init_slice_in` 1, `try_new_uninit_slice_in` 1, `try_new_zeroed_slice_in` 1, `try_from_std_vec_in` 2, `Buffer::drop` 1 | 22 rows consume an existing `Box`, `IntoIter` or guard, and those owners are not closed (`Box::drop`, the `IntoIter` `Drop`, `into_inner` 2, `take`, `into_boxed_slice`, `write`, `into_raw_parts`, `try_into_array`, `into_std_vec`, `into_bytes`, `into_std_string`, `Box<str>::try_clone_from`, `Box::into_std`, `into_pin`, `Pinned::as_ref`/`as_mut`/`into_std`, `try_into_bytes_with_nul`, `try_into_os_str`, `try_from_os_str`, `try_from_std_path_buf_in`); 11 rows are in public `unsafe` entry points (`from_raw_parts` 3, `from_raw`, the two `assume_init`, `from_utf8_unchecked`, `from_bytes_unchecked` 2, `CallRelease::new` 2); 6 rows are macro bodies (`box_call_once` 2, `box_unsize`, `pin_box_unsize`, `downcast`, `error_downcast`); 12 rows build the `Box` through a library call of `from_utf8_unchecked` or `from_bytes_unchecked`, which is not harnessed in this pilot (`Box<str>::empty_in`, `try_from_str_in`, `try_from_utf8`, `try_from_std_string_in` 2, the two `text.rs` collectors, `try_from_c_str_in`, `try_from_bytes_with_nul`, `try_from_os_str_in`, `try_from_std_os_string_in` 2); 3 rows adopt a std `Box` without a budget (`Box::from_std`, `Pinned::from_std` 2) |
+
+The rows of public `unsafe` entry points would match the trust item "the
+caller of a public `unsafe fn` meets its documented contract", but
+`trust-boundary` is accepted per contract by `check_trusted`, and these
+contracts also hold library rows; a row-level trust basis was not added
+(decision needed, below).
+
+**Certificate counts.** From the certificate's own `obligations` and
+`obligation_counts` (local `target/verification/i16/unit2/charge/counts/counts.py`),
+with fresh `owner-protocol` (with mutations), all 34 direct targets,
+`budget-native` (with mutations, 28 harnesses, 6 controls), `shared` and the
+charge closure of this tree; the `string`, `btree`, `btree-set`, `hash-map`,
+`hash-set`, `binary-heap`, `vec-deque` and `scratch-slice` summaries reused
+from earlier runs, with the VecDeque and HashMap harness names taken as
+verified (their Kani runs were not repeated in this session), as in the
+earlier count runs.
+
+| Disposition | Before (step 2 tree) | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 125 | 125 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani@method | 4 | 4 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| pinned-drop-model | 8 | 8 |
+| relaxed-projection | 6 | 6 |
+| pinned-ownership-induction | (none) | 38 |
+| premise-stated-not-proved | 962 | 924 |
+| unproved | 0 | 0 |
+| total | 1,197 | 1,197 |
+
+The full certificate campaign (`scripts/verify_panic_paths.py`) was not run;
+no certificate was assembled.
+
+**For the owner's attention.** The moved rows are bound, as before this step,
+to the contracts of `tools/memory-proof/owner-credit.verus.rs`
+(`allocation_credit`, `reallocation_credit`, `transferred_credit`); the basis
+establishes their premise without that projection (ledger sum from the direct
+targets, charge from the Kani harnesses), but the contract each row is bound
+to is still the projection's. Whether that binding counts as "relying on the
+projection" under the fourth set of decisions is not decided here; if it
+does, these 38 rows must return to `premise-stated-not-proved` until they are
+rebound to direct contracts.
+
+**Machine code.** Product file touched: `src/boxed.rs` (a `#[cfg(kani)]`
+module declaration). Byte-identical by `cmp` for all five executables,
+`codegen_diff.py` 691, 834, 706, 645 and 573 bodies with 0 differing.
+`Tracked::assume_new` occurrences in `src`: 51 before and after.
+
+**Checks** (2026-11-30, all fresh on the final tree of this step, one at a
+time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity | five executables byte-identical, 0 differing bodies | 37 s |
+| `scripts/verify_direct_verus.py --target local-budget --mutations` | PASS; 5 controls detected | 64 s |
+| `python3 scripts/verify_direct_verus.py` (all 34 targets, `--no-cheating`) | PASS; `local-budget` 348, `concurrent-budget` 334 | 6 min 5 s |
+| `python3 scripts/verus_std_specs.py --controls` | 13 controls refused | 1 s |
+| `python3 tools/verifast/check.py --offline` | ALL PASSED | 30 s |
+| `ledger_cell_spec.py`, `ledger_atomic_spec.py`, `policy_spec.py` | exit 0 | under 1 s each |
+| `python3 scripts/charge_closure.py --controls` | pass; 4 scanner controls refused | 5 s |
+| `python3 scripts/test_verify.py` | 95 tests, OK | 2 min 59 s |
+| `bash scripts/verify.sh` (quick) | PASS | 3 min 24 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 450 passed, 0 failed; 462 passed, 0 failed | 21 s; 19 s |
+| loom (`tools/shared-loom`, `--test concurrent`) | 12 passed, 0 failed | 1 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 28 harnesses (14 charge), 6 controls detected | 4 min 58 s |
+| `python3 scripts/verify_shared.py` | PASS, 186 shared source bindings | 58 s |
+| `python3 scripts/verify_wrapping_memory.py --mutations` | exit 0; 53 calls: 30 established, 1 pinned-drop-model, 22 stated (unchanged) | 11 min 21 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0 | 24 min 32 s |
+
+**First failures** (fixed without weakening, rerun): the charge harnesses
+first ran with three policies in one harness and did not finish (stopped
+after 15 minutes); one harness per policy fixed it, and the
+`ConcurrentBudget` instantiation was dropped from the pilot (the CAS loop
+unwound without bound). `box_try_clone_local` then unwound the same loop
+through the `Accounting` dispatch; `#[kani::unwind(5)]` with Kani's
+unwinding assertions on fixed it. A first count run showed no row moved
+because the direct-Verus summary held only `local-budget` (the `--mutations`
+run of one target overwrites it); the check order now runs the mutation run
+first and the all-target run after it. The `pinned-ownership-induction`
+entry of the count table in `test_certificate_rows_have_no_fixed_disposition`
+was added.
+
+**Decisions for the owner.**
+
+1. Whether rows bound to `owner-credit.verus.rs` contracts may keep this basis
+   (above).
+2. A row-level `trust-boundary` for the rows inside public `unsafe` entry
+   points (item "public-unsafe-caller"), or keep them stated.
+3. The policy instantiations of (b): `Budget::Limited` everywhere and
+   `OwnedBudget` for `try_new_in`; `ConcurrentBudget`/`OwnedConcurrentBudget`
+   need a bounded-unwind harness of the concurrent ledger (not done).

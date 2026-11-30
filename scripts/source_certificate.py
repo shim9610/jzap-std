@@ -606,6 +606,12 @@ def main():
     from owner_closure import report as owner_closure
     closure=owner_closure(ROOT,out/'owner-closure')
     instantiations=check_instantiated(ROOT,closure,verified=verified)
+    # Issue #16 unit 2: the charge closure of the Box owners (pinned-ownership-induction);
+    # its rows get the basis only after this check passes on this source.
+    from charge_closure import report as charge_closure
+    from premise_status import CHARGE_CHECKED
+    charge=charge_closure(ROOT,out/'charge-closure')
+    verified|={CHARGE_CHECKED}
     source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
     counts=obligation_counts(source_obligations)
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.
@@ -624,11 +630,12 @@ def main():
     report=dict(complete=complete,status='pass' if complete else 'development-only',
         source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
-        source_obligation_counts=counts,owner_closure=closure,instantiations=instantiations,row_bases=row_bases,
+        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,instantiations=instantiations,row_bases=row_bases,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
             'and zero unproved link edges; instantiated-kani, instantiated-kani@method, instantiated-kani+local, instantiated-kani+trust, '
-            'trust-boundary, pinned-drop-model and relaxed-projection rows are reported under their own '
-            'names and counts and do not block',
+            'trust-boundary, pinned-drop-model, relaxed-projection and pinned-ownership-induction rows are reported under '
+            'their own names and counts and do not block (pinned-ownership-induction is granted only when every fact '
+            'a row relies on is proved or a Rust guarantee; otherwise the row stays premise-stated-not-proved)',
         steps=steps,reused_models=args.reuse_models,bplus=bplus,
         campaign=dict(started_ns=started,invocations=invocations,actions=context),
         scope='Numeric overflow-to-memory and internal guard unreachability for the checked Box/Vec/String/Rc/Arc/BTreeMap/BTreeSet/HashMap/HashSet/BinaryHeap/VecDeque/Scratch/checked-slice and concurrent-budget source contracts and Linux x86_64 link fixtures. Direct Rust/Verus kernels and reviewed source projections remain distinct evidence. Rust/compiler/core ABI, valid allocator, safe ownership, public unsafe and returning callback contracts remain explicit; actual alias/initialization/drop scenarios are checked by the separate Miri/ASan/compiler suites.')

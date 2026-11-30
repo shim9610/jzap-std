@@ -334,6 +334,44 @@ def method_admits(spec, report, owner, name):
     return owner == spec.TYPE and name in {row['operation'] for row in report['clauses']}
 
 
+# Issue #16 unit 2: the basis pinned-ownership-induction (owner decisions of
+# 2026-11-30, third and fourth sets; docs/premise-proofs.md, "Pinned ownership
+# induction"). A row of one of the four credit contracts in a function of
+# scripts/charge_closure.CHARGE_ROWS, granted only while every fact it relies
+# on is proved or a Rust guarantee: the charge closure checked on this source
+# (scanner inventory, pinned harnesses and bodies), its Kani harnesses and the
+# Kani body-mutation controls verified, for a consume row the source owner
+# closed, the direct Verus targets local-budget and concurrent-budget (ledger
+# sum), the instantiated-kani@method LedgerCell harnesses and control, and
+# policy determinism (scripts/policy_spec.py). The owner-credit projection is
+# not used. Reported under its own name; it does not block completion (owner
+# decision of 2026-11-30, fourth set: a row relying on anything unproved does
+# not get the basis and stays stated).
+OWNERSHIP = 'pinned-ownership-induction'
+CHARGE_CHECKED = 'charge-closure:checked'
+OWNERSHIP_TARGETS = ('direct:local-budget', 'direct:concurrent-budget')
+
+
+def charge_basis(contract, site, verified):
+    """OWNERSHIP when the row meets every condition of the basis, else None."""
+    import charge_closure as cc
+    if contract not in cc.CONTRACTS or site is None:
+        return None
+    key = (site.get('file'), re.sub(r'\s+', '', site.get('context', '')).split('<')[0], site.get('function'))
+    row = cc.CHARGE_ROWS.get(key)
+    if row is None or CHARGE_CHECKED not in verified:
+        return None
+    kind, owner, harnesses = row
+    cell = ROW_KANI['src/budget/ledger_cell.rs']
+    needed = [*OWNERSHIP_TARGETS, *('kani:' + cc.H + h for h in harnesses), *('kani-control:' + c for c in cc.CONTROLS),
+              *('kani:' + h for h in cell['harnesses']), 'kani-control:' + cell['control']]
+    if not all(x in verified for x in needed) or not policy_determinism(verified):
+        return None
+    if kind == 'consume' and not cc.closed(owner, verified):
+        return None
+    return OWNERSHIP
+
+
 def check_method_kani(root):
     """Every ROW_KANI entry matches its pinned specification: harnesses and control."""
     assert set(ROW_KANI) == set(METHOD_SPECS), ('ROW_KANI files differ from the pinned specifications', sorted(ROW_KANI))
@@ -523,7 +561,7 @@ def check_row_bases(root, rows=(), verified=()):
     check_method_kani(root)
     used = {}
     for site, contract in rows:
-        basis = row_basis(contract, site, verified)
+        basis = row_basis(contract, site, verified) or charge_basis(contract, site, verified)
         if basis:
             used.setdefault(contract, {}).setdefault(basis, 0)
             used[contract][basis] += 1
@@ -907,9 +945,9 @@ STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP,
-                RELAXED, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED)
+NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP)
 
 
 def premise(contract):
@@ -943,6 +981,8 @@ def disposition(contract, verified, closure=None, site=None):
         return METHOD_KANI
     if basis == RELAXED:
         return RELAXED
+    if basis is None and charge_basis(contract, site, verified):
+        return OWNERSHIP
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

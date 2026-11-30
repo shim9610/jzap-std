@@ -721,7 +721,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -1742,6 +1742,42 @@ class LedgerBasisTests(unittest.TestCase):
         text=(ROOT/'scripts/verify_budget_native.py').read_text()
         self.assertIn('covers_satisfied(text, determinism[\'covered\'])',text)
         self.assertIn("controls.append(dict(name=policy_spec.CONTROL, detected=True, harness=owned_harness))",text)
+
+    def test_charge_basis_needs_every_proved_fact(self):
+        """pinned-ownership-induction (third and fourth sets of 2026-11-30): granted only with every fact proved."""
+        import charge_closure as cc, policy_spec
+        ps=self.ps
+        self.assertIn(ps.OWNERSHIP,ps.DISPOSITIONS);self.assertIn(ps.OWNERSHIP,ps.NAMED_BASES)
+        cell=ps.ROW_KANI['src/budget/ledger_cell.rs']
+        base={ps.CHARGE_CHECKED,*ps.OWNERSHIP_TARGETS,*('kani:'+h for h in cell['harnesses']),'kani-control:'+cell['control'],
+              *('kani:'+h for h in policy_spec.harness_names()),'kani-control:'+policy_spec.CONTROL,
+              *('kani:'+h for h in cc.harness_names()),*('kani-control:'+c for c in cc.CONTROLS),*cc.CONTRACTS}
+        create=dict(file='src/boxed.rs',context='Box < T , P >',function='try_new_in')
+        consume=dict(file='src/boxed/buffer.rs',context='Buffer < T , P >',function='reserve')
+        stays=dict(file='src/boxed.rs',context='Box < T , P >',function='drop')
+        self.assertEqual(ps.disposition('allocation_credit',base,None,create),ps.OWNERSHIP)
+        self.assertEqual(ps.disposition('reallocation_credit',base,None,consume),ps.OWNERSHIP)
+        self.assertEqual(ps.disposition('transferred_credit',base,None,stays),ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.disposition('allocation_credit',base,None,dict(create,file='src/vec.rs')),ps.STATED_NOT_PROVED)
+        # Each required fact, when missing, leaves the row stated.
+        others={'kani:'+h for h in cc.harness_names()}-{'kani:'+cc.H+h for h in cc.NEW}
+        for fact in sorted(base-set(cc.CONTRACTS)-others):
+            self.assertEqual(ps.disposition('allocation_credit',base-{fact},None,create),ps.STATED_NOT_PROVED,fact)
+        # A consume row needs its owner closed: one harness of a Buffer site missing.
+        self.assertEqual(ps.disposition('reallocation_credit',base-{'kani:'+cc.H+cc.BUFFER[0]},None,consume),ps.STATED_NOT_PROVED)
+        # The Box owner is not closed (open and excluded sites).
+        self.assertFalse(cc.closed('Box',base));self.assertTrue(cc.closed('Buffer',base))
+
+    def test_charge_closure_refuses_each_scanner_control(self):
+        """Rule controls 1, 2, 6 and a changed constructor body are refused by the checker."""
+        import charge_closure as cc
+        with tempfile.TemporaryDirectory() as tmp:
+            done=cc.controls(ROOT,Path(tmp))
+        self.assertEqual(sorted(r['name'] for r in done if r['refused']),
+                         ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified','new-charge-field-writer'])
+        text=(ROOT/'scripts/verify_budget_native.py').read_text()
+        self.assertIn('for name, control in sorted(charge_closure.CONTROLS.items()):',text)
+        self.assertEqual(sorted(cc.CONTROLS),['charge-construct-other-accounting','charge-release-other-bytes','charge-release-other-policy'])
 
     def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):
         """storage::deallocate callers pass cfg(verus_keep_ghost) ghost tokens inside unsafe blocks."""

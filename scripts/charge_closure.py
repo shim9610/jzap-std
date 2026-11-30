@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""Checker of the basis pinned-ownership-induction for the Box owners.
+
+Issue #16, unit 2 (docs/premise-proofs.md, rule "Pinned ownership induction",
+revised by the owner on 2026-11-30, third and fourth sets). It uses the
+mechanism of the instantiated-kani owner closure (scripts/owner_closure.py):
+the scanner inventory of scripts/caller_bindings.py gives every product site
+that writes a ledger word (condition (a)) or a charge field of a Box owner
+(condition (b)); each charge site is mapped in the pinned table SITES to the
+actual-Rust Kani harnesses that run it, or to `open`/`excluded` with a
+reason. An owner is closed only when every one of its sites is mapped to
+harnesses. It fails (AssertionError) when a site has no entry, an entry
+names no site, a pinned body or harness changed, a harness or a proof
+function assumes anything, or a ledger word is written outside the pinned
+verified functions.
+
+What a row gets (premise_status.charge_basis): a row of one of the four
+credit contracts in a function of CHARGE_ROWS. A `create` function charges
+and sets the owner in the same function; it needs its harnesses verified. A
+`consume` function uses the charge of an owner that existed before the call;
+it needs, in addition, that owner closed. Every row needs the direct Verus
+targets local-budget and concurrent-budget (the ledger sum), the
+instantiated-kani@method harnesses and control of the real-build LedgerCell,
+policy determinism (scripts/policy_spec.py) and the Kani body-mutation
+controls of CONTROLS, all in the certificate's verified set.
+
+Limits (stated with the rows): the inventory reads pinned source text through
+the scanner's channels, not MIR; the harnesses cover the listed
+instantiations only. The projection tools/memory-proof/owner-credit.verus.rs
+is not used.
+"""
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+PROOFS = 'src/boxed/charge_proofs.rs'
+HARNESS_MODULE = 'boxed::charge_proofs'
+CONTRACTS = ('allocation_credit', 'reallocation_credit', 'released_credit', 'transferred_credit')
+# The owners and the fields that name their charge.
+OWNERS = {
+    'Box': ('ptr', 'policy'),
+    'Buffer': ('ptr', 'layout', 'policy'),
+    'IntoIter': ('ptr', 'layout', 'policy'),
+    'AllocationGuard': ('0', '1', '2'),
+    'CallRelease': ('policy', 'bytes'),
+}
+# Private fields: only the boxed module (src/boxed.rs, src/boxed/**) can name
+# them (compiler item: private-field visibility).
+
+
+def boxed_file(file):
+    return file == 'src/boxed.rs' or file.startswith('src/boxed/')
+
+
+# Public unsafe constructors of a Box other than from_raw_parts; a library call
+# of one is a site of its own.
+UNSAFE_BOX_FNS = ('from_utf8_unchecked', 'from_bytes_unchecked', 'from_raw', 'assume_init')
+# Exported or internal macros whose bodies name a Box owner constructor.
+MACROS = ('box_unsize', 'pin_box_unsize', 'box_call_once', 'downcast', 'error_downcast')
+
+# (a) The writers of the local ledger words, from the inventory's protocol
+# `set` calls: (impl, function) -> receiver. Creation: the MemoryBudget::new
+# literal. Each listed function is verified on the product source (target
+# local-budget) or is a Drop body pinned to its verified model.
+LEDGER_SETS = sorted([
+    ('MemoryBudget', 'reserve', 'self.available'),
+    ('MemoryBudget', 'release', 'self.occupied'),
+    ('MemoryBudget', 'release', 'self.available'),
+    ('Reservation', 'commit', 'self.budget.occupied'),
+    ('Reservation', 'drop', 'self.budget.available'),
+    ('Reservation', 'drop_model', 'self.budget.available'),
+])
+LEDGER_CREATION = [('src/budget.rs', 'MemoryBudget', 'new', 'occupied'), ('src/budget.rs', 'MemoryBudget', 'new', 'available'),
+                   ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'new', 'used'),
+                   ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'new', 'used')]
+LEDGER_WORDS = ('occupied', 'available', 'used')
+
+H = HARNESS_MODULE + '::'
+
+
+def h(*names):
+    return dict(disposition='harness', harnesses=[H + n for n in names])
+
+
+def d(disposition, reason):
+    return dict(disposition=disposition, reason=reason)
+
+
+OPEN_BOX = 'consumes an existing Box, whose owner is not closed'
+EXCLUDED_UNSAFE = 'inside a public unsafe entry point: the premise is the caller\'s documented contract'
+NEW = ('box_try_new_in_local', 'box_try_new_in_owned')
+INIT = ('box_try_init_in_local',)
+CLONE = ('box_try_clone_local',)
+UNINIT = ('box_try_new_uninit_and_zeroed_in_local',)
+STD = ('box_try_from_std_in_local',)
+EMPTY = ('box_slice_empty_in_local',)
+INIT_SLICE = ('box_slice_try_init_slice_in_local',)
+COPY_SLICE = ('box_slice_try_copy_from_slice_in_local',)
+UNINIT_SLICE = ('box_slice_try_new_uninit_and_zeroed_slice_in_local',)
+STD_VEC = ('box_slice_try_from_std_vec_in_local',)
+BUFFER = ('buffer_push_and_drop_local', 'buffer_push_and_finish_local', 'buffer_append_and_finish_local')
+
+# (owner, kind, file, context, function, expression, occurrence) -> entry.
+SITES = {
+    # Box literals.
+    ('Box', 'constructor', 'src/boxed.rs', 'Box', 'try_new_in', 'Self{ptr,policy,marker}', 1): h(*NEW),
+    ('Box', 'constructor', 'src/boxed.rs', 'Box', 'try_init_in', 'Self{ptr,policy,marker}', 1): h(*INIT),
+    ('Box', 'constructor', 'src/boxed.rs', 'Box', 'try_clone', 'Self{ptr,policy,marker}', 1): h(*CLONE),
+    ('Box', 'constructor', 'src/boxed/owned.rs', 'Box', 'from_raw_parts', 'Self{ptr,policy,marker}', 1):
+        d('excluded', 'the public unsafe constructor; its words are the caller\'s (trust item public-unsafe-caller, '
+                      'not applied at row level)'),
+    # Library calls of Box::from_raw_parts.
+    ('Box', 'raw-call', 'src/boxed/owned.rs', 'Box', 'try_new_uninit_in', 'Box::from_raw_parts', 1): h(*UNINIT),
+    ('Box', 'raw-call', 'src/boxed/owned.rs', 'Box', 'try_new_zeroed_in', 'Box::from_raw_parts', 1): h(*UNINIT),
+    ('Box', 'raw-call', 'src/boxed/owned.rs', 'Box', 'try_from_std_in', 'Self::from_raw_parts', 1): h(*STD),
+    ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'empty_in', 'Self::from_raw_parts', 1): h(*EMPTY),
+    ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'try_init_slice_in', 'Self::from_raw_parts', 1): h(*INIT_SLICE),
+    ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'try_copy_from_slice_in', 'Self::from_raw_parts', 1): h(*COPY_SLICE),
+    ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'try_new_uninit_slice_in', 'Box::from_raw_parts', 1): h(*UNINIT_SLICE),
+    ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'try_new_zeroed_slice_in', 'Box::from_raw_parts', 1): h(*UNINIT_SLICE),
+    ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'try_from_std_vec_in', 'Self::from_raw_parts', 1): h(*STD_VEC),
+    ('Box', 'raw-call', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'Box::from_raw_parts', 1): h(*BUFFER[1:]),
+    **{('Box', 'raw-call', f, 'Box', fn, e, 1): d('open', OPEN_BOX) for f, fn, e in (
+        ('src/boxed/owned.rs', 'into_boxed_slice', 'Box::from_raw_parts'), ('src/boxed/owned.rs', 'take', 'Box::from_raw_parts'),
+        ('src/boxed/owned.rs', 'write', 'Box::from_raw_parts'), ('src/boxed/slice.rs', 'try_into_array', 'Box::from_raw_parts'),
+        ('src/boxed/string.rs', 'into_bytes', 'Box::from_raw_parts'),
+        ('src/boxed/foreign.rs', 'try_into_bytes_with_nul', 'Box::from_raw_parts'),
+        ('src/boxed/foreign.rs', 'try_into_os_str', 'Box::from_raw_parts'),
+        ('src/boxed/foreign.rs', 'try_from_os_str', 'Self::from_raw_parts'),
+        ('src/boxed/foreign.rs', 'try_from_std_path_buf_in', 'Self::from_raw_parts'))},
+    **{('Box', 'raw-call', f, 'Box', fn, e, n): d('excluded', EXCLUDED_UNSAFE) for f, fn, e, n in (
+        ('src/boxed/owned.rs', 'assume_init', 'Box::from_raw_parts', 1), ('src/boxed/slice.rs', 'assume_init', 'Box::from_raw_parts', 1),
+        ('src/boxed/owned.rs', 'from_raw', 'Self::from_raw_parts', 1), ('src/boxed/string.rs', 'from_utf8_unchecked', 'Self::from_raw_parts', 1),
+        ('src/boxed/foreign.rs', 'from_bytes_unchecked', 'Self::from_raw_parts', 1),
+        ('src/boxed/foreign.rs', 'from_bytes_unchecked', 'Self::from_raw_parts', 2))},
+    ('Box', 'raw-call', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', 'crate::boxed::Box::from_raw_parts', 1):
+        d('open', 'the charge comes from a Vec, whose charge invariant is not in this pilot'),
+    # Whole-owner replacements (`*self = replacement`): the old owner is dropped.
+    **{('Box', 'write', f, 'Box', 'try_clone_from', '*self', n): d('open', 'drops an existing Box, whose owner is not closed')
+       for f, n in (('src/boxed.rs', 1), ('src/boxed/foreign.rs', 1), ('src/boxed/foreign.rs', 2), ('src/boxed/foreign.rs', 3),
+                    ('src/boxed/slice.rs', 1), ('src/boxed/string.rs', 1))},
+    # Extractions of a Box's charge (into_raw_parts).
+    **{('Box', 'extract', f, c, fn, e, 1): d('open', OPEN_BOX) for f, c, fn, e in (
+        ('src/boxed/owned.rs', 'Box', 'into_inner', 'Self::into_raw_parts'), ('src/boxed/owned.rs', 'Box', 'into_boxed_slice', 'Self::into_raw_parts'),
+        ('src/boxed/owned.rs', 'Box', 'take', 'Self::into_raw_parts'), ('src/boxed/owned.rs', 'Box', 'write', 'Self::into_raw_parts'),
+        ('src/boxed/owned.rs', 'Box', 'into_raw', 'Self::into_raw_parts'), ('src/boxed/owned.rs', 'Box', 'leak', 'Self::into_raw_parts'),
+        ('src/boxed/owned.rs', 'Box', 'assume_init', 'Self::into_raw_parts'), ('src/boxed/slice.rs', 'Box', 'assume_init', 'Self::into_raw_parts'),
+        ('src/boxed/slice.rs', 'Box', 'into_iter', 'Self::into_raw_parts'), ('src/boxed/slice.rs', 'Box', 'into_std_vec', 'Self::into_raw_parts'),
+        ('src/boxed/slice.rs', 'Box', 'try_into_array', 'Self::into_raw_parts'), ('src/boxed/string.rs', 'Box', 'into_bytes', 'Self::into_raw_parts'),
+        ('src/boxed/string.rs', 'Box', 'from_utf8_unchecked', 'Box::into_raw_parts'),
+        ('src/boxed/foreign.rs', 'Box', 'try_into_bytes_with_nul', 'Self::into_raw_parts'),
+        ('src/boxed/foreign.rs', 'Box', 'try_into_os_str', 'Self::into_raw_parts'),
+        ('src/boxed/foreign.rs', 'Box', 'try_from_os_str', 'Box::into_raw_parts'),
+        ('src/boxed/foreign.rs', 'Box', 'try_from_std_path_buf_in', 'Box::into_raw_parts'),
+        ('src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts'),
+        ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts'))},
+    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): d('excluded', EXCLUDED_UNSAFE),
+    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): d('excluded', EXCLUDED_UNSAFE),
+    ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): d('open', OPEN_BOX),
+    # Buffer.
+    ('Buffer', 'constructor', 'src/boxed/buffer.rs', 'Buffer', 'new', 'Self{ptr,len,cap,layout,policy}', 1): h(*BUFFER),
+    ('Buffer', 'write', 'src/boxed/buffer.rs', 'Buffer', 'reserve', 'self.ptr', 1): h(*BUFFER),
+    ('Buffer', 'write', 'src/boxed/buffer.rs', 'Buffer', 'reserve', 'self.layout', 1): h(*BUFFER),
+    ('Buffer', 'write', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'self.ptr', 1): h(*BUFFER[1:]),
+    ('Buffer', 'write', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'self.layout', 1): h(*BUFFER[1:]),
+    ('Buffer', 'extract', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'ptr::read(&owner.policy)', 1): h(*BUFFER[1:]),
+    # IntoIter: built from an existing Box.
+    ('IntoIter', 'constructor', 'src/boxed/slice.rs', 'Box', 'into_iter', 'IntoIter{ptr,span,layout,policy,marker}', 1): d('open', OPEN_BOX),
+    # AllocationGuard constructions.
+    ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'try_init_in', 'AllocationGuard', 1): h(*INIT),
+    ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'Box', 'try_init_slice_in', 'AllocationGuard', 1): h(*INIT_SLICE),
+    ('AllocationGuard', 'constructor', 'src/boxed/buffer.rs', 'Buffer', 'drop', 'AllocationGuard', 1): h(BUFFER[0]),
+    ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'drop', 'AllocationGuard', 1): d('open', OPEN_BOX),
+    ('AllocationGuard', 'constructor', 'src/boxed/owned.rs', 'Box', 'into_inner', 'AllocationGuard', 1): d('open', OPEN_BOX),
+    ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'IntoIter', 'drop', 'AllocationGuard', 1):
+        d('open', 'releases an IntoIter, whose owner is not closed'),
+    # CallRelease.
+    ('CallRelease', 'constructor', 'src/boxed/call.rs', 'CallRelease', 'new', 'Self{policy,bytes}', 1):
+        d('excluded', 'the public unsafe constructor CallRelease::new, called only by the exported macro box_call_once'),
+    # Calls of the other public unsafe Box constructors inside the library.
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'empty_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_str_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_utf8', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_std_string_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/text.rs', 'Box', 'try_from_fallible_chars_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/text.rs', 'Box', 'try_from_fallible_texts_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_c_str_in', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_bytes_with_nul', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_os_str_in', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_std_os_string_in', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
+    ('Box', 'unsafe-call', 'src/boxed/owned.rs', 'Box', 'from_std', 'Self::from_raw', 1): d('open', 'adopts a std Box without a budget (Unmetered); not in this pilot'),
+    ('Box', 'unsafe-call', 'src/string/convert.rs', 'String', 'try_into_boxed_str', 'crate::boxed::Box::from_utf8_unchecked', 1):
+        d('open', 'the bytes come from a Vec, whose charge invariant is not in this pilot'),
+    # Macros (expanded at user sites or inside the library).
+    **{('Box', 'macro', f, '', m, '', 1): d('excluded', 'a macro body: expands at its use site') for f, m in (
+        ('src/boxed/owned.rs', 'box_unsize'), ('src/boxed/pinned.rs', 'pin_box_unsize'), ('src/boxed/call.rs', 'box_call_once'),
+        ('src/boxed/traits.rs', 'downcast'), ('src/boxed/traits.rs', 'error_downcast'))},
+}
+
+# Functions whose credit rows get the basis: (file, context, function) ->
+# (kind, owner whose closure a consume row needs, harnesses).
+CHARGE_ROWS = {
+    ('src/boxed.rs', 'Box', 'try_new_in'): ('create', None, NEW),
+    ('src/boxed.rs', 'Box', 'try_init_in'): ('create', None, INIT),
+    ('src/boxed.rs', 'Box', 'try_clone'): ('create', None, CLONE),
+    ('src/boxed/owned.rs', 'Box', 'try_new_uninit_in'): ('create', None, UNINIT),
+    ('src/boxed/owned.rs', 'Box', 'try_new_zeroed_in'): ('create', None, UNINIT),
+    ('src/boxed/owned.rs', 'Box', 'try_from_std_in'): ('create', None, STD),
+    ('src/boxed/slice.rs', 'Box', 'empty_in'): ('create', None, EMPTY),
+    ('src/boxed/slice.rs', 'Box', 'try_init_slice_in'): ('create', None, INIT_SLICE),
+    ('src/boxed/slice.rs', 'Box', 'try_copy_from_slice_in'): ('create', None, COPY_SLICE),
+    ('src/boxed/slice.rs', 'Box', 'try_new_uninit_slice_in'): ('create', None, UNINIT_SLICE),
+    ('src/boxed/slice.rs', 'Box', 'try_new_zeroed_slice_in'): ('create', None, UNINIT_SLICE),
+    ('src/boxed/slice.rs', 'Box', 'try_from_std_vec_in'): ('create', None, STD_VEC),
+    ('src/boxed/buffer.rs', 'Buffer', 'reserve'): ('consume', 'Buffer', BUFFER),
+    ('src/boxed/buffer.rs', 'Buffer', 'finish'): ('consume', 'Buffer', BUFFER[1:]),
+    ('src/boxed/buffer.rs', 'Buffer', 'drop'): ('consume', 'Buffer', BUFFER[:1]),
+}
+# Instantiations of the harnesses, as listed with each row.
+INSTANTIATIONS = {
+    'box_try_new_in_local': 'T = () and u64, P = Budget::Limited',
+    'box_try_new_in_owned': 'T = () and u64, P = OwnedBudget',
+}
+DEFAULT_INSTANTIATION = 'T = () and u64 (slices: lengths 0, 1 and 3), P = Budget::Limited'
+# Kani body-mutation controls run by scripts/verify_budget_native.py --mutations
+# (rule controls 3 to 5); each must be detected.
+CONTROLS = {
+    'charge-construct-other-accounting': dict(file='src/boxed.rs',
+        old='        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
+        new='        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
+        harness='box_try_new_in_local'),
+    'charge-release-other-bytes': dict(file='src/boxed.rs',
+        old='        let layout = Layout::for_value(self.as_ref());\n',
+        new='        let layout = Layout::new::<u8>();\n',
+        harness='box_try_new_in_local'),
+    'charge-release-other-policy': dict(file='src/boxed.rs',
+        old='        let _allocation = AllocationGuard(self.ptr.cast(), layout, self.policy.budget());\n',
+        new='        let _allocation = AllocationGuard(self.ptr.cast(), layout, crate::budget::Accounting::Unmetered);\n',
+        harness='box_try_new_in_local'),
+}
+
+
+def compact(text):
+    return re.sub(r'\s+', '', text)
+
+
+def strip_comments(text):
+    return re.sub(r'//[^\n]*', '', text)
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def block_end(text, start):
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    raise AssertionError('unbalanced block')
+
+
+def ledger_writers(rows):
+    """(a): the local ledger words are set only in the pinned functions; no other access writes them."""
+    sets, creations = [], []
+    for r in rows:
+        ctx = compact(r['context']).split('<')[0]
+        d = r.get('detail', {})
+        if r['kind'] == 'protocol_method' and d.get('method') == 'set':
+            receiver = compact(d['receiver'])
+            if receiver.split('.')[-1] in LEDGER_WORDS:
+                sets.append((ctx, r['function'], receiver))
+        ledgers = ('MemoryBudget', 'ConcurrentMemoryBudget')
+        if r['kind'] == 'field' and compact(d.get('field', '')) in LEDGER_WORDS and (
+                compact(d['constructor']) in ledgers or (compact(d['constructor']) == 'Self' and ctx in ledgers)):
+            creations.append((r['file'], ctx, r['function'], compact(d['field'])))
+        if r['kind'] == 'write' and compact(d.get('target', '')).split('.')[-1] in LEDGER_WORDS and '.' in compact(d['target']):
+            raise AssertionError(('assignment to a ledger word', r['file'], r['line']))
+        if r['kind'] in ('field_borrow', 'field_pattern'):
+            members = d.get('members', [d.get('member')])
+            assert not set(members) & set(LEDGER_WORDS), ('borrow of a ledger word', r['file'], r['line'])
+    assert sorted(sets) == LEDGER_SETS, ('ledger word writer set changed', sorted(sets))
+    assert sorted(creations) == sorted(LEDGER_CREATION), ('ledger word creation changed', sorted(creations))
+    return dict(sets=sets, creations=creations)
+
+
+def text_ledger_checks(root):
+    """Supplementary fail-closed text checks of (a) for the channels the inventory does not record."""
+    for path in sorted((Path(root) / 'src').rglob('*.rs')):
+        if path.name.endswith('proofs.rs'):
+            continue
+        rel = str(path.relative_to(root))
+        text = strip_comments(path.read_text())
+        if rel != 'src/budget/ledger_cell.rs':
+            assert not re.search(r'LedgerCell::set\b|LedgerCell::new\b(?!\()', text), ('LedgerCell call outside the method form', rel)
+        for m in re.finditer(r'\.(occupied|available)\b(?!\s*\()\s*\.?\s*(\w*)', text):
+            assert m.group(2) in ('get', 'set', 'id'), ('ledger word accessed outside get/set', rel, m.group(0))
+    import ledger_atomic_spec
+    ledger_atomic_spec.check(root)
+
+
+def charge_sites(root, rows):
+    """Every product site that writes a charge field of a Box owner."""
+    found = []
+    literals = {}
+    for r in rows:
+        ctx = compact(r['context']).split('<')[0]
+        d = r.get('detail', {})
+        file = r['file']
+        if r['kind'] == 'field' and boxed_file(file):
+            ctor = compact(d['constructor'])
+            owner = ctor if ctor in OWNERS else (ctx if ctor == 'Self' and ctx in OWNERS else None)
+            if owner:
+                literals.setdefault((owner, file, ctx, r['function'], ctor), []).append(r)
+        if r['kind'] == 'write' and boxed_file(file):
+            target = compact(d['target'])
+            if ('.' in target and target.split('.')[-1] in OWNERS.get(ctx, ())) or (target == '*self' and ctx in OWNERS):
+                found.append(dict(owner=ctx, kind='write', file=file, context=ctx, function=r['function'],
+                                  expression=target, line=r['line']))
+        if r['kind'] in ('field_borrow', 'field_pattern') and boxed_file(file):
+            members = d.get('members', [d.get('member')])
+            assert not set(members) & set(OWNERS.get(ctx, ())), ('borrow of a charge field', file, r['line'])
+        if r['kind'] == 'protocol_call':
+            callee = compact(d['callee'])
+            if callee == 'AllocationGuard':
+                found.append(dict(owner='AllocationGuard', kind='constructor', file=file, context=ctx, function=r['function'],
+                                  expression='AllocationGuard', line=r['line']))
+            elif callee.endswith('::from_raw_parts') and ('boxed::Box' in callee or callee == 'Box::from_raw_parts'
+                                                         or (callee == 'Self::from_raw_parts' and ctx == 'Box')):
+                found.append(dict(owner='Box', kind='raw-call', file=file, context=ctx, function=r['function'],
+                                  expression=callee, line=r['line']))
+            elif callee.endswith('::into_raw_parts') and ('boxed::Box' in callee or callee == 'Box::into_raw_parts'
+                                                         or (callee == 'Self::into_raw_parts' and ctx == 'Box')):
+                found.append(dict(owner='Box', kind='extract', file=file, context=ctx, function=r['function'],
+                                  expression=callee, line=r['line']))
+            elif re.search(r'(^|::)(swap|replace)$', callee) and boxed_file(file):
+                raise AssertionError(('swap or replace in a Box owner file', file, r['line'], callee))
+        if r['kind'] == 'body' and not file.endswith('proofs.rs'):
+            body = compact(r['expression'])
+            for m in re.finditer(r'ptr::read\(&(\w+)\.(\w+)\)', body):
+                owner = 'Buffer' if ctx == 'Buffer' else ('Box' if ctx == 'Box' else None)
+                if owner and m.group(2) in OWNERS[owner]:
+                    found.append(dict(owner=owner, kind='extract', file=file, context=ctx, function=r['function'],
+                                      expression='ptr::read(&' + m.group(1) + '.' + m.group(2) + ')', line=r['line']))
+            for m in re.finditer(r'(?<![\w:])((?:crate::boxed::)?Box|Self)::(' + '|'.join(UNSAFE_BOX_FNS) + r')\(', body):
+                if m.group(1) == 'Self' and ctx != 'Box':
+                    continue
+                if (r['function'], m.group(2)) == (m.group(2), m.group(2)):
+                    continue
+                found.append(dict(owner='Box', kind='unsafe-call', file=file, context=ctx, function=r['function'],
+                                  expression=m.group(1) + '::' + m.group(2), line=r['line']))
+    for (owner, file, ctx, function, ctor), items in literals.items():
+        found.append(dict(owner=owner, kind='constructor', file=file, context=ctx, function=function,
+                          expression=ctor + '{' + ','.join(compact(x['detail']['field']) for x in items) + '}',
+                          line=items[0]['line']))
+    for path in sorted((Path(root) / 'src').rglob('*.rs')):
+        rel = str(path.relative_to(root))
+        if rel.endswith('proofs.rs'):
+            continue
+        text = strip_comments(path.read_text())
+        for m in re.finditer(r'\bmacro_rules!\s*(\w+)', text):
+            inner = text[m.end():block_end(text, text.index('{', m.end()))]
+            if re.search(r'from_raw_parts|CallRelease::new|into_inner_unchecked|into_raw_parts', inner) and 'boxed' in inner + rel:
+                found.append(dict(owner='Box', kind='macro', file=rel, context='', function=m.group(1), expression='',
+                                  line=text[:m.start()].count('\n') + 1))
+    count = {}
+    for s in sorted(found, key=lambda s: (s['file'], s['line'], s['kind'], s['expression'])):
+        base = (s['owner'], s['kind'], s['file'], s['context'], s['function'], s['expression'])
+        count[base] = count.get(base, 0) + 1
+        s['key'] = base + (count[base],)
+    return found
+
+
+def bodies(rows):
+    """(file, context, function) -> sha256 of the compacted body, from the inventory's body rows."""
+    out = {}
+    for r in rows:
+        if r['kind'] == 'body':
+            key = (r['file'], compact(r['context']).split('<')[0], r['function'])
+            out.setdefault(key, []).append(sha(compact(r['expression'])))
+    return out
+
+
+def proof_items(root):
+    """Every fn of the proof file: name -> (compacted item, assertion lines, cover count, is harness)."""
+    text = strip_comments((Path(root) / PROOFS).read_text())
+    out = {}
+    for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)fn\s+(\w+)\s*[<(]', text):
+        item = text[m.start():block_end(text, text.index('{', m.end()))]
+        out[m.group(2)] = dict(sha=sha(compact(item)), harness='#[kani::proof]' in m.group(1),
+                               assertions=[l.strip() for l in item.splitlines() if 'assert' in l],
+                               covers=item.count('kani::cover!'))
+    return text, out
+
+
+def check_harnesses(root, pins):
+    text, items = proof_items(root)
+    assert 'kani::assume' not in text and 'any_where' not in text, 'a charge harness restricts its inputs'
+    assert not re.search(r'\bstub\b|kani::stub', text), 'a charge harness stubs a product function'
+    harnesses = sorted(n for n, i in items.items() if i['harness'])
+    listed = sorted({x.rsplit('::', 1)[1] for e in SITES.values() if e['disposition'] == 'harness' for x in e['harnesses']}
+                    | {n for _, _, hs in CHARGE_ROWS.values() for n in hs})
+    assert harnesses == listed, ('charge harness set changed', harnesses, listed)
+    current = {n: i['sha'] for n, i in items.items()}
+    assert current == pins, ('charge harness or helper changed', {n for n in set(current) | set(pins) if current.get(n) != pins.get(n)})
+    for n in harnesses:
+        assert items[n]['covers'] >= 1 or any(items[c]['covers'] for c in items if not items[c]['harness']), ('harness without cover', n)
+    return dict(harnesses=[H + n for n in harnesses], proof_sha=sha(compact(text)))
+
+
+def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
+    from caller_bindings import inventory
+    root = Path(root)
+    out = Path(out) if out else root / 'target/verification/charge-closure'
+    out.mkdir(parents=True, exist_ok=True)
+    rows = inventory(root, out)
+    table = SITES if table is None else table
+    pins = PIN_HARNESSES if pins is None else pins
+    body_pins = PIN_BODIES if body_pins is None else body_pins
+    ledger = ledger_writers(rows)
+    text_ledger_checks(root)
+    sites = charge_sites(root, rows)
+    keys = [s['key'] for s in sites]
+    assert len(keys) == len(set(keys)), 'duplicated charge site key'
+    missing = [k for k in keys if k not in table]
+    assert not missing, ('charge site without an entry', missing)
+    extra = [k for k in table if k not in set(keys)]
+    assert not extra, ('charge entry names no site', extra)
+    harness = check_harnesses(root, pins)
+    # Pinned bodies: every function holding a harness-mapped site or a CHARGE_ROWS row.
+    found = bodies(rows)
+    pinned_functions = {(k[2], k[3], k[4]) for k, e in table.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)
+    current = {key: found.get(key) for key in sorted(pinned_functions)}
+    assert all(v and len(v) == 1 for v in current.values()), ('pinned function missing or duplicated',
+                                                               [k for k, v in current.items() if not v or len(v) != 1])
+    current = {'|'.join(k): v[0] for k, v in current.items()}
+    assert current == body_pins, ('pinned function body changed', sorted(k for k in set(current) | set(body_pins)
+                                                                         if current.get(k) != body_pins.get(k)))
+    owners = {}
+    for owner in OWNERS:
+        mine = [(k, table[k]) for k in keys if k[0] == owner]
+        owners[owner] = dict(sites=len(mine), harness=sum(e['disposition'] == 'harness' for _, e in mine),
+                             open=[dict(key=list(k), reason=e['reason']) for k, e in mine if e['disposition'] == 'open'],
+                             excluded=[dict(key=list(k), reason=e['reason']) for k, e in mine if e['disposition'] == 'excluded'],
+                             harnesses=sorted({x for _, e in mine if e['disposition'] == 'harness' for x in e['harnesses']}),
+                             statically_closed=all(e['disposition'] == 'harness' for _, e in mine))
+    result = dict(status='pass', ledger=ledger, sites=len(sites), owners=owners, harnesses=harness['harnesses'],
+                  rows={'|'.join(k): dict(kind=v[0], owner=v[1], harnesses=[H + x for x in v[2]],
+                                          instantiation='; '.join(INSTANTIATIONS.get(x, DEFAULT_INSTANTIATION) for x in v[2]))
+                        for k, v in CHARGE_ROWS.items()},
+                  controls=sorted(CONTROLS), note='Writer sets from the scanner inventory (the instantiated-kani owner-closure '
+                  'mechanism), Kani harnesses on the real functions for the listed instantiations; the owner-credit projection is not used.')
+    (out / 'summary.json').write_text(json.dumps(result, indent=1) + '\n')
+    return result
+
+
+def harness_names():
+    """Every charge harness named by SITES or CHARGE_ROWS, with its module path."""
+    return sorted({x for e in SITES.values() if e['disposition'] == 'harness' for x in e['harnesses']}
+                  | {H + n for _, _, hs in CHARGE_ROWS.values() for n in hs})
+
+
+def closed(owner, verified):
+    """The owner is closed: every site mapped to harnesses that all verified."""
+    entries = [e for k, e in SITES.items() if k[0] == owner]
+    return bool(entries) and all(e['disposition'] == 'harness' and all('kani:' + x in verified for x in e['harnesses'])
+                                 for e in entries)
+
+
+def controls(root=ROOT, out=None):
+    """The scanner refuses each listed defect on a copy (rule controls 1, 2 and 6)."""
+    root = Path(root)
+    out = Path(out) if out else root / 'target/verification/charge-closure/controls'
+    results = []
+
+    def mutate(name, file, old, new, message):
+        with tempfile.TemporaryDirectory(prefix='jzap-charge-') as tmp:
+            work = Path(tmp)
+            shutil.copytree(root / 'src', work / 'src')
+            path = work / file
+            text = path.read_text()
+            assert text.count(old) == 1, ('control anchor requires review', name)
+            path.write_text(text.replace(old, new))
+            try:
+                report(work, out / name)
+            except AssertionError as error:
+                assert message in str(error), ('control refused for another reason', name, str(error)[:300])
+                results.append(dict(name=name, refused=True, reason=str(error)[:200]))
+                return
+            raise AssertionError(('control not refused', name))
+    mutate('new-charge-field-writer', 'src/boxed/buffer.rs', '        self.len = Checked::new(needed);\n        Ok(())\n    }\n    #[inline]\n    pub(super) fn append(',
+           '        self.len = Checked::new(needed);\n        self.layout = Layout::new::<T>();\n        Ok(())\n    }\n    #[inline]\n    pub(super) fn append(',
+           'charge site without an entry')
+    mutate('ledger-writer-outside-verified', 'src/budget.rs', '    pub const fn limit(&self) -> usize {\n        self.limit\n',
+           '    pub const fn limit(&self) -> usize {\n        self.available.set(0);\n        self.limit\n',
+           'ledger word writer set changed')
+    mutate('harness-assumes', PROOFS, '    let ledger = MemoryBudget::new(kani::any());\n',
+           '    let ledger = MemoryBudget::new(kani::any());\n    kani::assume(ledger.limit() < 64);\n',
+           'restricts its inputs')
+    mutate('constructor-body-changed', 'src/boxed.rs', '        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
+           '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
+           'pinned function body changed')
+    return results
+
+
+# sha256 of each compacted, comment-stripped item of the proof file.
+PIN_HARNESSES = {
+    'box_slice_empty_in_local': '8691acbd969974583b1675fde268e5d1c2033ca52b5ecf7b965487570b10ecea',
+    'box_slice_try_copy_from_slice_in_local': '7aba0c5fa5e8c6b1392c10ce5088e0a429d773a8c1ab8023c2b9ae7806671775',
+    'box_slice_try_from_std_vec_in_local': 'a3be76faae01d1ff0ba805ff317bfac3168c486a529ed0d21ec3c22ba217d1e7',
+    'box_slice_try_init_slice_in_local': '9218c4f6a2c59330ab2ae784bb73c014aae201944cc8b2e3e065a1528641d25d',
+    'box_slice_try_new_uninit_and_zeroed_slice_in_local': '72fb66f0d26c3527a92b3c4ff7044f38b8c2cfcf936c3e6118330e213980596d',
+    'box_try_clone_local': '1a9193d501ba733fc75d4fe1f2e478b49da06317f4849b4bfbc65d6729b1e994',
+    'box_try_from_std_in_local': '327f57a3c94e1209171a2e7586d1b6d7ca718f535a7e9c9a2e75c232b2017af7',
+    'box_try_init_in_local': '2f17564d5e6eb6f246e450235f646556023dc11d99fd6928233e7fbf00b3dc05',
+    'box_try_new_in_local': '00a3c0af43a1e90fc1f7ea35fe49efb2c41d02e88709927539b3db444e462579',
+    'box_try_new_in_owned': 'd76bc0421b80a046b03c6e1eeee5ac160e3c7b13d9be534694fa2c0a29b2869c',
+    'box_try_new_uninit_and_zeroed_in_local': '0685072d58c62227309bbe32193a3d38c43257b13dca8aa3c2a8a668b691ebab',
+    'buffer_append_and_finish': 'cb570cbc3ab3bb4a2222f7b3ca5926f39867cae64c4a21ba3ce8a924a7b3b4c7',
+    'buffer_append_and_finish_local': '642d072212fbec9ad9535c911b7a98f8d9d4d83e35b3e5ec384c165ddce0e32a',
+    'buffer_push_and_drop': '9f5c31f8bfdeb7045e5473693a5fa224ed2afe4ca84acecc610ba2c814e3142d',
+    'buffer_push_and_drop_local': '390c6ff5bf2665c24ce43dde78320c8893972e00244acfe98e9de5aa7f685978',
+    'buffer_push_and_finish': 'be67e55b7376cbdcc63e9aeb9c54890224372316c200bb2a0645a2a31a1f60af',
+    'buffer_push_and_finish_local': '69f96566a2b6e34d36d4fcb0e9b791983e61649b6f32ecde0bcb6af57f35e86b',
+    'committed': '84f7be48d659d2044b12fe02ad8b8275492feaa5899c11873d9f6a1c0f6e453d',
+    'empty_in': 'b04b8f36888535a592330a8f4a9098d7d52f1493927106ef09e6b897e29590aa',
+    'local': 'c0412ba4e36784541c4449deb26ad7418973c88dba1dbb5b7396357f3f454efd',
+    'try_clone': 'a9945ecf9c55f0a320a7a72ec9ad6543f196326b431b9d0f8102f274933ed545',
+    'try_copy_from_slice_in': 'bd340f1fb50e436fcdd7b4752a16cfab5f7657b89b59c7260326e84f98cd8d19',
+    'try_from_std_in': '359fb78a27a337517cd472b3d3256c4027ffdb64bdb027710db9e9a8e5062f61',
+    'try_from_std_vec_in': '7b4bde0625226e35217e08e82ec4b896269697cb41d29f4f8b3ae2fae7730e0d',
+    'try_init_in': 'afcfe50b505dcd6aab5c642641b5a89f9895c7b0bf31b01350d614a3c3d2032e',
+    'try_init_slice_in': '6444d1a555dc745ad33268ccbd8b720908b32f456004aec9ddedef05e446ab08',
+    'try_new_in': '75a2ea932c607628a4be67e1ff048c95345ff0f531ca9ba3907d20cdc8493dd0',
+    'try_new_uninit_in': '2293ffdc910187df4329328c55dda4594da38b05e23509a7baded24cc2ba5a30',
+    'try_new_uninit_slice_in': 'f6abe9ac724414fa9eb211be07cb765ede63f0837386521209ed0c024924213e',
+}
+# sha256 of each compacted body (inventory body rows) of a pinned function.
+PIN_BODIES = {
+    'src/boxed.rs|Box|try_clone': '4ca930206b310dffd8c912fca9b4da9f6394ed184e5fe2cd9656d149872a6256',
+    'src/boxed.rs|Box|try_init_in': '8f3a113ccd94048b41757f9c17c30766bd39e1f1946fbda454d0fe70b18a5500',
+    'src/boxed.rs|Box|try_new_in': '35dba52da4107d230ff891f1ef254d8a70f19e8478c851d4475236f57e1a1495',
+    'src/boxed/buffer.rs|Buffer|drop': '80297191ddef83b40523479b115d2ae497ef70e7b4fd1c95ca549dbf83083200',
+    'src/boxed/buffer.rs|Buffer|finish': '0dec96363c8d7f6522a59d65bfc9280dfa2dbe5f3d6dfb8dcad2031481235fc7',
+    'src/boxed/buffer.rs|Buffer|new': '182ae783fe5d2d1867154488b4d4da27f841d4120bc43b8ffd9182b23c8a08a2',
+    'src/boxed/buffer.rs|Buffer|reserve': '3eee54baa4d9daa18d8136492b39469896cd9a86157856e1f6c4db5659869b5c',
+    'src/boxed/owned.rs|Box|try_from_std_in': '722dadfe48a3dbe841504d82e54a0c6c56dafd351e8f5f28bce8766e7644d287',
+    'src/boxed/owned.rs|Box|try_new_uninit_in': '2c248c201e8cf583d2563eb6d50d18fa55359205613582f149def8a9a8441509',
+    'src/boxed/owned.rs|Box|try_new_zeroed_in': 'b5f7f230bc1fa8188bbae737929c6c3bdf5fdf307bacb5c0e530c5e3c7d9269a',
+    'src/boxed/slice.rs|Box|empty_in': '18545077390ccb71e6d2a8c8b3a5e060d1180d652e8fe85ce4aa96da47cdfc29',
+    'src/boxed/slice.rs|Box|try_copy_from_slice_in': 'a69a562eb4a847b29c444333f6632769fb97ccdbf624252ce93eeb50cf45d07c',
+    'src/boxed/slice.rs|Box|try_from_std_vec_in': '7bb91fdc9e6d73e70730a6b2e5a4d994584c50a2fdad95bfc157ed9508cee0aa',
+    'src/boxed/slice.rs|Box|try_init_slice_in': 'eb63de5c6ca232a88f1f3a6b3c77f9910a74be29a78a370e00dc95e6fd187c2c',
+    'src/boxed/slice.rs|Box|try_new_uninit_slice_in': '4b6680a6023f2a1104a2e8c7a13a6affd51bc4123ec807434609d61574929d16',
+    'src/boxed/slice.rs|Box|try_new_zeroed_slice_in': 'fe62d9d2f768f59086161da57a1ee01c33b3a8501aff5545759c32c10da8dee9',
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--controls', action='store_true')
+    parser.add_argument('--print-pins', action='store_true')
+    args = parser.parse_args()
+    if args.print_pins:
+        from caller_bindings import inventory
+        rows = inventory(ROOT, ROOT / 'target/verification/charge-closure')
+        _, items = proof_items(ROOT)
+        print(json.dumps(dict(harnesses={n: i['sha'] for n, i in items.items()},
+                              bodies={'|'.join(k): v[0] for k, v in sorted(bodies(rows).items())
+                                      if k in {(x[2], x[3], x[4]) for x, e in SITES.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)}),
+                         indent=1))
+        return
+    result = report()
+    print(json.dumps({o: dict(sites=v['sites'], harness=v['harness'], open=len(v['open']), excluded=len(v['excluded']),
+                              statically_closed=v['statically_closed']) for o, v in result['owners'].items()}))
+    if args.controls:
+        done = controls()
+        print(f'{len(done)} scanner controls refused')
+        (ROOT / 'target/verification/charge-closure/controls.json').write_text(json.dumps(done, indent=1) + '\n')
+
+
+if __name__ == '__main__':
+    main()

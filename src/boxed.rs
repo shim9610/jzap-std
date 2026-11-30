@@ -295,3 +295,7 @@ pub(crate) mod buffer_numeric;
 mod foreign;
 
 pub use foreign::CStrError;
+
+#[cfg(kani)]
+#[path = "boxed/charge_proofs.rs"]
+mod charge_proofs;

@@ -4,7 +4,7 @@
 The runtime numeric functions have direct Verus dual specifications. Caller's
 charge ownership, allocator and unsafe payload operations have separate checks.
 """
-import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, tempfile
+import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +28,11 @@ HARNESSES = [
     'budget::owned::proofs::reference_policies_name_one_ledger_on_every_call',
     'budget::owned::proofs::reference_concurrent_policies_name_one_ledger_on_every_call',
 ]
+# The charge harnesses of the Box owners (pinned-ownership-induction (b));
+# pinned by scripts/charge_closure.py.
+sys.path.insert(0, str(ROOT / 'scripts'))
+import charge_closure
+HARNESSES += sorted(charge_closure.harness_names())
 
 
 def harness_blocks(text):
@@ -75,6 +80,7 @@ def main():
     assert sorted(h for h in HARNESSES if h.startswith(policy_spec.HARNESS_MODULE + '::')) == policy_spec.harness_names(), 'policy harness list differs from the pinned specification'
     determinism = policy_spec.check(ROOT)
     covers_satisfied(text, determinism['covered'])
+    covers_satisfied(text, charge_closure.harness_names())
     controls = []
     if args.mutations:
         with tempfile.TemporaryDirectory(prefix='jzap-budget-native-') as temporary:
@@ -132,6 +138,25 @@ def main():
             assert failures and all(d.startswith('assertion failed: matches!') and loc.startswith(policy_spec.PROOFS + ':')
                                     for d, loc in failures), ('OwnedBudget mutation failed elsewhere', failures)
             controls.append(dict(name=policy_spec.CONTROL, detected=True, harness=owned_harness))
+            owned.write_text((ROOT / policy_spec.SOURCE).read_text())
+            # Charge controls 3 to 5 of pinned-ownership-induction: each changed Box
+            # body must fail an assertion of its charge harness.
+            for name, control in sorted(charge_closure.CONTROLS.items()):
+                target = work / control['file']
+                original = (ROOT / control['file']).read_text()
+                assert original.count(control['old']) == 1, ('charge control anchor requires review', name)
+                target.write_text(original.replace(control['old'], control['new']))
+                harness = charge_closure.H + control['harness']
+                mutation = ['cargo', 'kani', '--manifest-path', str(work / 'Cargo.toml'), '--lib', '-Z', 'loop-contracts', '--exact', '--harness', harness]
+                with (out / f'mutation-{name}.log').open('w') as log:
+                    result = subprocess.run(mutation, cwd=ROOT, env=mutant_env, stdout=log, stderr=log)
+                text = (out / f'mutation-{name}.log').read_text()
+                target.write_text(original)
+                assert result.returncode != 0 and 'Complete - 0 successfully verified harnesses, 1 failures, 1 total.' in text, ('charge control not detected', name)
+                failures = re.findall(r'Status: FAILURE\s+- Description: "([^"]*)"\s+- Location: (\S+)', text)
+                assert any(d.startswith('assertion failed: committed(ledger) ==') and loc.startswith(charge_closure.PROOFS + ':')
+                           for d, loc in failures), ('charge control failed elsewhere', name, failures)
+                controls.append(dict(name=name, detected=True, harness=harness))
     assert digest() == before, 'budget verification inputs changed'
     report = dict(status='pass', source_sha256=before, source_unchanged=True,
                   kani_harnesses=HARNESSES, controls=controls, mutations_run=args.mutations, ledger_cell_spec=cell_spec, policy_spec=determinism,

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Pin the two `Drop` bodies of the local ledger and their verified models.
+"""Pin the `Drop` bodies of the local and concurrent ledgers and their verified models.
 
 Unit 2 of issue #16 (docs/premise-proofs.md, "Ledger proof with real ghost
 parameters"). Verus cannot verify a `Drop` impl that writes the ledger: a
 `Drop` impl takes no ghost parameter and may open no invariant. Each `Drop`
 body therefore has a model, `drop_model`, in a `cfg(verus_keep_ghost)`
 `#[verus_verify]` impl, that the `local-budget` direct target verifies under
-`--no-cheating`. This check binds each model to its `Drop` body:
+`--no-cheating`; the two `Drop` bodies of the concurrent ledger
+(`ConcurrentReservation`, `ConcurrentCharge` in `src/budget/concurrent.rs`)
+likewise have models verified by the `concurrent-budget` target. This check
+binds each model to its `Drop` body:
 
 - the whole `fn drop` item and the whole model impl are pinned by SHA-256, so
   any change to either (or to the model's specification) fails until the pin
@@ -33,12 +36,21 @@ SOURCE = 'src/budget.rs'
 GHOST = '#[cfg(verus_keep_ghost)]'
 DROP_ARGS = {'&Tracked::assume_new()', '&mut Tracked::assume_new()', 'Tracked::assume_new()'}
 MODEL_HEADER = 'pub(crate) fn drop_model(&mut self, g: &mut Tracked<LedgerGhost>, token: Tracked<Token>) {'
-# sha256 of the `fn drop` item text and of the model impl block text.
+CONCURRENT = 'src/budget/concurrent.rs'
+CONCURRENT_HEADER = 'pub(crate) fn drop_model(&mut self, token: Tracked<Token>) {'
+# sha256 of the `fn drop` item text and of the model impl block text; the
+# source file and model header default to the local ledger's.
 PINS = {
     'Reservation': dict(drop='4fe94da4a05bd615013d77733c5bfd803bc19e39945900cdf4504edd7fe05959',
                         model='01d9a664f8c738bec04fbfc0f85f3db2a79a7d9dad84923912f3e9a7315e5b17'),
     'Charge': dict(drop='583b82177a830a6a190debc5fc9d1c8a88f958173449e1b2d9190783ddf3cca7',
                    model='f593f5cbe2eae370fc63ce78531703637cabfb1d1f47a21be59409564598b332'),
+    'ConcurrentReservation': dict(source=CONCURRENT, header=CONCURRENT_HEADER, target='concurrent-budget',
+                                  drop='8527e6f4bdb1b2866bb7e332aa4d10106c4768268b1c896cd38d015b27f0276d',
+                                  model='27a8955d141b888fe93706a6a04f53d2a4d5c5680b432325e90f25bdd611d603'),
+    'ConcurrentCharge': dict(source=CONCURRENT, header=CONCURRENT_HEADER, target='concurrent-budget',
+                             drop='8527e6f4bdb1b2866bb7e332aa4d10106c4768268b1c896cd38d015b27f0276d',
+                             model='a5b27c4cdcca1775cd6e7bfe53c6027300f79cac96492fb8b6de6ef5d235fef9'),
 }
 
 
@@ -73,13 +85,13 @@ def drop_item(text, ty):
     return item, body
 
 
-def model_item(text, ty):
+def model_item(text, ty, model_header=MODEL_HEADER):
     """The verification-only impl holding `drop_model` of TY and its body."""
     header = f"#[cfg(verus_keep_ghost)]\n#[verus_verify]\nimpl {ty}<'_> {{"
     impl = once(text, header, 'model impl of ' + ty)
     block = text[impl:matching(text, impl + len(header) - 1)]
-    assert block.count('fn ') == 1 and block.count(MODEL_HEADER) == 1, ('model impl holds more than drop_model', ty)
-    start = block.index(MODEL_HEADER) + len(MODEL_HEADER) - 1
+    assert block.count('fn ') == 1 and block.count(model_header) == 1, ('model impl holds more than drop_model', ty)
+    start = block.index(model_header) + len(model_header) - 1
     body = block[start + 1:matching(block, start) - 1]
     return block, body
 
@@ -158,11 +170,13 @@ def sha(text):
 
 def check(root=ROOT, pins=None):
     pins = PINS if pins is None else pins
-    text = (Path(root) / SOURCE).read_text()
+    texts = {}
     rows = []
     for ty, pin in pins.items():
+        source = pin.get('source', SOURCE)
+        text = texts.setdefault(source, (Path(root) / source).read_text())
         drop, drop_body = drop_item(text, ty)
-        model, model_body = model_item(text, ty)
+        model, model_body = model_item(text, ty, pin.get('header', MODEL_HEADER))
         assert sha(drop) == pin['drop'], ('pinned Drop body changed', ty, sha(drop))
         assert sha(model) == pin['model'], ('pinned Drop model changed', ty, sha(model))
         stripped_drop, drop_args = strip_ghost(drop_body)
@@ -173,9 +187,10 @@ def check(root=ROOT, pins=None):
         for word in ('assume_new', 'external', 'admit', 'assume('):
             assert word not in model, ('model may not hold', word, ty)
         assert tokens(stripped_drop) == tokens(stripped_model), ('Drop model is not the Drop body', ty)
-        rows.append(dict(type=ty, drop_sha256=sha(drop), model_sha256=sha(model),
+        rows.append(dict(type=ty, source=source, target=pin.get('target', 'local-budget'),
+                         drop_sha256=sha(drop), model_sha256=sha(model),
                          executable_tokens=tokens(stripped_drop), drop_ghost_arguments=drop_args))
-    return dict(source=SOURCE, models=rows,
+    return dict(source=SOURCE, sources=sorted(texts), models=rows,
                 trusted='each Drop body is the pinned text; Rust runs drop at most once per value, '
                         'with its fields intact, and not after mem::forget')
 

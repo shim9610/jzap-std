@@ -163,7 +163,13 @@ impl<T: ?Sized, C: Counter, P: SharedPolicy> Drop for WeakRelease<T, C, P> {
             drop(alloc::boxed::Box::from_raw(
                 self.0.as_ptr() as *mut Control<C, P, ManuallyDrop<T>>
             ));
-            policy.budget().release(bytes);
+            policy.budget().release(
+                bytes,
+                #[cfg(verus_keep_ghost)]
+                &mut vstd::prelude::Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                vstd::prelude::Tracked::assume_new(),
+            );
         }
     }
 }

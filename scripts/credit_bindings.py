@@ -21,8 +21,8 @@ def check(root):
     alloc=block(storage,'fn allocate_impl(');resize=block(storage,'unsafe fn reallocate(')
     release=block(storage,'unsafe fn deallocate(')
     for body,tokens in [(alloc,['budget.reserve(layout.size())?','.ok_or(Error::Allocation','r.commit().retain();','Ok(ptr)']),
-                        (resize,['budget.reserve(new.size())?','alloc::alloc::realloc','reservation.commit().retain();','budget.release(old.size());','Ok(result)']),
-                        (release,['alloc::alloc::dealloc(ptr.as_ptr(), layout)','budget.release(layout.size());'])]:
+                        (resize,['budget.reserve(new.size())?','alloc::alloc::realloc','reservation.commit().retain();','budget.release(\n        old.size(),','Ok(result)']),
+                        (release,['alloc::alloc::dealloc(ptr.as_ptr(), layout)','budget.release(\n        layout.size(),'])]:
         indexes=[body.rindex(x) if x.startswith('Ok(') else body.index(x) for x in tokens];assert indexes==sorted(indexes)
     assert 'if old.size() == new.size()' in resize and 'let result = allocate(new, budget)?;' in resize
     assert 'deallocate(ptr, old, budget)' in resize

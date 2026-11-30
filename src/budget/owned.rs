@@ -115,7 +115,11 @@ impl OwnedConcurrentBudget {
     }
     #[inline]
     pub fn reserve(&self, bytes: usize) -> Result<ConcurrentReservation<'_>, Error> {
-        self.ledger().reserve(bytes)
+        self.ledger().reserve(
+            bytes,
+            #[cfg(verus_keep_ghost)]
+            &mut Tracked::assume_new(),
+        )
     }
 }
 #[cfg(target_has_atomic = "ptr")]

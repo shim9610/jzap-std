@@ -353,6 +353,7 @@ impl AllocationPolicy for Unmetered {
 
 /// Ephemeral accounting dispatch. Stored policy handles keep their original size.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Accounting<'a> {
     Unmetered,
     Local(&'a MemoryBudget),
@@ -388,16 +389,27 @@ impl<'a> Accounting<'a> {
                 .map(|r| Some(AccountingReservation::Local(r))),
         }
     }
+    // Verification build: the caller hands over the charge token of exactly
+    // `bytes` in the ledger this accounting names (local or concurrent).
     #[inline]
-    pub(crate) fn release(self, bytes: usize) {
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires self.charged_by(old(g)@, token@, bytes),
+    ))]
+    pub(crate) fn release(
+        self,
+        bytes: usize,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: Tracked<Token>,
+    ) {
         match self {
             Self::Unmetered => {}
             Self::Local(b) => b.release(
                 bytes,
                 #[cfg(verus_keep_ghost)]
-                &mut Tracked::assume_new(),
+                g,
                 #[cfg(verus_keep_ghost)]
-                Tracked::assume_new(),
+                token,
             ),
         }
     }

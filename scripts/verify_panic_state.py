@@ -221,8 +221,8 @@ def check(source_root, out):
     assert allocate.index("budget.reserve(layout.size())?") < allocate.index("r.commit().retain();")
     assert allocate.index(".ok_or(Error::Allocation") < allocate.index("r.commit().retain();")
     assert reallocate.index("budget.reserve(new.size())?") < reallocate.index("alloc::alloc::realloc")
-    assert reallocate.index("reservation.commit().retain();") < reallocate.index("budget.release(old.size());")
-    assert deallocate.index("alloc::alloc::dealloc") < deallocate.index("budget.release(layout.size());")
+    assert reallocate.index("reservation.commit().retain();") < reallocate.index("budget.release(\n        old.size(),")
+    assert deallocate.index("alloc::alloc::dealloc") < deallocate.index("budget.release(\n        layout.size(),")
     env = os.environ.copy()
     from verify_direct_verus import verify as direct
     direct(root=source_root,out=out/'foundation',targets=['local-budget','init-prefix','buffer'])

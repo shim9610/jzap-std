@@ -36,6 +36,16 @@ A further basis was approved by the owner on 2026-11-30 (issue #16, unit 2):
   (scripts/pinned_drop.py), or in that model, or the contract's every product
   caller is verified or such a Drop body. Reported under its own name.
 
+A second basis was approved on 2026-11-30 (issue #16, unit 2):
+
+- ``relaxed-projection``: the row is in the wrapper of the concurrent ledger
+  word (src/budget/concurrent/ledger_atomic.rs), pinned by
+  scripts/ledger_atomic_spec.py, whose Verus form the target concurrent-budget
+  verifies. Trusted: each Relaxed compare_exchange and fetch_sub on that one
+  location is an atomic RMW reading its immediate predecessor in the
+  location's modification order; load is related to no ghost state. Reported
+  under its own name.
+
 Row bases (``ROW_BASES``, 2026-11-30): a contract whose rows do not all meet
 one basis lists the functions whose rows do; its other rows stay stated.
 
@@ -156,6 +166,22 @@ ESTABLISHED = {
 # name; it is not direct-source.
 PINNED_DROP = 'pinned-drop-model'
 INSTANTIATED_ROW = 'instantiated-kani'
+# Issue #16, unit 2: the basis relaxed-projection (approved by the owner on
+# 2026-11-30, docs/premise-proofs.md, "Relaxed projection"). A row is in the
+# wrapper of the concurrent ledger word (src/budget/concurrent/ledger_atomic.rs),
+# pinned by scripts/ledger_atomic_spec.py, whose Verus form the target
+# concurrent-budget verifies under --no-cheating. Trusted, exactly: for the one
+# location ConcurrentMemoryBudget::used each compare_exchange and fetch_sub
+# (Relaxed) is an atomic RMW reading its immediate predecessor in that
+# location's modification order; load is related to no ghost state. Conditions:
+# no data is published through used, and the load specification is unrelated
+# to the ghost state. To be replaced when Verus supports memory orderings.
+RELAXED = 'relaxed-projection'
+RELAXED_FACT = ('relaxed-projection (approved 2026-11-30): for the single location ConcurrentMemoryBudget::used, '
+                'each compare_exchange and fetch_sub (Relaxed) is an atomic read-modify-write reading its immediate '
+                'predecessor in that location\'s modification order (every ordering); load is related to no ghost '
+                'state; conditions checked by scripts/ledger_atomic_spec.py: no data published through used, no '
+                'postcondition on load')
 PINNED_DROP_TARGET = 'local-budget'
 PINNED_DROP_FACT = ('each Drop body is the pinned text (scripts/pinned_drop.py); its model, token for token the same '
                     'statements, is verified under --no-cheating by the direct target local-budget; trusted: Rust '
@@ -206,8 +232,39 @@ ROW_BASES = {
                       ('src/budget.rs', 'Charge', 'drop'): PINNED_DROP,
                       ('src/budget.rs', 'Reservation', 'drop_model'): PINNED_DROP,
                       ('src/budget.rs', 'Charge', 'drop_model'): PINNED_DROP},
+    # The concurrent ledger (issue #16 unit 2, 2026-11-30): the functions verified by
+    # the target concurrent-budget, the two pinned Drop bodies and their models, and
+    # the wrapper of the ledger word (relaxed-projection). The cfg(jzap_loom) `new`
+    # (a test build) is listed by its body text and is not verified: it stays stated,
+    # as do limit, the bytes getters, retain and ConcurrentBudget::try_clone.
+    'concurrent_commit_preserves_tokens': {
+        ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'new',
+         '{Self{limit,used:LedgerAtomic::new(0,#[cfg(verus_keep_ghost)]limit),}}'): 'direct-source',
+        ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'used'): 'direct-source',
+        ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'available'): 'direct-source',
+        ('src/budget/concurrent.rs', 'ConcurrentReservation', 'commit'): 'direct-source',
+        ('src/budget/concurrent.rs', 'ConcurrentReservation', 'drop'): PINNED_DROP,
+        ('src/budget/concurrent.rs', 'ConcurrentCharge', 'drop'): PINNED_DROP,
+        ('src/budget/concurrent.rs', 'ConcurrentReservation', 'drop_model'): PINNED_DROP,
+        ('src/budget/concurrent.rs', 'ConcurrentCharge', 'drop_model'): PINNED_DROP,
+        ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'new'): RELAXED,
+        ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'load'): RELAXED,
+        ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'compare_exchange'): RELAXED,
+        ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'fetch_sub'): RELAXED,
+        # The real-build Debug body reads the word with the same Relaxed load; the
+        # Verus-form Debug body (verification build only) is not listed.
+        ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'fmt', '{fmt::Debug::fmt(&self.0,f)}'): RELAXED,
+    },
+    'shared_release_credit': {('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'release'): 'direct-source',
+                              # Accounting::release (2026-11-30, continuation of the concurrent ledger):
+                              # verified with the charge token as a cfg-only ghost parameter; its seven
+                              # bare-count callers are not verified and pass Tracked::assume_new().
+                              ('src/budget.rs', 'Accounting', 'release'): 'direct-source'},
 }
 ROW_BASIS_TARGET = 'direct:' + PINNED_DROP_TARGET
+CONCURRENT_TARGET = 'direct:concurrent-budget'
+# The direct target that must be verified for a row basis, by file.
+ROW_TARGETS = {'src/budget/concurrent.rs': CONCURRENT_TARGET, 'src/budget/concurrent/ledger_atomic.rs': CONCURRENT_TARGET}
 # instantiated-kani row bases: the file of the rows, the instantiation named in
 # the certificate and the Kani harnesses (actual Rust, every machine word) whose
 # results must be in the verified set; their clauses are pinned against the Verus
@@ -245,6 +302,18 @@ def _functions(text):
     return out
 
 
+def _block_end(text, start):
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    raise AssertionError('unbalanced block')
+
+
 def _enclosing(text, index):
     best = None
     for row in _functions(text):
@@ -253,9 +322,16 @@ def _enclosing(text, index):
     return best
 
 
-def _verified_function(text, owner, name):
-    """The fn `name` of `owner` carries its own verus_spec and is under verus_verify."""
+def _verified_function(text, owner, name, body=None):
+    """The fn `name` of `owner` carries its own verus_spec and is under verus_verify.
+
+    `body` (whitespace removed) selects one of several functions of that name."""
     found = [row for row in _functions(text) if (row[0], row[1]) == (owner, name)]
+    if body is not None:
+        def own_body(row):
+            start = text.index('{', text.index(')', row[2]))
+            return _compact(text[start:_block_end(text, start)])
+        found = [row for row in found if own_body(row) == body]
     assert len(found) == 1, ('verified function missing or duplicated', owner, name, len(found))
     _, _, head, segment, at = found[0]
     assert 'verus_spec(' in segment, ('no verus_spec on the enclosing function', owner, name)
@@ -313,7 +389,7 @@ def row_basis(contract, site, verified):
     A key may name a function (file, impl, function) or one body of it
     (file, impl, function, body text with whitespace removed); the body key is
     tried first. An instantiated-kani row needs its harnesses in `verified`."""
-    if contract not in ROW_BASES or site is None or ROW_BASIS_TARGET not in verified:
+    if contract not in ROW_BASES or site is None or ROW_TARGETS.get(site.get('file'), ROW_BASIS_TARGET) not in verified:
         return None
     context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
     key = (site.get('file'), context, site.get('function'))
@@ -349,8 +425,15 @@ def check_row_bases(root, rows=(), verified=()):
                     assert len(key) == 4 and key[3] == ledger_cell_spec.REAL_BUILD['fmt'].split('Result', 1)[1], \
                         ('only the real-build Debug body is covered', key)
                 continue
+            if basis == RELAXED:
+                import ledger_atomic_spec
+                assert file == ledger_atomic_spec.SOURCE, ('relaxed-projection row outside the wrapper', contract, key)
+                ledger_atomic_spec.check(root)
+                if name == 'fmt':
+                    assert len(key) == 4 and key[3] == '{fmt::Debug::fmt(&self.0,f)}', ('only the real-build Debug body', key)
+                continue
             if basis == 'direct-source' or name == 'drop_model':
-                _verified_function(text, owner, name)
+                _verified_function(text, owner, name, key[3] if len(key) == 4 else None)
             else:
                 assert basis == PINNED_DROP and name == 'drop' and owner in pinned, ('unpinned Drop row', contract, owner)
     used = {}
@@ -738,10 +821,10 @@ PROVED = 'solver-and-source-connected'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
-DISPOSITIONS = (PROVED, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, STATED_NOT_PROVED,
-                UNPROVED)
+DISPOSITIONS = (PROVED, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED,
+                STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP)
+NAMED_BASES = (INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED)
 
 
 def premise(contract):
@@ -773,6 +856,8 @@ def disposition(contract, verified, closure=None, site=None):
         return PINNED_DROP
     if basis == INSTANTIATED_ROW:
         return INSTANTIATED
+    if basis == RELAXED:
+        return RELAXED
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

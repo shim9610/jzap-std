@@ -345,6 +345,18 @@ impl<'a> Reservation<'a> {
         self.spec_budget().wf(g) && g.pending_token(t, self.spec_bytes())
     }
 }
+impl<'a> Accounting<'a> {
+    /// `t` is a charge token of exactly `bytes` in the ledger this accounting
+    /// names, and that ledger is well formed (`g` is the local ledger's ghost).
+    pub open spec fn charged_by(&self, g: LedgerGhost, t: Token, bytes: usize) -> bool {
+        match *self {
+            Accounting::Unmetered => true,
+            Accounting::Local(b) => b.wf(g) && g.charge_token(t, bytes),
+            #[cfg(target_has_atomic = "ptr")]
+            Accounting::Concurrent(b) => b.wf() && b.token(t, bytes),
+        }
+    }
+}
 impl<'a> Charge<'a> {
     pub closed spec fn spec_budget(&self) -> &'a MemoryBudget { self.budget }
     pub closed spec fn spec_bytes(&self) -> usize { self.bytes }
@@ -481,6 +493,7 @@ impl AllocationPolicy for Unmetered {
 
 /// Ephemeral accounting dispatch. Stored policy handles keep their original size.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Accounting<'a> {
     Unmetered,
     Local(&'a MemoryBudget),
@@ -520,23 +533,42 @@ impl<'a> Accounting<'a> {
                 .map(|r| Some(AccountingReservation::Local(r))),
             #[cfg(target_has_atomic = "ptr")]
             Self::Concurrent(b) => b
-                .reserve(bytes)
+                .reserve(
+                    bytes,
+                    #[cfg(verus_keep_ghost)]
+                    &mut Tracked::assume_new(),
+                )
                 .map(|r| Some(AccountingReservation::Concurrent(r))),
         }
     }
+    // Verification build: the caller hands over the charge token of exactly
+    // `bytes` in the ledger this accounting names (local or concurrent).
     #[inline]
-    pub(crate) fn release(self, bytes: usize) {
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires self.charged_by(old(g)@, token@, bytes),
+    ))]
+    pub(crate) fn release(
+        self,
+        bytes: usize,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: Tracked<Token>,
+    ) {
         match self {
             Self::Unmetered => {}
             Self::Local(b) => b.release(
                 bytes,
                 #[cfg(verus_keep_ghost)]
-                &mut Tracked::assume_new(),
+                g,
                 #[cfg(verus_keep_ghost)]
-                Tracked::assume_new(),
+                token,
             ),
             #[cfg(target_has_atomic = "ptr")]
-            Self::Concurrent(b) => b.release(bytes),
+            Self::Concurrent(b) => b.release(
+                bytes,
+                #[cfg(verus_keep_ghost)]
+                token,
+            ),
         }
     }
 }

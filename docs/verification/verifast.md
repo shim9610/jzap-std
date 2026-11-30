@@ -544,6 +544,16 @@ Run (2026-11-30, working tree of this change, cached archive, fresh unpack):
 budget: VeriFast 120 statements, 9 of 9 controls rejected; capacity
 unchanged (6 of 6 controls rejected, Kani 4 of 4).
 
+Re-pinned for the concurrent ledger step of the same day (premise-proofs,
+unit 2, "Concurrent ledger by a relaxed projection"): `src/budget.rs` gained
+cfg-only ghost arguments in the concurrent arms of `Accounting::reserve` and
+`Accounting::release`, the cfg-only ghost parameters and specification of
+`Accounting::release`, `verus_verify` on `Accounting` and the spec function
+`Accounting::charged_by` in the `verus!` block. The pin, the three affected
+dropped ranges (the `verus!` block and the two concurrent arms) and the
+verified side (the same 8 edits) were renewed; no check, edit kind or control
+changed. `check.py --proof budget` passes (all 11 checks, 9 of 9 controls).
+
 ### Effort to extend, and the owner decision
 
 Written before the scope narrowing above; item 4 below describes the

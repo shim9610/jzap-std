@@ -19,8 +19,8 @@ PHASES = {('src/budget.rs', '&P', 'budget'): ['{P::budget(self)}'],
  # transition. Actual heap kernels and compiled domain controls check its use.
  ('src/budget.rs', "Accounting<'a>", 'same_domain'): ['{match(self,other){(Self::Unmetered,Accounting::Unmetered)=>true,(Self::Local(a),Accounting::Local(b))=>core::ptr::eq(a,b),#[cfg(target_has_atomic="ptr")](Self::Concurrent(a),Accounting::Concurrent(b))=>core::ptr::eq(a,b),_=>false,}}'],
  ('src/budget.rs', "Accounting<'a>", 'is_metered'): ['{!matches!(self,Self::Unmetered)}'],
- ('src/budget.rs', "Accounting<'a>", 'release'): ['{matchself{Self::Unmetered=>{}Self::Local(b)=>b.release(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]Tracked::assume_new()),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.release(bytes),}}'],
- ('src/budget.rs', "Accounting<'a>", 'reserve'): ['{matchself{Self::Unmetered=>Ok(None),Self::Local(b)=>b.reserve(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]&mutTracked::assume_new()).map(|r|Some(AccountingReservation::Local(r))),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.reserve(bytes).map(|r|Some(AccountingReservation::Concurrent(r))),}}'],
+ ('src/budget.rs', "Accounting<'a>", 'release'): ['{matchself{Self::Unmetered=>{}Self::Local(b)=>b.release(bytes,#[cfg(verus_keep_ghost)]g,#[cfg(verus_keep_ghost)]token),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.release(bytes,#[cfg(verus_keep_ghost)]token),}}'],
+ ('src/budget.rs', "Accounting<'a>", 'reserve'): ['{matchself{Self::Unmetered=>Ok(None),Self::Local(b)=>b.reserve(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]&mutTracked::assume_new()).map(|r|Some(AccountingReservation::Local(r))),#[cfg(target_has_atomic="ptr")]Self::Concurrent(b)=>b.reserve(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new()).map(|r|Some(AccountingReservation::Concurrent(r))),}}'],
  ('src/budget.rs', "AccountingCharge<'_>", 'retain'): ['{matchself{Self::Local(c)=>c.retain(),#[cfg(target_has_atomic="ptr")]Self::Concurrent(c)=>c.retain(),}}'],
  ('src/budget.rs', "AccountingReservation<'a>", 'commit'): ['{matchself{Self::Local(r)=>AccountingCharge::Local(r.commit(#[cfg(verus_keep_ghost)]&mutTracked::assume_new(),#[cfg(verus_keep_ghost)]Tracked::assume_new(),#[cfg(verus_keep_ghost)]&mutTracked::assume_new())),#[cfg(target_has_atomic="ptr")]Self::Concurrent(r)=>AccountingCharge::Concurrent(r.commit()),}}'],
  ('src/budget.rs', "Budget<'_>", 'budget'): ['{match*self{Budget::Limited(b)=>Accounting::Local(b),Budget::Unmetered=>Accounting::Unmetered,}}'],
@@ -30,17 +30,27 @@ PHASES = {('src/budget.rs', '&P', 'budget'): ['{P::budget(self)}'],
  ('src/budget/admission.rs', '', 'admit'): ['{letavailable=limit.checked_sub(used).ok_or(Error::Capacity)?;ifbytes>available{returnErr(Error::Budget{requested:bytes,available,});}used.checked_add(bytes).ok_or(Error::Capacity)}'],
  ('src/budget/concurrent.rs', "ConcurrentBudget<'_>", 'try_clone'): ['{Ok(*self)}'],
  ('src/budget/concurrent.rs', "ConcurrentCharge<'_>", 'bytes'): ['{self.bytes}'],
- ('src/budget/concurrent.rs', "ConcurrentCharge<'_>", 'drop'): ['{self.budget.release(self.bytes);}'],
+ ('src/budget/concurrent.rs', "ConcurrentCharge<'_>", 'drop'): ['{self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]Tracked::assume_new());}'],
  ('src/budget/concurrent.rs', "ConcurrentCharge<'_>", 'retain'): ['{core::mem::forget(self);}'],
  ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'available'): ['{self.limit.saturating_sub(self.used())}'],
  ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'limit'): ['{self.limit}'],
- ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'new'): ['{Self{limit,used:AtomicUsize::new(0),}}', '{Self{limit,used:AtomicUsize::new(0),}}'],
- ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'release'): ['{self.used.fetch_sub(bytes,Ordering::Relaxed);}'],
- ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'reserve'): ['{letmutused=self.used.load(Ordering::Relaxed);loop{letnext=admit(self.limit,used,bytes)?;matchself.used.compare_exchange(used,next,Ordering::Relaxed,Ordering::Relaxed){Ok(_)=>{returnOk(ConcurrentReservation{budget:self,bytes,});}Err(observed)=>used=observed,}}}'],
- ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'used'): ['{self.used.load(Ordering::Relaxed)}'],
- ('src/budget/concurrent.rs', "ConcurrentReservation<'_>", 'drop'): ['{self.budget.release(self.bytes);}'],
+ ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'new'): ['{Self{limit,used:LedgerAtomic::new(0,#[cfg(verus_keep_ghost)]limit),}}', '{Self{limit,used:LedgerAtomic::new(0),}}'],
+ ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'release'): ['{self.used.fetch_sub(bytes,#[cfg(verus_keep_ghost)]token);}'],
+ ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'reserve'): ['{letmutused=self.used.load();#[cfg_attr(verus_keep_ghost,verus_spec(invariantself.wf(),token@.is_none()))]loop{letnext=admit(self.limit,used,bytes)?;matchself.used.compare_exchange(used,next,#[cfg(verus_keep_ghost)]token){Ok(_)=>{returnOk(ConcurrentReservation{budget:self,bytes,});}Err(observed)=>used=observed,}}}'],
+ ('src/budget/concurrent.rs', 'ConcurrentMemoryBudget', 'used'): ['{self.used.load()}'],
+ ('src/budget/concurrent.rs', "ConcurrentReservation<'_>", 'drop'): ['{self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]Tracked::assume_new());}'],
  ('src/budget/concurrent.rs', "ConcurrentReservation<'a>", 'bytes'): ['{self.bytes}'],
  ('src/budget/concurrent.rs', "ConcurrentReservation<'a>", 'commit'): ['{letcharge=ConcurrentCharge{budget:self.budget,bytes:self.bytes,};core::mem::forget(self);charge}'],
+ ('src/budget/concurrent.rs', "ConcurrentReservation<'_>", 'drop_model'): ['{self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]token);}'],
+ ('src/budget/concurrent.rs', "ConcurrentCharge<'_>", 'drop_model'): ['{self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]token);}'],
+ # The concurrent ledger word wrapper (src/budget/concurrent/ledger_atomic.rs):
+ # the real-build bodies (core and loom new) and the two Debug bodies, the
+ # single trusted projection (relaxed-projection, scripts/ledger_atomic_spec.py).
+ ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'new'): ['{Self(AtomicUsize::new(value))}', '{Self(AtomicUsize::new(value))}'],
+ ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'load'): ['{self.0.load(Ordering::Relaxed)}'],
+ ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'compare_exchange'): ['{self.0.compare_exchange(current,new,Ordering::Relaxed,Ordering::Relaxed)}'],
+ ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'fetch_sub'): ['{self.0.fetch_sub(value,Ordering::Relaxed)}'],
+ ('src/budget/concurrent/ledger_atomic.rs', 'LedgerAtomic', 'fmt'): ['{fmt::Debug::fmt(&self.0,f)}', '{f.write_str("LedgerAtomic")}'],
  ('src/budget/owned.rs', 'OwnedBudget', 'available'): ['{self.ledger().available(#[cfg(verus_keep_ghost)]&Tracked::assume_new())}'],
  ('src/budget/owned.rs', 'OwnedBudget', 'budget'): ['{Accounting::Local(self.ledger())}'],
  ('src/budget/owned.rs', 'OwnedBudget', 'ledger'): ['{self.inner.as_ref()}'],
@@ -60,7 +70,7 @@ PHASES = {('src/budget.rs', '&P', 'budget'): ['{P::budget(self)}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'budget'): ['{Accounting::Concurrent(self.ledger())}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'ledger'): ['{self.inner.as_ref()}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'limit'): ['{self.ledger().limit()}'],
- ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'reserve'): ['{self.ledger().reserve(bytes)}'],
+ ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'reserve'): ['{self.ledger().reserve(bytes,#[cfg(verus_keep_ghost)]&mutTracked::assume_new())}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'try_clone'): ['{Ok(Self{inner:crate::sync::Arc::try_clone(&self.inner)?,})}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'try_new'): ['{crate::sync::Arc::try_new(ConcurrentMemoryBudget::new(limit)).map(|inner|Self{inner}).map_err(|rejected|rejected.error)}'],
  ('src/budget/owned.rs', 'OwnedConcurrentBudget', 'used'): ['{self.ledger().used()}'],
@@ -112,7 +122,7 @@ PHASES = {('src/budget.rs', '&P', 'budget'): ['{P::budget(self)}'],
  ('src/shared.rs', 'Weak<T,C,P>', 'try_clone_in'): ['{Self::try_clone(self)}'],
  ('src/shared.rs', 'Weak<T,C,P>', 'try_upgrade'): ['{letSome(ptr)=self.ptrelse{returnOk(None);};let(strong,weak)=unsafe{counts(ptr)};if!strong.upgrade(weak)?{returnOk(None);}Ok(Some(Strong{ptr,marker:PhantomData,}))}'],
  ('src/shared.rs', 'Weak<T,C,P>', 'weak_count'): ['{letSome(ptr)=self.ptrelse{return0;};let(s,w)=unsafe{counts(ptr)};ifs.live_count(w)==0{return0;}w.external_weaks()}'],
- ('src/shared.rs', 'WeakRelease<T,C,P>', 'drop'): ['{unsafe{if!counts(self.0).1.release_weak(){return;}letpolicy=ManuallyDrop::take(&mut(*self.0.as_ptr()).policy);letbytes=ifpolicy.budget().is_metered(){count::retired_bytes(counts(self.0).0.load())}else{0};drop(alloc::boxed::Box::from_raw(self.0.as_ptr()as*mutControl<C,P,ManuallyDrop<T>>));policy.budget().release(bytes);}}'],
+ ('src/shared.rs', 'WeakRelease<T,C,P>', 'drop'): ['{unsafe{if!counts(self.0).1.release_weak(){return;}letpolicy=ManuallyDrop::take(&mut(*self.0.as_ptr()).policy);letbytes=ifpolicy.budget().is_metered(){count::retired_bytes(counts(self.0).0.load())}else{0};drop(alloc::boxed::Box::from_raw(self.0.as_ptr()as*mutControl<C,P,ManuallyDrop<T>>));policy.budget().release(bytes,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new());}}'],
  ('src/shared/convert.rs', '', 'control_from_value'): ['{letoriginal=(core::ptr::from_ref(source)as*mutControl<C,P,T>).with_addr(base.as_ptr().addr()^1);letmutresult=original;unsafe{core::ptr::addr_of_mut!(result).cast::<*mutu8>().write(base.as_ptr());}ifresult.addr()!=base.as_ptr().addr()||!core::ptr::eq(result.with_addr(original.addr()),original){returnErr(Error::Layout);}NonNull::new(result).ok_or(Error::Layout)}'],
  ('src/shared/convert.rs', 'Pinned<T,C>', 'try_default'): ['{Strong::try_pin_init_in(Unmetered,T::try_default_into).map_err(|e|matche{InitError::Storage(e)|InitError::Initialize(e)=>e,})}'],
  ('src/shared/convert.rs', 'Strong<T,C,P>', 'source'): ['{self.as_ref().source()}'],
@@ -342,7 +352,7 @@ def check(root=ROOT, state_rows=None):
             assert not re.search(r'#\[derive\([^]]*\b(?:Clone|Copy)\b', file.read_text()), 'implicit shared clone/copy derive'
     concurrent=compact((root/'src/budget/concurrent.rs').read_text())
     for declaration in [
-        'pubstructConcurrentMemoryBudget{limit:usize,used:AtomicUsize,}',
+        'pubstructConcurrentMemoryBudget{limit:usize,used:LedgerAtomic,}',
         "pubstructConcurrentReservation<'a>{budget:&'aConcurrentMemoryBudget,bytes:usize,}",
         "pubstructConcurrentCharge<'a>{budget:&'aConcurrentMemoryBudget,bytes:usize,}",
     ]: assert declaration in concurrent, 'concurrent ledger/token fields must remain private'
@@ -403,7 +413,11 @@ def check(root=ROOT, state_rows=None):
     # or unadmitted credit changes from inheriting this certificate.
     for row in rows:
         if row['kind']=='body' and (row['file']=='src/shared/count.rs' or row['file'].startswith('src/budget/') or row['context'].startswith('Accounting') or (row['file']=='src/budget.rs' and row['context']=='MemoryBudget' and row['function']=='limit')):
-            if row['file']=='src/budget/ledger_cell.rs':
+            if row['file']=='src/budget/concurrent/ledger_atomic.rs':
+                # The concurrent ledger word wrapper: the relaxed projection of
+                # the concurrent ledger transitions (scripts/ledger_atomic_spec.py).
+                bindings.append(dict(site=row,contract='concurrent_commit_preserves_tokens',role='ledger-atomic-projection'))
+            elif row['file']=='src/budget/ledger_cell.rs':
                 # The wrapper's forwarding bodies belong to the local ledger
                 # transitions, not to the concurrent ledger; bound like the
                 # wrapper's store in caller_bindings (`ledger_release`).

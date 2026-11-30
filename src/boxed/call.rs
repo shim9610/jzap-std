@@ -18,7 +18,13 @@ impl<P: AllocationPolicy> CallRelease<P> {
 }
 impl<P: AllocationPolicy> Drop for CallRelease<P> {
     fn drop(&mut self) {
-        self.policy.budget().release(self.bytes);
+        self.policy.budget().release(
+            self.bytes,
+            #[cfg(verus_keep_ghost)]
+            &mut vstd::prelude::Tracked::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            vstd::prelude::Tracked::assume_new(),
+        );
     }
 }
 /// Consume a boxed callable with arbitrary arguments, including dyn FnOnce.

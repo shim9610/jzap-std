@@ -721,7 +721,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -1438,15 +1438,16 @@ class PinnedDropTests(unittest.TestCase):
         self.pd=pinned_drop
         self.source=(ROOT/'src/budget.rs').read_text()
 
-    def run_on(self,text,pins=None):
+    def run_on(self,text,pins=None,concurrent=None):
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp)/'src').mkdir()
+            (Path(tmp)/'src/budget').mkdir(parents=True)
             (Path(tmp)/'src/budget.rs').write_text(text)
+            (Path(tmp)/'src/budget/concurrent.rs').write_text(concurrent if concurrent is not None else (ROOT/'src/budget/concurrent.rs').read_text())
             return self.pd.check(Path(tmp),pins)
 
     def test_repository_drop_bodies_match_their_pinned_models(self):
         report=self.pd.check(ROOT)
-        self.assertEqual([r['type'] for r in report['models']],['Reservation','Charge'])
+        self.assertEqual([r['type'] for r in report['models']],['Reservation','Charge','ConcurrentReservation','ConcurrentCharge'])
         tokens={r['type']:r['executable_tokens'] for r in report['models']}
         self.assertEqual(tokens['Charge'],'self.budget.release(self.bytes);')
         self.assertEqual(tokens['Reservation'],'self.budget.available.set(budget_numeric::credit(self.budget.available.get(),self.bytes));')
@@ -1471,7 +1472,7 @@ class PinnedDropTests(unittest.TestCase):
         # A changed pin fails on the unchanged source.
         pins={k:dict(v) for k,v in self.pd.PINS.items()};pins['Charge']['model']='0'*64
         with self.assertRaises(AssertionError):self.run_on(self.source,pins)
-        self.assertEqual(len(self.run_on(self.source)['models']),2)
+        self.assertEqual(len(self.run_on(self.source)['models']),4)
 
     def test_ghost_stripping_removes_only_cfg_arguments_and_proof_blocks(self):
         body='f(a, #[cfg(verus_keep_ghost)] g); #[cfg(verus_keep_ghost)] proof! { x(); } h(#[cfg(verus_keep_ghost)] &mut T::assume_new(), b)'
@@ -1481,8 +1482,24 @@ class PinnedDropTests(unittest.TestCase):
 
     def test_local_budget_target_runs_the_pin_check(self):
         text=(ROOT/'scripts/verify_direct_verus.py').read_text()
-        self.assertIn("if name=='local-budget' and not expect_failure:",text)
+        self.assertIn("if name in ('local-budget','concurrent-budget') and not expect_failure:",text)
         self.assertIn('pinned=pinned_drop.check(root)',text)
+
+    def test_concurrent_drop_bodies_are_pinned(self):
+        report=self.pd.check(ROOT)
+        rows={r['type']:r for r in report['models']}
+        for ty in ('ConcurrentReservation','ConcurrentCharge'):
+            self.assertEqual(rows[ty]['executable_tokens'],'self.budget.release(self.bytes);')
+            self.assertEqual(rows[ty]['target'],'concurrent-budget')
+            self.assertEqual(rows[ty]['drop_ghost_arguments'],['Tracked::assume_new()'])
+        concurrent=(ROOT/'src/budget/concurrent.rs').read_text()
+        drop=self.pd.drop_item(concurrent,'ConcurrentCharge')[0]
+        model=self.pd.model_item(concurrent,'ConcurrentReservation',self.pd.CONCURRENT_HEADER)[0]
+        for name,text in {'changed concurrent Drop body':concurrent.replace(drop,drop.replace('self.bytes,','0,')),
+                          'changed concurrent model':concurrent.replace(model,model.replace('            self.bytes,','            self.bytes + 0,')),
+                          'concurrent model with assume_new':concurrent.replace(model,model.replace('            token,','            Tracked::assume_new(),'))}.items():
+            self.assertNotEqual(text,concurrent,name)
+            with self.assertRaises(AssertionError,msg=name):self.run_on(self.source,concurrent=text)
 
 
 class LedgerBasisTests(unittest.TestCase):
@@ -1492,13 +1509,16 @@ class LedgerBasisTests(unittest.TestCase):
         self.ps=premise_status
         self.source=(ROOT/'src/budget.rs').read_text()
 
-    def tree(self,tmp,text,cell=None):
+    def tree(self,tmp,text,cell=None,atomic=None,concurrent=None):
         (Path(tmp)/'src/budget').mkdir(parents=True)
         (Path(tmp)/'src/budget.rs').write_text(text)
-        for rel in ('src/budget/ledger_cell.rs','src/budget/ledger_ghost.rs','tools/verifast/proofs/budget/verified/budget/ledger_cell.rs'):
+        for rel in ('src/budget/ledger_cell.rs','src/budget/ledger_ghost.rs','tools/verifast/proofs/budget/verified/budget/ledger_cell.rs',
+                    'src/budget/concurrent.rs','src/budget/concurrent/ledger_atomic.rs'):
             (Path(tmp)/rel).parent.mkdir(parents=True,exist_ok=True)
             (Path(tmp)/rel).write_text((ROOT/rel).read_text())
         if cell is not None:(Path(tmp)/'src/budget/ledger_cell.rs').write_text(cell)
+        if atomic is not None:(Path(tmp)/'src/budget/concurrent/ledger_atomic.rs').write_text(atomic)
+        if concurrent is not None:(Path(tmp)/'src/budget/concurrent.rs').write_text(concurrent)
         return Path(tmp)
 
     def site(self,context,function,file='src/budget.rs'):
@@ -1534,6 +1554,67 @@ class LedgerBasisTests(unittest.TestCase):
         # Without one LedgerCell harness in the verified set its rows stay stated.
         cell=self.site('LedgerCell','get','src/budget/ledger_cell.rs')
         self.assertEqual(ps.disposition('ledger_release',verified-{sorted(kani)[0]},None,cell),ps.STATED_NOT_PROVED)
+
+    def test_concurrent_rows_move_only_with_the_concurrent_target(self):
+        ps=self.ps
+        verified={'concurrent_commit_preserves_tokens','shared_release_credit',ps.CONCURRENT_TARGET}
+        c="src/budget/concurrent.rs";a="src/budget/concurrent/ledger_atomic.rs"
+        new=dict(self.site('ConcurrentMemoryBudget','new',c),expression='{ Self { limit , used : LedgerAtomic :: new (0 , # [cfg (verus_keep_ghost)] limit ,) , } }')
+        loom=dict(self.site('ConcurrentMemoryBudget','new',c),expression='{ Self { limit , used : LedgerAtomic :: new (0) , } }')
+        cases=[('concurrent_commit_preserves_tokens',new,ps.PROVED),
+               ('concurrent_commit_preserves_tokens',loom,ps.STATED_NOT_PROVED),
+               ('concurrent_commit_preserves_tokens',self.site('ConcurrentMemoryBudget','used',c),ps.PROVED),
+               ('concurrent_commit_preserves_tokens',self.site("ConcurrentReservation < 'a >",'commit',c),ps.PROVED),
+               ('concurrent_commit_preserves_tokens',self.site("ConcurrentReservation < 'a >",'bytes',c),ps.STATED_NOT_PROVED),
+               ('concurrent_commit_preserves_tokens',self.site("ConcurrentCharge < '_ >",'drop',c),ps.PINNED_DROP),
+               ('concurrent_commit_preserves_tokens',self.site("ConcurrentCharge < '_ >",'drop_model',c),ps.PINNED_DROP),
+               ('concurrent_commit_preserves_tokens',self.site('LedgerAtomic','compare_exchange',a),ps.RELAXED),
+               ('concurrent_commit_preserves_tokens',dict(self.site('LedgerAtomic','fmt',a),expression='{ f . write_str ("LedgerAtomic") }'),ps.STATED_NOT_PROVED),
+               ('shared_release_credit',self.site('ConcurrentMemoryBudget','release',c),ps.PROVED),
+               # The Accounting forwarders are not verified.
+               ('concurrent_commit_preserves_tokens',self.site("Accounting < 'a >",'reserve'),ps.STATED_NOT_PROVED)]
+        for contract,site,expected in cases:
+            self.assertEqual(ps.disposition(contract,verified,None,site),expected,(contract,site))
+            # The local-budget target does not stand in for the concurrent one.
+            if site['file']!='src/budget.rs':
+                self.assertEqual(ps.disposition(contract,(verified-{ps.CONCURRENT_TARGET})|{ps.ROW_BASIS_TARGET},None,site),ps.STATED_NOT_PROVED)
+        used=ps.check_row_bases(ROOT,[(s,c) for c,s,_ in cases],verified|{ps.ROW_BASIS_TARGET})
+        self.assertEqual(used['concurrent_commit_preserves_tokens'],{'direct-source':3,ps.PINNED_DROP:2,ps.RELAXED:1})
+        self.assertIn(ps.RELAXED,ps.NAMED_BASES);self.assertIn(ps.RELAXED,ps.DISPOSITIONS)
+
+    def test_relaxed_projection_pin_refuses_each_defect(self):
+        import ledger_atomic_spec as las
+        report=las.check(ROOT)
+        self.assertEqual(report['operations'],['compare_exchange','fetch_sub','load','new'])
+        self.assertIsNone(report['load_postcondition'])
+        atomic=(ROOT/'src/budget/concurrent/ledger_atomic.rs').read_text()
+        concurrent=(ROOT/'src/budget/concurrent.rs').read_text()
+        def swap(text,old,new):
+            self.assertEqual(text.count(old),1,old)
+            return text.replace(old,new)
+        load_spec='    pub(super) fn load(&self) -> usize\n        requires self.wf(),\n'
+        defects={
+            # A load specification that relates the result to the ledger: Verus proves
+            # these from the invariant, so only the pin refuses them.
+            'load bounded by the ledger':(dict(atomic=swap(atomic,load_spec,load_spec+'        ensures r as nat <= self.limit(),\n')),'Verus-form operations or specifications changed'),
+            'load related to a live token':(dict(atomic=swap(atomic,load_spec,load_spec.replace('requires self.wf(),','requires self.wf(), self.token(t@, b),')+'        ensures b <= r,\n')),'Verus-form operations or specifications changed'),
+            # A changed ordering in the real-build wrapper.
+            'SeqCst load':(dict(atomic=swap(atomic,'self.0.load(Ordering::Relaxed)','self.0.load(Ordering::SeqCst)')),'real-build wrapper changed'),
+            'Acquire on failure':(dict(atomic=swap(atomic,'.compare_exchange(current, new, Ordering::Relaxed, Ordering::Relaxed)','.compare_exchange(current, new, Ordering::Relaxed, Ordering::Acquire)')),'real-build wrapper changed'),
+            # A changed operation in the wrapper.
+            'fetch_add for fetch_sub':(dict(atomic=swap(atomic,'self.0.fetch_sub(value, Ordering::Relaxed)','self.0.fetch_add(value, Ordering::Relaxed)')),'real-build wrapper changed'),
+            'an added operation':(dict(atomic=swap(atomic,'    #[inline]\n    pub(super) fn load(&self) -> usize {','    #[inline]\n    pub(super) fn swap(&self, v: usize) -> usize {\n        self.0.swap(v, Ordering::Relaxed)\n    }\n    #[inline]\n    pub(super) fn load(&self) -> usize {')),'real-build wrapper changed'),
+            # A weakened invariant of the Verus form.
+            'weakened ledger predicate':(dict(atomic=swap(atomic,'        && s.perm.view().value <= k.limit\n','\n')),'ledger predicate changed'),
+            # Data published through the word, or another access to it.
+            'fence in the ledger':(dict(concurrent=swap(concurrent,'        let mut used = self.used.load();','        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);\n        let mut used = self.used.load();')),'another atomic or ordering'),
+            'second load':(dict(concurrent=swap(concurrent,'        self.limit.saturating_sub(self.used())','        self.limit.saturating_sub(self.used.load())')),'access to the ledger word changed'),
+        }
+        for name,(files,message) in defects.items():
+            with tempfile.TemporaryDirectory() as tmp:
+                root=self.tree(tmp,self.source,**files)
+                with self.assertRaisesRegex(AssertionError,message,msg=name):las.check(root)
+                with self.assertRaisesRegex(AssertionError,message,msg=name):self.ps.check_row_bases(root)
 
     def test_ledger_cell_spec_pin_refuses_each_defect(self):
         import ledger_cell_spec as lcs

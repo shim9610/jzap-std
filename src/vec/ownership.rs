@@ -97,7 +97,13 @@ impl<T, P: AllocationPolicy, L: LengthPolicy> Vec<T, P, L> {
     pub fn into_std(self) -> alloc::vec::Vec<T> {
         let bytes = self.layout().size();
         let (ptr, len, cap, policy, _) = self.into_raw_parts();
-        policy.budget().release(bytes);
+        policy.budget().release(
+            bytes,
+            #[cfg(verus_keep_ghost)]
+            &mut vstd::prelude::Tracked::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            vstd::prelude::Tracked::assume_new(),
+        );
         // SAFETY: same global allocation/layout and initialized prefix; ZST cap is ignored by std.
         unsafe { alloc::vec::Vec::from_raw_parts(ptr.as_ptr(), len, cap) }
     }

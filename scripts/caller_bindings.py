@@ -413,7 +413,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       ('src/boxed/buffer.rs','push'):('buffer_push',['self.reserve(1,hint)']),
       ('src/boxed/buffer.rs','append'):('buffer_reserve',['self.reserve(values.len(),values.len())']),
       ('src/boxed/buffer.rs','collect'):('buffer_collect',['self.reserve(lower,lower)']),
-      ('src/boxed/call.rs','drop'):('released_credit',['self.policy.budget().release(self.bytes)']),
+      ('src/boxed/call.rs','drop'):('released_credit',['self.policy.budget().release(self.bytes,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())']),
       ('src/boxed/owned.rs','try_from_std_in'):('allocation_credit',['policy.budget().reserve(layout.size())','r.commit().retain()','r.commit()']),
       ('src/boxed/slice.rs','try_from_std_vec_in'):('allocation_credit',['policy.budget().reserve(new.size())','r.commit().retain()','r.commit()']),
       # The `#[cfg(verus_keep_ghost)]` arguments exist only in the Verus build
@@ -428,10 +428,10 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       # scripts/pinned_drop.py) carry the same two calls with ghost arguments.
       ('src/budget.rs','drop_model'):('ledger_cancel',['self.budget.available.set(budget_numeric::credit(self.budget.available.get(#[cfg(verus_keep_ghost)]g),self.bytes),#[cfg(verus_keep_ghost)]g)','self.budget.release(self.bytes,#[cfg(verus_keep_ghost)]g,#[cfg(verus_keep_ghost)]token)']),
       ('src/storage.rs','allocate_impl'):('allocation_credit',['budget.reserve(layout.size())','r.commit().retain()','r.commit()']),
-      ('src/storage.rs','deallocate'):('released_credit',['budget.release(layout.size())']),
-      ('src/storage.rs','reallocate'):('reallocation_credit',['budget.reserve(new.size())','reservation.commit().retain()','reservation.commit()','budget.release(old.size())']),
+      ('src/storage.rs','deallocate'):('released_credit',['budget.release(layout.size(),#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())']),
+      ('src/storage.rs','reallocate'):('reallocation_credit',['budget.reserve(new.size())','reservation.commit().retain()','reservation.commit()','budget.release(old.size(),#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())']),
       ('src/vec/ownership.rs','try_from_std_in'):('allocation_credit',['policy.budget().reserve(layout.size())','r.commit().retain()','r.commit()']),
-      ('src/vec/ownership.rs','into_std'):('released_credit',['policy.budget().release(bytes)']),
+      ('src/vec/ownership.rs','into_std'):('released_credit',['policy.budget().release(bytes,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new())']),
     }
     protocol_seen={}
     for row in rows:

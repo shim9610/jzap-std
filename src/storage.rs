@@ -52,7 +52,13 @@ pub(crate) unsafe fn deallocate(ptr: NonNull<u8>, layout: Layout, budget: Accoun
             alloc::alloc::dealloc(ptr.as_ptr(), layout);
         }
     }
-    budget.release(layout.size());
+    budget.release(
+        layout.size(),
+        #[cfg(verus_keep_ghost)]
+        &mut vstd::prelude::Tracked::assume_new(),
+        #[cfg(verus_keep_ghost)]
+        vstd::prelude::Tracked::assume_new(),
+    );
 }
 
 /// Resize a global allocation of unchanged alignment, reserving the entire new
@@ -90,6 +96,12 @@ pub(crate) unsafe fn reallocate(
     if let Some(reservation) = reservation {
         reservation.commit().retain();
     }
-    budget.release(old.size());
+    budget.release(
+        old.size(),
+        #[cfg(verus_keep_ghost)]
+        &mut vstd::prelude::Tracked::assume_new(),
+        #[cfg(verus_keep_ghost)]
+        vstd::prelude::Tracked::assume_new(),
+    );
     Ok(result)
 }

@@ -341,6 +341,40 @@ basis only while the target `direct:local-budget` is in the verified set;
 `check_row_bases` refuses the table otherwise. Applied on 2026-11-30 to the
 four ledger contracts (unit 2, "Owner decisions of 2026-11-30").
 
+### Relaxed projection (approved by the owner on 2026-11-30)
+
+**`relaxed-projection`.** Approved by the owner on 2026-11-30 for unit 2, as
+the trusted fact of the concurrent ledger, exactly and only:
+
+> For the single location `ConcurrentMemoryBudget::used`, each
+> `compare_exchange` and `fetch_sub` (`Relaxed`) is an atomic
+> read-modify-write that reads its immediate predecessor in that location's
+> modification order. This holds for every memory ordering. `load(Relaxed)`
+> gets a weak specification: its result is related to no ghost state.
+
+Nothing else of vstd's sequentially consistent atomic model may be relied
+on. A row has this basis when it is in the crate-private wrapper of that word,
+`LedgerAtomic` (`src/budget/concurrent/ledger_atomic.rs`), which is the single
+trusted projection: in every real build an `AtomicUsize` (the loom type under
+`jzap_loom`) with `new`, `load`, `compare_exchange` and `fetch_sub`, all
+`Relaxed`; in the Verus build a vstd `PAtomicUsize` in an `AtomicInvariant`.
+Two conditions, both checked by `scripts/ledger_atomic_spec.py`:
+
+1. no data is published through `used`: `src/budget/concurrent.rs` reaches
+   the word only through the wrapper's three operations (and its two
+   constructors), and neither file names another atomic type, an ordering
+   other than the wrapper's `Relaxed`, or a fence;
+2. the specification of `load` has no postcondition, so the value it returns
+   is related to no ghost state.
+
+The check also pins the real-build wrapper text, the Verus form's operations,
+their `requires`/`ensures` and the invariant predicate. The basis is reported
+under its own name and count, separate from every solver basis, and does not
+block completion. It is to be replaced by a solver proof when Verus supports
+memory orderings. Implemented in `scripts/premise_status.py` (`RELAXED`,
+`ROW_BASES`, `ROW_TARGETS`: a row gets it only while the direct target
+`concurrent-budget` is verified).
+
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
 93 connected, 1,078 stated and not proved (1,064 and the 14 String rows),
@@ -4687,3 +4721,214 @@ was rerun on this tree: PASS, 330). The full certificate campaign was not run.
 | `cargo test --locked --offline` (default) | 450 passed, 0 failed |
 | `scripts/verify_direct_verus.py --target local-budget` | PASS, 330 verified, 15 s |
 | `python3 scripts/verify_shared.py` | PASS, 177 shared source bindings, 63 s |
+
+### Concurrent ledger by a relaxed projection (owner approval of 2026-11-30)
+
+The second step approved on 2026-11-30. The trusted fact is the one stated
+under "Relaxed projection" in the rule section; nothing else of vstd's atomic
+model is relied on. Verus 0.2026.11.02.8bf68ee, Z3 4.16.0, Rust 1.95.0.
+
+| Step | Result |
+| --- | --- |
+| 1. Wrapper `LedgerAtomic`, pinned, basis `relaxed-projection` | Done (`src/budget/concurrent/ledger_atomic.rs`, `scripts/ledger_atomic_spec.py`) |
+| 2. Byte identity | The five executables byte-identical to `72c1872` on the first form; no iteration was needed |
+| 3. Ghost parameters (rule F) and the concurrent `wf` under `--no-cheating` | Done: new direct target `concurrent-budget`; the two `Drop` bodies through pinned models |
+| 4. Loom and the reruns | Below |
+| 5. `Accounting<'_>` release path | `Accounting::release` verified directly. `storage::deallocate`: stopped, it needs new trusted facts (below) |
+
+**The wrapper.** `ConcurrentMemoryBudget::used` is a `LedgerAtomic`, a
+child module of `concurrent` with `#[repr(transparent)]` over `AtomicUsize`,
+`#[inline]` `new` (a `const fn`; a non-`const` one under `jzap_loom`), `load`,
+`compare_exchange` and `fetch_sub`, each forwarding to the same operation
+with `Ordering::Relaxed`, and an `#[inline]` `Debug` that prints the inner
+atomic. The call sites in `concurrent.rs` lose their `Ordering` argument
+(`self.used.load()`, `self.used.compare_exchange(used, next)`,
+`self.used.fetch_sub(bytes)`); the orderings now exist only inside the
+wrapper, where the pin fixes them. Under `verus_keep_ghost` the wrapper is a
+vstd `PAtomicUsize` and a tracked `AtomicInvariant` whose state holds the
+word's permission, a `GhostMapAuth` of the live tokens (one per live
+reservation or charge, `Token` of `ledger_ghost.rs`) and a key counter. Its
+predicate is the concurrent ledger: the word's value is the sum of the live
+tokens and at most the limit. `new` takes the limit as a cfg-only argument;
+`load` has no postcondition; `compare_exchange(current, new)` requires
+`current <= new <= limit` and on `Ok` returns a token of `new - current`;
+`fetch_sub(value)` requires a token of `value` and consumes it.
+
+**What is proved, under `--no-cheating`, on the product source.** The
+invariant holds at every atomic step: Verus checks it on opening and closing
+around each operation, so `used == sum(live tokens)` and `used <= limit`
+hold throughout every interleaving of the vstd model, which by the trusted
+fact describes the `Relaxed` executions of the one location. The concurrent
+ledger counts reservations and charges in one word, so the analogue of the
+local `wf` (`used == sum(pending) + sum(charged)`) is stated over one token
+map: a reservation and the charge it becomes hold the same token
+(`ConcurrentReservation::commit` passes it on unchanged), and the split into
+pending and charged is the Rust type that holds the token.
+`ConcurrentMemoryBudget::new` establishes `wf`; `reserve` (`admit`, then the
+compare-exchange loop; the loop has the cfg-only invariant `wf` and no token
+yet) returns on `Ok` a reservation of exactly `bytes` with a token of
+`bytes`; `release` requires a token of `bytes`, so it cannot underflow;
+`used` and `available` require `wf` and claim nothing about the value; the
+two `Drop` models consume the holder's token through `release`. The loop of
+`reserve` is lock-free, not wait-free: its termination is not proved
+(`verifier::exec_allows_no_decreases_clause` on `reserve`, under the cfg).
+`tools/direct-verus/concurrent-budget.rs` is a verified client (reserve,
+commit, drop the charge through its model, reserve and cancel through the
+other model). Target `concurrent-budget`: PASS, 333 verified. The
+`local-budget` target, which also verifies the whole crate, passes with 347.
+
+**The `Drop` bodies.** `scripts/pinned_drop.py` now also pins
+`ConcurrentReservation` and `ConcurrentCharge` of `src/budget/concurrent.rs`
+(the `fn drop` item and the model impl by SHA-256; the bodies token for
+token once the cfg-only arguments are removed:
+`self.budget.release(self.bytes);`; the `Drop` passes only
+`Tracked::assume_new()`). The rows get `pinned-drop-model` only while the
+target `concurrent-budget` is verified.
+
+**Unverified callers** pass `Tracked::assume_new()` under the cfg: the
+concurrent arms of `Accounting::reserve` and the `OwnedConcurrentBudget`
+forwarder; the `Drop` bodies. Verus refuses `assume_new` in verified code.
+
+**Machine code.** Product files touched: `src/budget/concurrent.rs`, the new
+`src/budget/concurrent/ledger_atomic.rs`, `src/budget.rs`,
+`src/budget/owned.rs`, and for step 5 `src/storage.rs`, `src/boxed/call.rs`,
+`src/shared.rs`, `src/vec/ownership.rs`, `src/collections/btree_map/bulk.rs`
+(cfg-only arguments only). The check of rule F (2) as in the first step
+(`git archive 72c1872` and this tree in the same directory, `cargo clean -p`
+before each build): `cmp` byte-identical for all five executables, and
+`codegen_diff.py` 691, 834, 706, 645 and 573 bodies with 0 differing. Three
+of the five (`deque`, `binary_heap`, `scratch_slice`) instantiate the
+concurrent budget, so the inlined wrapper is in their code. Run twice: after
+the wrapper and the ghost parameters, and again after step 5. Outside the
+executables, a program printing `{:?}` and `{:#?}` of a `ConcurrentMemoryBudget`
+through reserve, commit and drop, its size (16) and alignment (8) and its
+auto traits (`Send`, `Sync`, `Unpin`, `UnwindSafe`, `RefUnwindSafe`) prints
+the same against `72c1872` and this tree.
+
+**Controls.** Solver controls on the `concurrent-budget` target, each edit
+restored after its run (local `target/verification/i16/unit2/t2/controls/`):
+
+| Control | Result |
+| --- | --- |
+| `release` without the token precondition | refused: precondition not satisfied (the wrapper's `fetch_sub`) |
+| `compare_exchange` mints a token of one byte more | refused: postcondition not satisfied |
+| `fetch_sub` keeps the token in the authority | refused: invariant does not hold at the end of the block |
+| `reserve` claims a token of one byte more | refused: postcondition not satisfied |
+| `load` claims `r == 0` | refused: postcondition not satisfied |
+| `compare_exchange` without `new <= limit` | refused: invariant does not hold at the end of the block |
+| `Accounting::release` releases `bytes - 1` on the concurrent arm | refused: precondition not satisfied |
+| `assume(false)` in the wrapper | refused by `--no-cheating` |
+| `Tracked::assume_new()` in the verified `release` | refused (VIR: `assume_new` not supported) |
+| a concurrent `Drop` model passing `Tracked::assume_new()` | refused by the pin (`pinned Drop model changed`) before Verus |
+
+Pin controls (`scripts/test_verify.py`,
+`LedgerBasisTests.test_relaxed_projection_pin_refuses_each_defect`), each
+refused by `ledger_atomic_spec.check` and by `check_row_bases`: a `load`
+postcondition bounded by the ledger (`r <= limit`) and one relating `load` to
+a live token (Verus proves both from the invariant, so only the pin refuses
+them); `SeqCst` in the real-build `load`; `Acquire` as the failure ordering of
+`compare_exchange`; `fetch_add` in place of `fetch_sub`; an added `swap`
+operation; the invariant without `used <= limit`; a `fence` in the concurrent
+ledger; a second access to the word (`self.used.load()` in `available`).
+`PinnedDropTests.test_concurrent_drop_bodies_are_pinned` refuses a changed
+concurrent `Drop` body, a changed model and a model passing `assume_new`.
+`LedgerBasisTests.test_concurrent_rows_move_only_with_the_concurrent_target`
+checks the rows below and that the `local-budget` target does not stand in
+for `concurrent-budget`.
+
+**Rows moved.** Per row, from `premise-stated-not-proved`:
+
+| Contract | Rows | Where | New basis |
+| --- | ---: | --- | --- |
+| `concurrent_commit_preserves_tokens` | 4 | `ConcurrentMemoryBudget::new` (the core form), `used`, `available`, `ConcurrentReservation::commit` | `direct-source` |
+| `shared_release_credit` | 1 | `ConcurrentMemoryBudget::release` | `direct-source` |
+| `shared_release_credit` | 1 | `Accounting::release` (step 5) | `direct-source` |
+| `concurrent_commit_preserves_tokens` | 2 + 2 new | the two concurrent `Drop` bodies, and their two models (new rows) | `pinned-drop-model` |
+| `concurrent_commit_preserves_tokens` | 6, new rows | the real-build wrapper: `new` (core and loom), `load`, `compare_exchange`, `fetch_sub`, the real-build `Debug` (its `Debug` of `AtomicUsize` is the same `Relaxed` load) | `relaxed-projection` |
+| `concurrent_commit_preserves_tokens` | 1, new row | the Verus-form `Debug` of the wrapper (verification build only) | stays stated |
+
+Stay stated: the `jzap_loom` form of `ConcurrentMemoryBudget::new` (a test
+build; not verified), `limit`, the two `bytes` getters, `retain` and
+`ConcurrentBudget::try_clone` (no specification of their own; the owner's
+decision 2 on these no-arithmetic rows is still open), and every `Accounting`,
+`AccountingReservation`, `AccountingCharge` and `OwnedConcurrentBudget`
+forwarder except `Accounting::release`.
+
+**Step 5: `Accounting<'_>` and `storage::deallocate`.** With the concurrent
+ledger verified, `Accounting<'_>` is accepted by Verus (`verus_verify` on the
+enum). `Accounting::release` gets two cfg-only ghost parameters (the local
+ledger's ghost and the charge token) and the requirement
+`self.charged_by(g, token, bytes)`: for `Local(b)`, `b.wf(g)` and a charge
+token of `bytes` in that ledger; for `Concurrent(b)`, `b.wf()` and a token of
+`bytes`; nothing for `Unmetered`. It verifies, and its row is `direct-source`.
+Its seven bare-count callers (`storage::deallocate`, `storage::reallocate`,
+`CallRelease::drop`, `WeakRelease::drop`, `Vec::into_std`,
+`BTreeMap::try_append` twice) pass `Tracked::assume_new()` and are not
+verified, so the requirement is a premise of theirs and their rows stay
+stated. Verifying `storage::deallocate` was tried on a copy of the tree
+(`verus_verify` on the function) and stopped before any proof: Verus refuses
+the types `core::ptr::NonNull` and `core::alloc::Layout` and the functions
+`Layout::size`, `NonNull::as_ptr` and `alloc::alloc::dealloc` (no vstd
+specification). Each would need an `external_type_specification` or an
+`assume_specification` in `tools/direct-verus/std-specs.rs`, a new trusted
+fact, which was not added. **Stop for the owner:** to continue, approve
+specifications of `NonNull<u8>` (as an opaque pointer type), `Layout` (with
+`size`), `NonNull::as_ptr` and `alloc::alloc::dealloc` (no postcondition,
+precondition the caller's ownership of the allocation), or keep the storage
+boundary stated.
+
+**Certificate counts.** From the certificate's own `obligations` and
+`obligation_counts` (local `target/verification/i16/unit2/t1/counts.py`, with
+the fresh direct summary): fresh `owner-protocol` (with mutations), all 34
+direct targets, `shared` and `budget-native` summaries of this tree; the
+`string`, `btree`, `btree-set`, `hash-map`, `hash-set`, `binary-heap`,
+`deque` and `scratch-slice` summaries reused from earlier runs (their binding
+lists do not contain the rows that moved; `src/collections/btree_map/bulk.rs`,
+`src/shared.rs`, `src/vec/ownership.rs`, `src/boxed/call.rs` and
+`src/storage.rs` changed by cfg-only arguments, and those stages were not
+rerun). The full certificate campaign is reported under the checks below.
+
+| Disposition | After the first step | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 117 | 123 |
+| instantiated-kani | 42 | 42 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| pinned-drop-model | 4 | 8 |
+| relaxed-projection | (none) | 6 |
+| premise-stated-not-proved | 971 | 964 |
+| unproved | 0 | 0 |
+| total | 1,188 | 1,197 |
+
+The 9 new rows are the two concurrent `drop_model` bodies and the seven
+wrapper bodies (two `new`, `load`, `compare_exchange`, `fetch_sub`, two
+`Debug`).
+
+**Checks** (2026-11-30):
+
+| Check | Result |
+| --- | --- |
+| `scripts/verify_direct_verus.py`, all 34 targets, each with `--no-cheating` | PASS, 6 min 15 s; `concurrent-budget` 333, `local-budget` 347 |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0, 23 min 45 s |
+| `python3 scripts/verify_wrapping_memory.py --mutations` | exit 0, 11 min 40 s (another session's Kani runs shared the machine); 53 calls: 30 established, 1 pinned-drop-model, 22 stated (unchanged) |
+| `python3 scripts/test_verify.py` | 89 tests, OK, 3 min 7 s |
+| `bash scripts/verify.sh` (quick) | PASS, 3 min 26 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 450 passed, 0 failed; 462 passed, 0 failed |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 8 harnesses, 2 controls, 2 min 35 s |
+| `python3 scripts/verify_shared.py` | PASS, 186 shared source bindings, 60 s |
+| `python3 tools/verifast/check.py --offline` (both proofs) | PASS, 30 s |
+| `tools/shared-loom`, `--test concurrent` with `--cfg jzap_loom --cfg jzap_small_counts` | 12 passed, 0 failed |
+| byte identity (five executables, twice) | byte-identical, 0 differing bodies |
+
+The first round of these checks found three scripts that read the old text
+of the bare-count release calls (`scripts/verify_panic_state.py` and
+`scripts/credit_bindings.py` order checks, and the `duplicate_release`
+mutation of `verify_owner_protocol.py`) and one count table in
+`scripts/test_verify.py`; they were updated to the new call text (same
+checks, same order) and the affected checks were run again (the results
+above). Pins renewed for the cfg-only call arguments of step 5: the body pins
+of `scripts/shared_bindings.py` and `scripts/caller_bindings.py`, the
+reviewed whole-file pin of `src/collections/btree_map/bulk.rs` in
+`scripts/btree_bindings.py`, and the VeriFast budget manifest. `scripts/verify_panic_paths.py` is the full source-certificate
+campaign: its result is reported separately.

@@ -424,7 +424,13 @@ impl<K: Ord, V, P: AllocationPolicy> BTreeMap<K, V, P> {
                 }
             }
             if transfer {
-                other.policy.budget().release(bytes);
+                other.policy.budget().release(
+                    bytes,
+                    #[cfg(verus_keep_ghost)]
+                    &mut vstd::prelude::Tracked::assume_new(),
+                    #[cfg(verus_keep_ghost)]
+                    vstd::prelude::Tracked::assume_new(),
+                );
             }
             self.clear();
             self.root = other.root.take();
@@ -492,7 +498,13 @@ impl<K: Ord, V, P: AllocationPolicy> BTreeMap<K, V, P> {
             (pool, destination, right_policy, empty_other_policy)
         };
         if transfer {
-            other.policy.budget().release(bytes);
+            other.policy.budget().release(
+                bytes,
+                #[cfg(verus_keep_ghost)]
+                &mut vstd::prelude::Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                vstd::prelude::Tracked::assume_new(),
+            );
         }
         let left = mem::replace(self, Self::new_in(destination));
         let mut right = mem::replace(other, Self::new_in(empty_other_policy));

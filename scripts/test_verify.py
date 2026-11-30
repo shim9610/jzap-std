@@ -669,7 +669,7 @@ class PremiseTests(unittest.TestCase):
         from verify_wrapping_memory import FAMILIES
         for _, contracts in FAMILIES.values():
             for contract in contracts:
-                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved'))
+                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved', 'pinned-drop-model'))
 
     def test_modular_ledger_reports_each_call_premise(self):
         from verify_wrapping_memory import FAMILIES, coverage
@@ -721,7 +721,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -1479,6 +1479,111 @@ class PinnedDropTests(unittest.TestCase):
         text=(ROOT/'scripts/verify_direct_verus.py').read_text()
         self.assertIn("if name=='local-budget' and not expect_failure:",text)
         self.assertIn('pinned=pinned_drop.check(root)',text)
+
+
+class LedgerBasisTests(unittest.TestCase):
+    """Issue #16 unit 2 (owner decisions of 2026-11-30): row bases, verified callers, pinned-drop-model."""
+    def setUp(self):
+        import premise_status
+        self.ps=premise_status
+        self.source=(ROOT/'src/budget.rs').read_text()
+
+    def tree(self,tmp,text):
+        (Path(tmp)/'src').mkdir()
+        (Path(tmp)/'src/budget.rs').write_text(text)
+        return Path(tmp)
+
+    def site(self,context,function,file='src/budget.rs'):
+        return dict(file=file,context=context,function=function)
+
+    def test_rows_inside_the_verified_methods_move_and_the_rest_stay_stated(self):
+        ps=self.ps
+        verified={'ledger_reserve','ledger_commit','ledger_release','ledger_cancel',ps.ROW_BASIS_TARGET}
+        cases=[('ledger_reserve',self.site('MemoryBudget','reserve'),ps.PROVED),
+               ('ledger_commit',self.site("Reservation < 'a >",'commit'),ps.PROVED),
+               ('ledger_release',self.site('MemoryBudget','release'),ps.PROVED),
+               ('ledger_cancel',self.site("Reservation < '_ >",'drop'),ps.PINNED_DROP),
+               ('ledger_cancel',self.site("Charge < '_ >",'drop_model'),ps.PINNED_DROP),
+               # The real-build LedgerCell bodies are not verified: they stay stated.
+               ('ledger_release',self.site('LedgerCell','set','src/budget/ledger_cell.rs'),ps.STATED_NOT_PROVED),
+               # A row of the contract in another function stays stated.
+               ('ledger_reserve',self.site('Accounting','reserve'),ps.STATED_NOT_PROVED),
+               ('ledger_cancel',self.site("Charge < '_ >",'retain'),ps.STATED_NOT_PROVED)]
+        for contract,site,expected in cases:
+            self.assertEqual(ps.disposition(contract,verified,None,site),expected,(contract,site))
+        # Without the local-budget target in the verified set nothing moves.
+        for contract,site,_ in cases:
+            self.assertEqual(ps.disposition(contract,verified-{ps.ROW_BASIS_TARGET},None,site),ps.STATED_NOT_PROVED)
+        # Without a site (a caller that does not pass it) the contract stays stated.
+        self.assertEqual(ps.disposition('ledger_reserve',verified),ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.check_row_bases(ROOT,[(s,c) for c,s,_ in cases],verified),
+                         {'ledger_reserve':{'direct-source':1},'ledger_commit':{'direct-source':1},
+                          'ledger_release':{'direct-source':1},'ledger_cancel':{ps.PINNED_DROP:2}})
+
+    def test_budget_numeric_bases(self):
+        ps=self.ps
+        self.assertEqual(ps.check_verified_callers(ROOT),{'reserved':'verified-caller','reserve':'verified-caller',
+            'release':'verified-caller','commit':ps.PINNED_DROP,'cancel':ps.PINNED_DROP})
+        for name in ('reserved','reserve','release'):
+            self.assertEqual(ps.premise(name)['basis'],'verified-caller')
+            self.assertEqual(ps.disposition(name,{name}),ps.PROVED)
+        for name in ('commit','cancel'):
+            self.assertEqual(ps.disposition(name,{name,ps.ROW_BASIS_TARGET}),ps.PINNED_DROP)
+            self.assertEqual(ps.disposition(name,{name}),ps.STATED_NOT_PROVED)
+        from verify_wrapping_memory import FAMILIES, coverage
+        census=[dict(file=f,context=c,function=fn,kind='modular_call',expression='')
+                for (f,c,fn),(n,_) in FAMILIES.items() for _ in range(n)]
+        premises={r['site']['function']:r['premise'] for r in coverage(census) if r['site']['file']=='src/budget_numeric.rs'}
+        self.assertEqual(premises,{'pending':'established','reserve':'established','retire':'established','credit':ps.PINNED_DROP})
+
+    def test_each_defect_is_refused(self):
+        ps=self.ps
+        reserve_spec='    #[inline]\n    #[cfg_attr(verus_keep_ghost, verus_spec(r =>\n        requires self.wf(old(g)@), old(token)@.is_none(),'
+        self.assertEqual(self.source.count(reserve_spec),1)
+        defects={
+            # A new product call of a pinned function from an unverified function.
+            'new caller':(self.source.replace('    pub const fn limit(&self) -> usize {\n        self.limit',
+                          '    pub const fn limit(&self) -> usize {\n        budget_numeric::retire(self.limit, 0)'),'caller set changed'),
+            # The verified caller loses its specification.
+            'no verus_spec':(self.source.replace(reserve_spec,'    #[inline]\n    #[cfg_attr(verus_keep_ghost, verus_spec_removed(r =>\n        requires self.wf(old(g)@), old(token)@.is_none(),'),'no verus_spec'),
+            # A changed Drop body (the pin check refuses it).
+            'changed Drop':(self.source.replace('                self.bytes,\n            ),\n            #[cfg(verus_keep_ghost)]\n            &mut Tracked::assume_new(),',
+                            '                self.bytes + 1,\n            ),\n            #[cfg(verus_keep_ghost)]\n            &mut Tracked::assume_new(),'),'pinned Drop'),
+        }
+        for name,(text,message) in defects.items():
+            self.assertNotEqual(text,self.source,name)
+            with tempfile.TemporaryDirectory() as tmp:
+                root=self.tree(tmp,text)
+                for check in (ps.check_verified_callers,ps.check_row_bases):
+                    if name=='new caller' and check is ps.check_row_bases:continue
+                    with self.assertRaisesRegex(AssertionError,message,msg=(name,check.__name__)):check(root)
+        # A call outside src/budget.rs.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=self.tree(tmp,self.source)
+            (root/'src/other.rs').write_text('fn f() { crate::budget_numeric::credit(1, 2); }\n')
+            with self.assertRaisesRegex(AssertionError,'outside src/budget.rs'):ps.check_verified_callers(root)
+        # A verified-caller contract whose callee gains a pinned caller is refused.
+        from unittest.mock import patch
+        callers={**ps.BUDGET_NUMERIC_CALLERS,'retire':{('MemoryBudget','release'):'verified',('Reservation','drop'):'pinned'}}
+        with patch.dict(ps.BUDGET_NUMERIC_CALLERS,callers):
+            with self.assertRaisesRegex(AssertionError,'caller set changed'):ps.check_verified_callers(ROOT)
+        with patch.dict(ps.BUDGET_NUMERIC_CONTRACTS,{'release':('credit','verified-caller')}):
+            with self.assertRaisesRegex(AssertionError,'not verified'):ps.check_verified_callers(ROOT)
+        # A row basis on a contract that is not stated by default is refused.
+        with patch.dict(ps.ROW_BASES,{'reserved':{('src/budget.rs','MemoryBudget','reserved'):'direct-source'}}):
+            with self.assertRaisesRegex(AssertionError,'default to stated'):ps.check_row_bases(ROOT)
+        # A pinned-drop-model row on a function that is not a pinned Drop body is refused.
+        with patch.dict(ps.ROW_BASES,{'ledger_cancel':{('src/budget.rs','Charge','retain'):ps.PINNED_DROP}}):
+            with self.assertRaisesRegex(AssertionError,'unpinned Drop row'):ps.check_row_bases(ROOT)
+
+    def test_certificate_reports_the_new_basis_separately(self):
+        ps=self.ps
+        self.assertIn(ps.PINNED_DROP,ps.DISPOSITIONS)
+        self.assertIn(ps.PINNED_DROP,ps.NAMED_BASES)
+        self.assertNotEqual(ps.PINNED_DROP,ps.PROVED)
+        text=(ROOT/'scripts/source_certificate.py').read_text()
+        self.assertIn('disposition(contract,verified,closure,site)',text)
+        self.assertIn('open_source=counts[UNPROVED]+counts[STATED_NOT_PROVED]',text)
 
 
 if __name__=='__main__':unittest.main()

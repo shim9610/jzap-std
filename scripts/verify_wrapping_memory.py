@@ -23,7 +23,7 @@ from hash_map_bindings import is_hash_map
 from verify_binary_heap import is_binary_heap
 from verify_deque import is_deque
 from verify_scratch_slice import is_scratch_slice
-from premise_status import row_premise, verified_function_names
+from premise_status import check_verified_callers, row_premise, verified_function_names
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target/verification/wrapping-memory"
@@ -361,7 +361,11 @@ def main():
     report["word_domain"] = state_report["word_domain"]
     report.update(core_index=core, expressions=expressions, coverage=ledger, covered_modular_calls=len(ledger),
                   premise_established_calls=sum(row["premise"] == "established" for row in ledger),
+                  premise_pinned_drop_model_calls=sum(row["premise"] == "pinned-drop-model" for row in ledger),
                   premise_stated_not_proved_calls=sum(row["premise"] == "stated-not-proved" for row in ledger))
+    # Issue #16 unit 2: the verified-caller and pinned-drop-model bases of the
+    # budget_numeric sites hold only while their product callers are pinned.
+    report["budget_numeric_callers"] = check_verified_callers(ROOT)
     proof_source = (ROOT / "src/wrapping_memory_proofs.rs").read_text()
     names = re.findall(r"^fn ((?:every_wrapping_result_|admitted_|all_word_range_)\w+)\(", proof_source, re.M)
     names += ["full_constructor_establishes_order", "both_transitions_preserve_order_and_exact_length", "constructors_establish_every_numeric_bound", "both_transitions_close_all_invariant_states_and_queries", "constructors_and_all_transitions_preserve_range_and_cleanup", "constructors_and_reconstructed_layout_preserve_each_byte_bound"]
@@ -381,6 +385,7 @@ def main():
     report["status"] = "pass"
     (OUT / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"{len(ledger)} internal modular calls covered ({report['premise_established_calls']} with established premises, "
+          f"{report['premise_pinned_drop_model_calls']} pinned-drop-model, "
           f"{report['premise_stated_not_proved_calls']} with stated premises not proved); "
           f"source-linked byte spans and {len(names)} real Rust/state harnesses verified.")
 

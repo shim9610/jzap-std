@@ -26,7 +26,8 @@ pub assume_specification<T>[ core::hint::select_unpredictable::<T> ](
 // library/core/src/mem/mod.rs, `forget`: "Takes ownership and "forgets"
 // about the value **without running its destructor**." The specification
 // states nothing beyond termination: the value is consumed (moved) and no
-// postcondition is given.
+// postcondition is given. Approved by the owner on 2026-11-30 (docs/premise-proofs.md,
+// unit 2).
 pub assume_specification<T>[ core::mem::forget::<T> ](t: T);
 
 } // verus!

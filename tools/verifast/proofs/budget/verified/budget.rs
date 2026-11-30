@@ -1,15 +1,35 @@
 //! Borrowed ledgers and explicit fallible ownership of allocation budgets.
 use crate::Error;
 use crate::budget_numeric;
-use core::cell::Cell;
+mod ledger_cell;
+use ledger_cell::LedgerCell;
 #[cfg(all(kani, jzap_loop_contracts))]
 #[path = "budget_proofs.rs"]
 mod panic_proofs;
+/*@
+// ---------------------------------------------------------------- the ledger words
+// Ghost declarations of src/budget/ledger_cell.rs that the lemmas below call,
+// placed here because VeriFast 26.10 lets a lemma call only preceding lemmas.
+// Function names are relative to this module. The value of a ledger word w is
+// the value of its inner Cell, std::cell::Cell_value(w.0) (the trusted overlay's
+// Cell_value).
+// A shared reference to a ledger word needs no initialization beyond that of
+// its Cell (the trusted overlay's init_ref_Cell).
+lem ledger_cell::init_ref_LedgerCell(p: *budget::ledger_cell::LedgerCell)
+    req ref_init_perm(p, ?x);
+    ens ref_initialized(p);
+{
+    ledger_cell::open_ref_init_perm_LedgerCell(p);
+    std::cell::init_ref_Cell(&(*p).0);
+    ledger_cell::close_ref_initialized_LedgerCell(p, 1);
+}
+@*/
 #[derive(Debug)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct MemoryBudget {
     limit: usize,
-    occupied: Cell<usize>,
-    available: Cell<usize>,
+    occupied: LedgerCell,
+    available: LedgerCell,
 }
 /*@
 // ---------------------------------------------------------------- byte fractions
@@ -236,14 +256,14 @@ lem charges_within_occupied(limit: usize, o: i32, a: i32, gr: i32, gc: i32, w: n
 
 pred_ctor MemoryBudget_cells(l: *MemoryBudget, limit: usize, gr: i32, gc: i32, w: nat)() =
     (*l).occupied |-> ?oc &*& (*l).available |-> ?av &*&
-    MemoryBudget_ledger(limit, std::cell::Cell_value(oc), std::cell::Cell_value(av), gr, gc, w);
+    MemoryBudget_ledger(limit, std::cell::Cell_value(oc.0), std::cell::Cell_value(av.0), gr, gc, w);
 
 pred_ctor MemoryBudget_ro(l: *MemoryBudget, limit: usize)(;) =
     (*l).limit |-> limit &*& struct_MemoryBudget_padding(l);
 
 pred <MemoryBudget>.own(t, b) =
-    0 <= std::cell::Cell_value(b.occupied) &*& 0 <= std::cell::Cell_value(b.available) &*&
-    std::cell::Cell_value(b.occupied) + std::cell::Cell_value(b.available) <= b.limit;
+    0 <= std::cell::Cell_value(b.occupied.0) &*& 0 <= std::cell::Cell_value(b.available.0) &*&
+    std::cell::Cell_value(b.occupied.0) + std::cell::Cell_value(b.available.0) <= b.limit;
 
 // The shared ledger of l for k: limit and padding read-only at l, the two cells and the
 // ghost ledger as a non-atomic borrow at the place the reference was derived from.
@@ -255,13 +275,11 @@ pred <MemoryBudget>.share(k, t, l) = [_]MemoryBudget_shared(k, t, l, ?limit, ?gr
 
 lem MemoryBudget_drop()
     req MemoryBudget_own(?t, ?b);
-    ens <std::cell::Cell<usize>>.own(t, b.occupied) &*& <std::cell::Cell<usize>>.own(t, b.available);
+    ens <budget::ledger_cell::LedgerCell>.own(t, b.occupied) &*& <budget::ledger_cell::LedgerCell>.own(t, b.available);
 {
     open MemoryBudget_own(t, b);
-    close usize_own(t, std::cell::Cell_value(b.occupied));
-    std::cell::close_Cell_own::<usize>(t, b.occupied);
-    close usize_own(t, std::cell::Cell_value(b.available));
-    std::cell::close_Cell_own::<usize>(t, b.available);
+    close <budget::ledger_cell::LedgerCell>.own(t, b.occupied);
+    close <budget::ledger_cell::LedgerCell>.own(t, b.available);
 }
 
 lem MemoryBudget_share_mono(k: lifetime_t, k1: lifetime_t, t: thread_id_t, l: *MemoryBudget)
@@ -288,8 +306,8 @@ lem MemoryBudget_share_full(k: lifetime_t, t: thread_id_t, l: *MemoryBudget)
     open MemoryBudget_occupied(l, ?oc);
     open MemoryBudget_available(l, ?av);
     open MemoryBudget_own(t, _);
-    let o = std::cell::Cell_value(oc);
-    let a = std::cell::Cell_value(av);
+    let o = std::cell::Cell_value(oc.0);
+    let a = std::cell::Cell_value(av.0);
     let w = new_word();
     let gr = create_ghost_cell::<nat>(w);
     let gc = create_ghost_cell::<nat>(w);
@@ -342,8 +360,8 @@ lem init_ref_MemoryBudget(p: *MemoryBudget)
     open MemoryBudget_shared(k, t, x, ?limit, ?gr, ?gc, ?w);
     open_ref_init_perm_MemoryBudget(p);
     // The two Cell fields: a shared reference to a Cell needs no initialization.
-    std::cell::init_ref_Cell(&(*p).occupied);
-    std::cell::init_ref_Cell(&(*p).available);
+    ledger_cell::init_ref_LedgerCell(&(*p).occupied);
+    ledger_cell::init_ref_LedgerCell(&(*p).available);
     // The read-only part (limit and padding) is re-borrowed at p, as in VeriFast's Pair example.
     {
         let k1 = open_frac_borrow_strong_m(k, MemoryBudget_ro(x, limit), q);
@@ -387,10 +405,10 @@ lem init_ref_MemoryBudget(p: *MemoryBudget)
     close MemoryBudget_share(k, t, p);
     leak MemoryBudget_share(k, t, p);
     // The Cell fields' initialization tokens, as fractured borrows.
-    close ref_initialized_::<std::cell::Cell<usize>>(&(*p).occupied)();
+    close ref_initialized_::<budget::ledger_cell::LedgerCell>(&(*p).occupied)();
     borrow_m(k, ref_initialized_(&(*p).occupied));
     full_borrow_into_frac_m(k, ref_initialized_(&(*p).occupied));
-    close ref_initialized_::<std::cell::Cell<usize>>(&(*p).available)();
+    close ref_initialized_::<budget::ledger_cell::LedgerCell>(&(*p).available)();
     borrow_m(k, ref_initialized_(&(*p).available));
     full_borrow_into_frac_m(k, ref_initialized_(&(*p).available));
     leak borrow_end_token(k, ref_initialized_(&(*p).occupied)) &*& borrow_end_token(k, ref_initialized_(&(*p).available));
@@ -403,8 +421,8 @@ lem init_ref_MemoryBudget(p: *MemoryBudget)
         open [f]sep_(ref_initialized_(&(*p).limit), sep_(ref_initialized_(&(*p).occupied), ref_initialized_(&(*p).available)))();
         open [f]sep_(ref_initialized_(&(*p).occupied), ref_initialized_(&(*p).available))();
         open ref_initialized_::<usize>(&(*p).limit)();
-        open ref_initialized_::<std::cell::Cell<usize>>(&(*p).occupied)();
-        open ref_initialized_::<std::cell::Cell<usize>>(&(*p).available)();
+        open ref_initialized_::<budget::ledger_cell::LedgerCell>(&(*p).occupied)();
+        open ref_initialized_::<budget::ledger_cell::LedgerCell>(&(*p).available)();
         close_ref_initialized_MemoryBudget(p);
         close [f]ref_initialized_::<MemoryBudget>(p)();
     } {
@@ -413,8 +431,8 @@ lem init_ref_MemoryBudget(p: *MemoryBudget)
             open_ref_initialized_MemoryBudget(p);
             close [f]ref_padding_initialized_::<MemoryBudget>(p)();
             close [f]ref_initialized_::<usize>(&(*p).limit)();
-            close [f]ref_initialized_::<std::cell::Cell<usize>>(&(*p).occupied)();
-            close [f]ref_initialized_::<std::cell::Cell<usize>>(&(*p).available)();
+            close [f]ref_initialized_::<budget::ledger_cell::LedgerCell>(&(*p).occupied)();
+            close [f]ref_initialized_::<budget::ledger_cell::LedgerCell>(&(*p).available)();
             close [f]sep_(ref_initialized_(&(*p).occupied), ref_initialized_(&(*p).available))();
             close [f]sep_(ref_initialized_(&(*p).limit), sep_(ref_initialized_(&(*p).occupied), ref_initialized_(&(*p).available)))();
             close [f]sep_(ref_padding_initialized_(p), sep_(ref_initialized_(&(*p).limit), sep_(ref_initialized_(&(*p).occupied), ref_initialized_(&(*p).available))))();
@@ -481,17 +499,33 @@ lem Charge_own_mono<'a0, 'a1>()
     close Charge_own::<'a1>(t, Charge::<'a1> { budget: v.budget, bytes: upcast(v.bytes) });
 }
 @*/
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl MemoryBudget {
-    pub const fn new(limit: usize) -> Self
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(opening)@.empty(),
+        ensures r.fresh(final(opening)@), r.spec_limit() == limit,
+    ))]
+    pub const fn new(
+        limit: usize,
+        #[cfg(verus_keep_ghost)] opening: &mut Tracked<LedgerOpening>,
+    ) -> Self
     //@ req true;
-    //@ ens result.limit == limit &*& std::cell::Cell_value(result.occupied) == 0 &*& std::cell::Cell_value(result.available) == limit;
+    //@ ens result.limit == limit &*& std::cell::Cell_value(result.occupied.0) == 0 &*& std::cell::Cell_value(result.available.0) == limit;
     //@ on_unwind_ens false;
     //@ safety_proof { let outcome = call(); match outcome { returning(r) => { close <MemoryBudget>.own(_t, r); } unwinding => {} } }
     {
         Self {
             limit,
-            occupied: Cell::new(0),
-            available: Cell::new(limit),
+            occupied: LedgerCell::new(
+                0,
+                #[cfg(verus_keep_ghost)]
+                opening,
+            ),
+            available: LedgerCell::new(
+                limit,
+                #[cfg(verus_keep_ghost)]
+                opening,
+            ),
         }
     }
     pub const fn limit(&self) -> usize
@@ -514,9 +548,13 @@ impl MemoryBudget {
         self.limit
     }
     #[inline]
-    pub fn occupied(&self) -> usize
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(g@),
+        ensures r as nat == g@.charged_sum(),
+    ))]
+    pub fn occupied(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize
     //@ req [?f](*ref_origin(self)).occupied |-> ?c;
-    //@ ens [f](*ref_origin(self)).occupied |-> c &*& result == std::cell::Cell_value(c);
+    //@ ens [f](*ref_origin(self)).occupied |-> c &*& result == std::cell::Cell_value(c.0);
     //@ on_unwind_ens false;
     /*@
     safety_proof {
@@ -537,19 +575,28 @@ impl MemoryBudget {
     {
         //@ points_to_limits(&(*ref_origin(self)).occupied);
         //@ let p = precreate_ref(&(*self).occupied);
-        //@ std::cell::init_ref_Cell(p);
+        //@ ledger_cell::init_ref_LedgerCell(p);
         //@ leak ref_initialized(p);
-        self.occupied.get()
+        unsafe {
+            self.occupied.get(
+                #[cfg(verus_keep_ghost)]
+                g,
+            )
+        }
     }
     #[inline]
-    pub fn reserved(&self) -> usize
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(g@),
+        ensures r as nat == g@.reserved_sum(),
+    ))]
+    pub fn reserved(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize
     /*@
     req [?f](*self).limit |-> ?limit &*& [?fo](*ref_origin(self)).occupied |-> ?oc &*& [?fa](*ref_origin(self)).available |-> ?av;
     @*/
     /*@
     ens [f](*self).limit |-> limit &*& [fo](*ref_origin(self)).occupied |-> oc &*& [fa](*ref_origin(self)).available |-> av &*&
-        if std::cell::Cell_value(oc) + std::cell::Cell_value(av) <= limit {
-            result == limit - std::cell::Cell_value(av) - std::cell::Cell_value(oc)
+        if std::cell::Cell_value(oc.0) + std::cell::Cell_value(av.0) <= limit {
+            result == limit - std::cell::Cell_value(av.0) - std::cell::Cell_value(oc.0)
         } else { true };
     @*/
     //@ on_unwind_ens false;
@@ -578,18 +625,36 @@ impl MemoryBudget {
         //@ points_to_limits(&(*ref_origin(self)).available);
         //@ points_to_limits(&(*ref_origin(self)).occupied);
         //@ let pa = precreate_ref(&(*self).available);
-        //@ std::cell::init_ref_Cell(pa);
+        //@ ledger_cell::init_ref_LedgerCell(pa);
         //@ leak ref_initialized(pa);
-        let available = self.available.get();
+        let available = unsafe {
+            self.available.get(
+                #[cfg(verus_keep_ghost)]
+                g,
+            )
+        };
         //@ let po = precreate_ref(&(*self).occupied);
-        //@ std::cell::init_ref_Cell(po);
+        //@ ledger_cell::init_ref_LedgerCell(po);
         //@ leak ref_initialized(po);
-        budget_numeric::pending(self.limit, self.occupied.get(), available)
+        budget_numeric::pending(
+            self.limit,
+            unsafe {
+                self.occupied.get(
+                    #[cfg(verus_keep_ghost)]
+                    g,
+                )
+            },
+            available,
+        )
     }
     #[inline]
-    pub fn available(&self) -> usize
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(g@),
+        ensures r == g@.available_value(),
+    ))]
+    pub fn available(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize
     //@ req [?f](*ref_origin(self)).available |-> ?c;
-    //@ ens [f](*ref_origin(self)).available |-> c &*& result == std::cell::Cell_value(c);
+    //@ ens [f](*ref_origin(self)).available |-> c &*& result == std::cell::Cell_value(c.0);
     //@ on_unwind_ens false;
     /*@
     safety_proof {
@@ -610,17 +675,40 @@ impl MemoryBudget {
     {
         //@ points_to_limits(&(*ref_origin(self)).available);
         //@ let p = precreate_ref(&(*self).available);
-        //@ std::cell::init_ref_Cell(p);
+        //@ ledger_cell::init_ref_LedgerCell(p);
         //@ leak ref_initialized(p);
-        self.available.get()
+        unsafe {
+            self.available.get(
+                #[cfg(verus_keep_ghost)]
+                g,
+            )
+        }
     }
     #[inline]
-    pub fn reserve<'a>(&'a self, bytes: usize) -> Result<Reservation<'a>, Error>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.wf(old(g)@), old(token)@.is_none(),
+        ensures self.wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            final(g)@.charged@ == old(g)@.charged@,
+            match r {
+                Ok(res) => bytes <= old(g)@.available_value() && res.of(self, bytes)
+                    && final(token)@.is_some()
+                    && final(g)@.pending_token(final(token)@.unwrap(), bytes)
+                    && final(g)@.reserved_sum() == old(g)@.reserved_sum() + bytes as nat,
+                Err(_) => bytes > old(g)@.available_value() && final(g)@ == old(g)@
+                    && final(token)@.is_none(),
+            },
+    ))]
+    pub fn reserve<'a>(
+        &'a self,
+        bytes: usize,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: &mut Tracked<Option<Token>>,
+    ) -> Result<Reservation<'a>, Error>
     //@ req partial_thread_token(?t, ?m) &*& [_]frac_borrow(?k, ref_initialized_(self)) &*& [?q]lifetime_token(k) &*& (*ref_origin(self)).available |-> ?c;
     /*@
     ens partial_thread_token(t, m) &*& [q]lifetime_token(k) &*& match result {
-        Result::Ok(r) => r.budget == self &*& r.bytes == bytes &*& bytes <= std::cell::Cell_value(c) &*&
-            (*ref_origin(self)).available |-> ?c1 &*& std::cell::Cell_value(c1) == std::cell::Cell_value(c) - bytes,
+        Result::Ok(r) => r.budget == self &*& r.bytes == bytes &*& bytes <= std::cell::Cell_value(c.0) &*&
+            (*ref_origin(self)).available |-> ?c1 &*& std::cell::Cell_value(c1.0) == std::cell::Cell_value(c.0) - bytes,
         Result::Err(e) => (*ref_origin(self)).available |-> c &*& <error::Error>.own(t, e)
     };
     @*/
@@ -637,14 +725,14 @@ impl MemoryBudget {
         open_nonatomic_borrow(k, _t, MaskNshrSingle(ref_origin(self)), q/2);
         open MemoryBudget_cells(ref_origin(self), limit, gr, gc, w)();
         assert (*ref_origin(self)).occupied |-> ?oc &*& (*ref_origin(self)).available |-> ?av;
-        open MemoryBudget_ledger(limit, std::cell::Cell_value(oc), std::cell::Cell_value(av), gr, gc, w);
+        open MemoryBudget_ledger(limit, std::cell::Cell_value(oc.0), std::cell::Cell_value(av.0), gr, gc, w);
         let outcome = call();
         match outcome { unwinding => {} returning(result) => {
         match result {
             Result::Ok(r) => {
                 // available decreases by bytes; the reserved total grows by bytes.
-                token_split(gr, w, limit - std::cell::Cell_value(oc) - std::cell::Cell_value(av), bytes);
-                close MemoryBudget_ledger(limit, std::cell::Cell_value(oc), std::cell::Cell_value(av) - bytes, gr, gc, w);
+                token_split(gr, w, limit - std::cell::Cell_value(oc.0) - std::cell::Cell_value(av.0), bytes);
+                close MemoryBudget_ledger(limit, std::cell::Cell_value(oc.0), std::cell::Cell_value(av.0) - bytes, gr, gc, w);
                 close MemoryBudget_cells(ref_origin(self), limit, gr, gc, w)();
                 close_nonatomic_borrow();
                 close MemoryBudget_shared(k, _t, self, limit, gr, gc, w);
@@ -655,7 +743,7 @@ impl MemoryBudget {
                 close <Reservation<'a>>.own(_t, r);
             }
             Result::Err(e) => {
-                close MemoryBudget_ledger(limit, std::cell::Cell_value(oc), std::cell::Cell_value(av), gr, gc, w);
+                close MemoryBudget_ledger(limit, std::cell::Cell_value(oc.0), std::cell::Cell_value(av.0), gr, gc, w);
                 close MemoryBudget_cells(ref_origin(self), limit, gr, gc, w)();
                 close_nonatomic_borrow();
             }
@@ -667,19 +755,49 @@ impl MemoryBudget {
     }
     @*/
     {
-        let available = budget_numeric::reserve(self.available(), bytes)?;
+        let available = budget_numeric::reserve(
+            self.available(
+                #[cfg(verus_keep_ghost)]
+                g,
+            ),
+            bytes,
+        )?;
         //@ points_to_limits(&(*ref_origin(self)).available);
         //@ let p = precreate_ref(&(*self).available);
-        //@ std::cell::init_ref_Cell(p);
+        //@ ledger_cell::init_ref_LedgerCell(p);
         //@ leak ref_initialized(p);
-        self.available.set(available);
+        unsafe {
+            self.available.set(
+                available,
+                #[cfg(verus_keep_ghost)]
+                g,
+            )
+        };
+        //@ close_points_to(&(*ref_origin(self)).available);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let tracked t = g.borrow_mut().add_pending(bytes);
+            *token.borrow_mut() = Some(t);
+        }
         Ok(Reservation {
             budget: self,
             bytes,
         })
     }
     #[inline]
-    pub(crate) unsafe fn release(&self, bytes: usize)
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires self.wf(old(g)@), old(g)@.charge_token(token@, bytes),
+        ensures self.wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            final(g)@.pending@ == old(g)@.pending@,
+            final(g)@.charged@ == old(g)@.charged@.remove(token@.key()),
+            final(g)@.charged_sum() + bytes as nat == old(g)@.charged_sum(),
+    ))]
+    pub(crate) unsafe fn release(
+        &self,
+        bytes: usize,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: Tracked<Token>,
+    )
     //@ req thread_token(?t) &*& Charge_valid(?k, t, self, bytes) &*& [?q]lifetime_token(k);
     //@ ens thread_token(t) &*& [q]lifetime_token(k);
     //@ on_unwind_ens false;
@@ -693,44 +811,89 @@ impl MemoryBudget {
         //@ open_nonatomic_borrow(k, t, MaskNshrSingle(ref_origin(self)), q);
         //@ open MemoryBudget_cells(ref_origin(self), limit, gr, gc, w)();
         //@ assert (*ref_origin(self)).occupied |-> ?oc &*& (*ref_origin(self)).available |-> ?av;
-        //@ let o = std::cell::Cell_value(oc);
-        //@ let a = std::cell::Cell_value(av);
+        //@ let o = std::cell::Cell_value(oc.0);
+        //@ let a = std::cell::Cell_value(av.0);
         //@ open MemoryBudget_ledger(limit, o, a, gr, gc, w);
         //@ points_to_limits(&(*ref_origin(self)).occupied);
         //@ points_to_limits(&(*ref_origin(self)).available);
         //@ token_of_charge(gc, w, bytes);
         //@ token_merge(gc, w, o, bytes);
         //@ let poccupied0 = precreate_ref(&(*self).occupied);
-        //@ std::cell::init_ref_Cell(poccupied0);
+        //@ ledger_cell::init_ref_LedgerCell(poccupied0);
         //@ leak ref_initialized(poccupied0);
         //@ let poccupied1 = precreate_ref(&(*self).occupied);
-        //@ std::cell::init_ref_Cell(poccupied1);
+        //@ ledger_cell::init_ref_LedgerCell(poccupied1);
         //@ leak ref_initialized(poccupied1);
-        self.occupied
-            .set(budget_numeric::retire(self.occupied.get(), bytes));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow().charge_bound(token.borrow(), bytes);
+        }
+        self.occupied.set(
+            budget_numeric::retire(
+                self.occupied.get(
+                    #[cfg(verus_keep_ghost)]
+                    g,
+                ),
+                bytes,
+            ),
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        //@ close_points_to(&(*ref_origin(self)).occupied);
         //@ let pavailable0 = precreate_ref(&(*self).available);
-        //@ std::cell::init_ref_Cell(pavailable0);
+        //@ ledger_cell::init_ref_LedgerCell(pavailable0);
         //@ leak ref_initialized(pavailable0);
         //@ let pavailable1 = precreate_ref(&(*self).available);
-        //@ std::cell::init_ref_Cell(pavailable1);
+        //@ ledger_cell::init_ref_LedgerCell(pavailable1);
         //@ leak ref_initialized(pavailable1);
-        self.available
-            .set(budget_numeric::credit(self.available.get(), bytes));
+        self.available.set(
+            budget_numeric::credit(
+                self.available.get(
+                    #[cfg(verus_keep_ghost)]
+                    g,
+                ),
+                bytes,
+            ),
+            #[cfg(verus_keep_ghost)]
+            g,
+        );
+        //@ close_points_to(&(*ref_origin(self)).available);
         //@ close MemoryBudget_ledger(limit, o - bytes, a + bytes, gr, gc, w);
         //@ close MemoryBudget_cells(ref_origin(self), limit, gr, gc, w)();
         //@ close_nonatomic_borrow();
         //@ thread_token_merge(t, mask_diff(MaskTop, MaskNshrSingle(ref_origin(self))), MaskNshrSingle(ref_origin(self)));
         //@ close thread_token(t);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow_mut().remove_charge(token.get(), bytes);
+        }
     }
 }
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Reservation<'a> {
     budget: &'a MemoryBudget,
     bytes: usize,
 }
 impl<'a> Reservation<'a> {
     #[inline]
-    pub fn commit(self) -> Charge<'a>
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.held(old(g)@, token@), old(charge_token)@.is_none(),
+        ensures self.spec_budget().wf(final(g)@), final(g)@.same_ledger(old(g)@),
+            r.of(self.spec_budget(), self.spec_bytes()),
+            final(charge_token)@.is_some(),
+            final(g)@.charge_token(final(charge_token)@.unwrap(), self.spec_bytes()),
+            final(g)@.pending@ == old(g)@.pending@.remove(token@.key()),
+            final(g)@.charged_sum() == old(g)@.charged_sum() + self.spec_bytes() as nat,
+            final(g)@.reserved_sum() + self.spec_bytes() as nat == old(g)@.reserved_sum(),
+    ))]
+    pub fn commit(
+        self,
+        #[cfg(verus_keep_ghost)] g: &mut Tracked<LedgerGhost>,
+        #[cfg(verus_keep_ghost)] token: Tracked<Token>,
+        #[cfg(verus_keep_ghost)] charge_token: &mut Tracked<Option<Token>>,
+    ) -> Charge<'a>
     //@ req thread_token(?t) &*& [?q]lifetime_token('a) &*& <Reservation<'a>>.own(t, self);
     //@ ens thread_token(t) &*& [q]lifetime_token('a) &*& <Charge<'a>>.own(t, result) &*& result.budget == self.budget &*& result.bytes == self.bytes;
     //@ on_unwind_ens false;
@@ -747,8 +910,8 @@ impl<'a> Reservation<'a> {
         //@ open_nonatomic_borrow('a, t, MaskNshrSingle(ref_origin(b)), q);
         //@ open MemoryBudget_cells(ref_origin(b), limit, gr, gc, w)();
         //@ assert (*ref_origin(b)).occupied |-> ?oc &*& (*ref_origin(b)).available |-> ?av;
-        //@ let o = std::cell::Cell_value(oc);
-        //@ let a = std::cell::Cell_value(av);
+        //@ let o = std::cell::Cell_value(oc.0);
+        //@ let a = std::cell::Cell_value(av.0);
         //@ open MemoryBudget_ledger(limit, o, a, gr, gc, w);
         //@ points_to_limits(&(*ref_origin(b)).occupied);
         //@ points_to_limits(&(*ref_origin(b)).available);
@@ -756,14 +919,29 @@ impl<'a> Reservation<'a> {
         //@ token_split(gc, w, o, bytes);
         //@ charge_of_token(gc, w, bytes);
         //@ let poccupied0 = precreate_ref(&(*b).occupied);
-        //@ std::cell::init_ref_Cell(poccupied0);
+        //@ ledger_cell::init_ref_LedgerCell(poccupied0);
         //@ leak ref_initialized(poccupied0);
         //@ let poccupied1 = precreate_ref(&(*b).occupied);
-        //@ std::cell::init_ref_Cell(poccupied1);
+        //@ ledger_cell::init_ref_LedgerCell(poccupied1);
         //@ leak ref_initialized(poccupied1);
-        self.budget
-            .occupied
-            .set(budget_numeric::credit(self.budget.occupied.get(), bytes));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow().pending_bound(token.borrow(), bytes);
+        }
+        unsafe {
+            self.budget.occupied.set(
+                budget_numeric::credit(
+                    self.budget.occupied.get(
+                        #[cfg(verus_keep_ghost)]
+                        g,
+                    ),
+                    bytes,
+                ),
+                #[cfg(verus_keep_ghost)]
+                g,
+            )
+        };
+        //@ close_points_to(&(*ref_origin(b)).occupied);
         //@ close MemoryBudget_ledger(limit, o + bytes, a, gr, gc, w);
         //@ close MemoryBudget_cells(ref_origin(b), limit, gr, gc, w)();
         //@ close_nonatomic_borrow();
@@ -771,6 +949,12 @@ impl<'a> Reservation<'a> {
         //@ close thread_token(t);
         //@ open_frac_borrow('a, ref_initialized_(b), q);
         //@ open [?fi]ref_initialized_::<MemoryBudget>(b)();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            g.borrow_mut().remove_pending(token.get(), bytes);
+            let tracked t = g.borrow_mut().add_charge(bytes);
+            *charge_token.borrow_mut() = Some(t);
+        }
         let charge = Charge {
             budget: self.budget,
             bytes,
@@ -807,21 +991,31 @@ impl<'a> Drop for Reservation<'a> {
         //@ open_nonatomic_borrow('a, t, MaskNshrSingle(ref_origin(r.budget)), q);
         //@ open MemoryBudget_cells(ref_origin(r.budget), limit, gr, gc, w)();
         //@ assert (*ref_origin(r.budget)).occupied |-> ?oc &*& (*ref_origin(r.budget)).available |-> ?av;
-        //@ let o = std::cell::Cell_value(oc);
-        //@ let a = std::cell::Cell_value(av);
+        //@ let o = std::cell::Cell_value(oc.0);
+        //@ let a = std::cell::Cell_value(av.0);
         //@ open MemoryBudget_ledger(limit, o, a, gr, gc, w);
         //@ points_to_limits(&(*ref_origin(r.budget)).available);
         //@ token_merge(gr, w, limit - o - a, r.bytes);
         //@ let pa0 = precreate_ref(&(*r.budget).available);
-        //@ std::cell::init_ref_Cell(pa0);
+        //@ ledger_cell::init_ref_LedgerCell(pa0);
         //@ leak ref_initialized(pa0);
         //@ let pa1 = precreate_ref(&(*r.budget).available);
-        //@ std::cell::init_ref_Cell(pa1);
+        //@ ledger_cell::init_ref_LedgerCell(pa1);
         //@ leak ref_initialized(pa1);
-        self.budget.available.set(budget_numeric::credit(
-            self.budget.available.get(),
-            self.bytes,
-        ));
+        unsafe {
+            self.budget.available.set(
+                budget_numeric::credit(
+                    self.budget.available.get(
+                        #[cfg(verus_keep_ghost)]
+                        &Tracked::assume_new(),
+                    ),
+                    self.bytes,
+                ),
+                #[cfg(verus_keep_ghost)]
+                &mut Tracked::assume_new(),
+            )
+        };
+        //@ close_points_to(&(*ref_origin(r.budget)).available);
         //@ close MemoryBudget_ledger(limit, o, a + r.bytes, gr, gc, w);
         //@ close MemoryBudget_cells(ref_origin(r.budget), limit, gr, gc, w)();
         //@ close_nonatomic_borrow();
@@ -834,12 +1028,14 @@ impl<'a> Drop for Reservation<'a> {
     }
 }
 #[must_use]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct Charge<'a> {
     budget: &'a MemoryBudget,
     bytes: usize,
 }
 impl<'a> Charge<'a> {
     #[cfg(feature = "alloc")]
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) fn retain(self)
     //@ req thread_token(?t) &*& [?q]lifetime_token('a) &*& <Charge<'a>>.own(t, self);
     //@ ens thread_token(t) &*& [q]lifetime_token('a) &*& Charge_valid('a, t, self.budget, self.bytes);
@@ -869,11 +1065,28 @@ impl<'a> Drop for Charge<'a> {
         //@ close Charge_valid('a, t, c.budget, c.bytes);
         //@ open_frac_borrow('a, ref_initialized_(c.budget), q/2);
         //@ open [?fi]ref_initialized_::<MemoryBudget>(c.budget)();
-        unsafe { self.budget.release(self.bytes) };
+        unsafe {
+            self.budget.release(
+                self.bytes,
+                #[cfg(verus_keep_ghost)]
+                &mut Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                Tracked::assume_new(),
+            )
+        };
         //@ close [fi]ref_initialized_::<MemoryBudget>(c.budget)();
         //@ close_frac_borrow(fi, ref_initialized_(c.budget));
     }
 }
+// Verification build only: the ledger predicate, the token relations and the
+// models of the two `Drop` bodies (docs/premise-proofs.md, unit 2, "Ledger
+// proof with real ghost parameters"; the `Drop` bodies and their models are
+// pinned by scripts/pinned_drop.py).
+// Models of the two `Drop` bodies: with every `#[cfg(verus_keep_ghost)]`
+// argument and `proof!` statement removed, each model body is its `Drop` body
+// token for token (checked by scripts/pinned_drop.py). Only the ghost
+// arguments differ: the model passes the caller's ghost ledger and token,
+// the unverified `Drop` passes `Tracked::assume_new()`.
 /// Budget choice is always explicit. Unmetered still reports allocator refusal.
 #[derive(Clone, Copy, Debug)]
 pub enum Budget<'a> {
@@ -958,7 +1171,13 @@ impl<'a> Accounting<'a> {
         match self {
             Self::Unmetered => Ok(None),
             Self::Local(b) => b
-                .reserve(bytes)
+                .reserve(
+                    bytes,
+                    #[cfg(verus_keep_ghost)]
+                    &mut Tracked::assume_new(),
+                    #[cfg(verus_keep_ghost)]
+                    &mut Tracked::assume_new(),
+                )
                 .map(|r| Some(AccountingReservation::Local(r))),
         }
     }
@@ -966,7 +1185,15 @@ impl<'a> Accounting<'a> {
     pub(crate) fn release(self, bytes: usize) {
         match self {
             Self::Unmetered => {}
-            Self::Local(b) => unsafe { b.release(bytes) },
+            Self::Local(b) => unsafe {
+                b.release(
+                    bytes,
+                    #[cfg(verus_keep_ghost)]
+                    &mut Tracked::assume_new(),
+                    #[cfg(verus_keep_ghost)]
+                    Tracked::assume_new(),
+                )
+            },
         }
     }
 }
@@ -979,7 +1206,14 @@ impl<'a> AccountingReservation<'a> {
     #[inline]
     pub(crate) fn commit(self) -> AccountingCharge<'a> {
         match self {
-            Self::Local(r) => AccountingCharge::Local(r.commit()),
+            Self::Local(r) => AccountingCharge::Local(r.commit(
+                #[cfg(verus_keep_ghost)]
+                &mut Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                Tracked::assume_new(),
+                #[cfg(verus_keep_ghost)]
+                &mut Tracked::assume_new(),
+            )),
         }
     }
 }

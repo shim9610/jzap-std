@@ -28,8 +28,16 @@ are reported under their own names and counts, never as
   (plus ``call_requires``), or when a bound row is not in a function of the
   owner generic in its element type.
 - ``trust-boundary``: every bound row's premise is exactly one item of the
-  fixed list ``TRUST_BOUNDARY_ITEMS`` (docs/premise-proofs.md). No contract
-  has this basis yet.
+  fixed list ``TRUST_BOUNDARY_ITEMS`` (docs/premise-proofs.md).
+
+A further basis was approved by the owner on 2026-11-30 (issue #16, unit 2):
+
+- ``pinned-drop-model``: the row is in a Drop body pinned to a verified model
+  (scripts/pinned_drop.py), or in that model, or the contract's every product
+  caller is verified or such a Drop body. Reported under its own name.
+
+Row bases (``ROW_BASES``, 2026-11-30): a contract whose rows do not all meet
+one basis lists the functions whose rows do; its other rows stay stated.
 
 Every other contract is ``stated-not-proved``: its premise is written in a
 maintained function or a harness assumption and no proof connects it to the
@@ -125,7 +133,183 @@ ESTABLISHED = {
             'verified by the named target of verify_direct_verus.py',
             ['direct:budget-admit', 'direct:shared-numeric', 'direct:fixed-bplus',
              'direct:bplus-partial']),
+    # Issue #16, unit 2 (owner decisions of 2026-11-30). The adapters bind the
+    # wrapping sites of budget_numeric::pending, ::reserve and ::retire; every
+    # product call of those three functions is in a MemoryBudget method verified
+    # on the product source (target local-budget, --no-cheating), where Verus
+    # checks the callee's numeric requires. check_verified_callers pins the call
+    # set and the enclosing specifications.
+    **_rows('verified-caller', 'Every product call of the bound budget_numeric function is inside a MemoryBudget '
+            'method with its own verus_spec, verified by the direct target local-budget under --no-cheating: '
+            'pending in MemoryBudget::reserved, reserve in MemoryBudget::reserve, retire in MemoryBudget::release '
+            '(scripts/premise_status.py check_verified_callers pins the call set)',
+            ['reserved', 'reserve', 'release']),
 }
+
+
+# Issue #16, unit 2: the basis pinned-drop-model (approved by the owner on
+# 2026-11-30, docs/premise-proofs.md, "Pinned Drop model"). A Drop body is the
+# pinned text checked by scripts/pinned_drop.py, its model with token-identical
+# statements is verified under --no-cheating (target local-budget), and the
+# trusted fact is that Rust runs drop at most once per value, with its fields
+# intact, and not after mem::forget (compiler item). Reported under its own
+# name; it is not direct-source.
+PINNED_DROP = 'pinned-drop-model'
+PINNED_DROP_TARGET = 'local-budget'
+PINNED_DROP_FACT = ('each Drop body is the pinned text (scripts/pinned_drop.py); its model, token for token the same '
+                    'statements, is verified under --no-cheating by the direct target local-budget; trusted: Rust '
+                    'runs drop at most once per value, with its fields intact, and not after mem::forget '
+                    '(compiler item)')
+# Contracts whose every product caller is verified or a pinned Drop body: the
+# wrapping site of budget_numeric::credit (callers MemoryBudget::release,
+# Reservation::commit and the Reservation Drop body, through its model).
+PINNED_DROP_CONTRACTS = {name: dict(status=PINNED_DROP, basis=PINNED_DROP, evidence=PINNED_DROP_FACT + '; every other '
+                                    'product call of budget_numeric::credit is in a verified MemoryBudget method '
+                                    '(check_verified_callers)')
+                         for name in ('commit', 'cancel')}
+# The product calls of the four budget_numeric functions, by (impl, function):
+# 'verified' when the enclosing function carries its own verus_spec in the
+# verified crate, 'pinned' when it is a Drop body pinned to its model, and
+# 'model' for the verification-only model itself (also verified).
+BUDGET_NUMERIC_CALLERS = {
+    'pending': {('MemoryBudget', 'reserved'): 'verified'},
+    'reserve': {('MemoryBudget', 'reserve'): 'verified'},
+    'retire': {('MemoryBudget', 'release'): 'verified'},
+    'credit': {('MemoryBudget', 'release'): 'verified', ('Reservation', 'commit'): 'verified',
+               ('Reservation', 'drop'): 'pinned', ('Reservation', 'drop_model'): 'model'},
+}
+# Contract -> (callee, the basis its calls meet).
+BUDGET_NUMERIC_CONTRACTS = {'reserved': ('pending', 'verified-caller'), 'reserve': ('reserve', 'verified-caller'),
+                            'release': ('retire', 'verified-caller'), 'commit': ('credit', PINNED_DROP),
+                            'cancel': ('credit', PINNED_DROP)}
+# Row bases of contracts whose rows do not all meet one basis: (file, impl,
+# function) -> basis. A row of the contract outside the table keeps the
+# contract's own status (stated). check_row_bases checks every entry:
+# 'direct-source' rows must be in a function with its own verus_spec in the
+# verified crate, PINNED_DROP rows in a pinned Drop body or its verified
+# model; and a row gets its basis only while the target is in the verified set.
+ROW_BASES = {
+    'ledger_reserve': {('src/budget.rs', 'MemoryBudget', 'reserve'): 'direct-source'},
+    'ledger_commit': {('src/budget.rs', 'Reservation', 'commit'): 'direct-source'},
+    'ledger_release': {('src/budget.rs', 'MemoryBudget', 'release'): 'direct-source'},
+    'ledger_cancel': {('src/budget.rs', 'Reservation', 'drop'): PINNED_DROP,
+                      ('src/budget.rs', 'Charge', 'drop'): PINNED_DROP,
+                      ('src/budget.rs', 'Reservation', 'drop_model'): PINNED_DROP,
+                      ('src/budget.rs', 'Charge', 'drop_model'): PINNED_DROP},
+}
+ROW_BASIS_TARGET = 'direct:' + PINNED_DROP_TARGET
+_IMPL = re.compile(r"(?m)^impl\b[^{]*\{")
+
+
+def _impl_name(header):
+    m = re.match(r"impl(?:<[^>]*>)?\s+(?:[\w:]+(?:<[^>]*>)?\s+for\s+)?(\w+)", header)
+    return m.group(1) if m else None
+
+
+def _functions(text):
+    """(impl, function, head index, attribute segment, impl head index) of every fn of a file."""
+    impls = [(m.start(), _impl_name(m.group(0))) for m in _IMPL.finditer(text)]
+    out = []
+    for m in re.finditer(r"\bfn\s+(\w+)", text):
+        owner, at = None, None
+        for start, name in impls:
+            if start < m.start():
+                owner, at = name, start
+        # The attributes of this fn: back to the end of the previous method or
+        # the header of its impl block (a specification may hold braces).
+        line = text.rfind('\n', 0, m.start())
+        cut = max(text.rfind('\n    }\n', 0, line), at if at is not None else 0)
+        out.append((owner, m.group(1), m.start(), text[cut:m.start()], at))
+    return out
+
+
+def _enclosing(text, index):
+    best = None
+    for row in _functions(text):
+        if row[2] < index:
+            best = row
+    return best
+
+
+def _verified_function(text, owner, name):
+    """The fn `name` of `owner` carries its own verus_spec and is under verus_verify."""
+    found = [row for row in _functions(text) if (row[0], row[1]) == (owner, name)]
+    assert len(found) == 1, ('verified function missing or duplicated', owner, name, len(found))
+    _, _, head, segment, at = found[0]
+    assert 'verus_spec(' in segment, ('no verus_spec on the enclosing function', owner, name)
+    # The impl's own attributes: the lines just above its header.
+    above = text[max(0, text.rfind('}\n', 0, at)):at]
+    assert 'verus_verify' in segment or 'verus_verify' in above, ('enclosing function is not verus_verify', owner, name)
+    for word in ('external_body', 'external_fn_specification', 'assume_specification', 'verifier::external'):
+        assert word not in segment, ('trusted enclosing function', owner, name, word)
+
+
+def check_verified_callers(root):
+    """Pin every product call of the four budget_numeric functions and the basis of each caller."""
+    import pinned_drop
+    root = Path(root)
+    seen = {name: {} for name in BUDGET_NUMERIC_CALLERS}
+    for path in sorted((root / 'src').rglob('*.rs')):
+        rel = str(path.relative_to(root))
+        if rel == 'src/budget_numeric.rs':
+            continue
+        text = path.read_text()
+        for m in re.finditer(r"budget_numeric::(\w+)\s*\(", text):
+            assert m.group(1) in seen, ('unpinned budget_numeric call', rel, m.group(1))
+            assert rel == 'src/budget.rs', ('budget_numeric call outside src/budget.rs', rel)
+            owner, name = _enclosing(text, m.start())[:2]
+            seen[m.group(1)][(owner, name)] = seen[m.group(1)].get((owner, name), 0) + 1
+    for callee, callers in BUDGET_NUMERIC_CALLERS.items():
+        assert set(seen[callee]) == set(callers), ('budget_numeric caller set changed', callee, seen[callee])
+    text = (root / 'src/budget.rs').read_text()
+    pinned = {row['type'] for row in pinned_drop.check(root)['models']}
+    for callee, callers in BUDGET_NUMERIC_CALLERS.items():
+        for (owner, name), kind in callers.items():
+            if kind in ('verified', 'model'):
+                _verified_function(text, owner, name)
+            else:
+                assert kind == 'pinned' and name == 'drop' and owner in pinned, \
+                    ('caller is neither verified nor a pinned Drop body', callee, owner, name)
+    for contract, (callee, basis) in BUDGET_NUMERIC_CONTRACTS.items():
+        kinds = set(BUDGET_NUMERIC_CALLERS[callee].values())
+        entry = premise(contract)
+        if basis == 'verified-caller':
+            assert kinds == {'verified'} and entry['status'] == 'established' and entry['basis'] == basis, \
+                ('verified-caller contract with a caller that is not verified', contract)
+        else:
+            assert 'pinned' in kinds and entry['status'] == PINNED_DROP, ('pinned-drop-model contract mismatch', contract)
+    return {contract: basis for contract, (_, basis) in BUDGET_NUMERIC_CONTRACTS.items()}
+
+
+def row_basis(contract, site, verified):
+    """The basis of one row of a contract listed in ROW_BASES, or None."""
+    if contract not in ROW_BASES or site is None or ROW_BASIS_TARGET not in verified:
+        return None
+    context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
+    return ROW_BASES[contract].get((site.get('file'), context, site.get('function')))
+
+
+def check_row_bases(root, rows=(), verified=()):
+    """Refuse a row basis that its function does not meet. Returns the row counts per contract and basis."""
+    import pinned_drop
+    root = Path(root)
+    texts = {}
+    pinned = {row['type'] for row in pinned_drop.check(root)['models']}
+    for contract, table in ROW_BASES.items():
+        assert premise(contract)['status'] == 'stated-not-proved', ('row-based contract must default to stated', contract)
+        for (file, owner, name), basis in table.items():
+            text = texts.setdefault(file, (root / file).read_text())
+            if basis == 'direct-source' or name == 'drop_model':
+                _verified_function(text, owner, name)
+            else:
+                assert basis == PINNED_DROP and name == 'drop' and owner in pinned, ('unpinned Drop row', contract, owner)
+    used = {}
+    for site, contract in rows:
+        basis = row_basis(contract, site, verified)
+        if basis:
+            used.setdefault(contract, {}).setdefault(basis, 0)
+            used[contract][basis] += 1
+    return used
 
 
 # The fixed trust boundary (docs/premise-proofs.md, "Trust boundary"). A reason
@@ -364,13 +548,17 @@ STATED = {
                'kani:within_capacity_push_preserves_every_numeric_owner']),
     **_stated('Ghost ledger premises (wf, key membership, owns(l, c)) and the local budget invariant '
               'occupied + available <= limit with charge ownership for release are stated; the '
-              'correspondence of MemoryBudget to the ghost ledger is not proved '
+              'correspondence of MemoryBudget to the ghost ledger is not proved. Issue #16 unit 2 '
+              '(owner decisions of 2026-11-30): the rows of ledger_reserve, ledger_commit and '
+              'ledger_release inside MemoryBudget::reserve, Reservation::commit and '
+              'MemoryBudget::release are direct-source and the four ledger_cancel rows '
+              'pinned-drop-model (ROW_BASES below); the five LedgerCell forwarding rows of '
+              'ledger_release stay stated (the real-build Cell form is not verified) '
               '(tools/direct-verus/budget-ledger.rs, budget-adapters.rs, '
               'tools/memory-proof/owner-credit.verus.rs, shared.verus.rs:172)',
               ['ledger_reserve', 'ledger_commit', 'ledger_cancel', 'ledger_release',
                'allocation_credit', 'reallocation_credit', 'released_credit', 'transferred_credit',
-               'concurrent_commit_preserves_tokens', 'reserved', 'reserve', 'commit', 'cancel',
-               'release']),
+               'concurrent_commit_preserves_tokens']),
     **_stated('The Kani harness assumes the budget invariant (src/budget_proofs.rs:4-13) whose '
               'preservation by release rests on the stated charge-ownership premise',
               ['kani:budget::panic_proofs::reservation_and_commit_preserve_every_valid_state']),
@@ -491,15 +679,18 @@ _INSTANTIATED_ROWS = {name: dict(status=INSTANTIATED, basis=INSTANTIATED, owner=
                                  evidence=_EVIDENCE[row['owner']] or _BUFFER_EVIDENCE) for name, row in INSTANTIATED_KANI.items()}
 _TRUSTED_ROWS = {name: dict(status=TRUSTED, basis=TRUSTED, item=item, evidence=TRUST_BOUNDARY_ITEMS[item])
                  for name, item in TRUST_BOUNDARY.items()}
-_tables = (ESTABLISHED, STATED, _INSTANTIATED_ROWS, _TRUSTED_ROWS, _LOCAL_ROWS)
+_tables = (ESTABLISHED, STATED, _INSTANTIATED_ROWS, _TRUSTED_ROWS, _LOCAL_ROWS, PINNED_DROP_CONTRACTS)
 assert sum(map(len, _tables)) == len(set().union(*_tables)), 'a contract has two premise statuses'
-PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS}
+PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS, **PINNED_DROP_CONTRACTS}
 
 PROVED = 'solver-and-source-connected'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
-# Every disposition, in report order. The two approved bases are separate.
-DISPOSITIONS = (PROVED, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, STATED_NOT_PROVED, UNPROVED)
+# Every disposition, in report order. The approved named bases are separate.
+DISPOSITIONS = (PROVED, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, STATED_NOT_PROVED,
+                UNPROVED)
+# The named bases: reported under their own names; they do not block completion.
+NAMED_BASES = (INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP)
 
 
 def premise(contract):
@@ -508,19 +699,29 @@ def premise(contract):
     return PREMISES[contract]
 
 
-def disposition(contract, verified, closure=None):
+def disposition(contract, verified, closure=None, site=None):
     """One rule for every certificate row.
 
     A contract that is not in the verified set is unproved. A verified contract
     is solver-and-source-connected only when its premise is established;
     instantiated-kani only while `closure` (the owner_closure.py report) has its
     owner closed, and the call fails otherwise; trust-boundary when it is listed
-    with an item of the fixed list; otherwise its premise is stated and not
-    proved.
+    with an item of the fixed list; pinned-drop-model when its every product
+    caller is verified or a pinned Drop body (issue #16 unit 2). A row of a
+    contract in ROW_BASES gets the basis of its function when `site` is listed
+    there and the local-budget target is verified (direct-source is reported as
+    solver-and-source-connected); otherwise its premise is stated and not proved.
     """
     if contract not in verified:
         return UNPROVED
     status = premise(contract)['status']
+    basis = row_basis(contract, site, verified)
+    if basis == 'direct-source':
+        return PROVED
+    if basis == PINNED_DROP:
+        return PINNED_DROP
+    if status == PINNED_DROP:
+        return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':
         return PROVED
     if status == INSTANTIATED:
@@ -541,4 +742,8 @@ def disposition(contract, verified, closure=None):
 def row_premise(contracts):
     """Premise status of a modular call bound to several contracts."""
     statuses = [premise(name)['status'] for name in contracts]
-    return 'established' if statuses and all(s == 'established' for s in statuses) else 'stated-not-proved'
+    if statuses and all(s == 'established' for s in statuses):
+        return 'established'
+    if statuses and all(s in ('established', PINNED_DROP) for s in statuses):
+        return PINNED_DROP
+    return 'stated-not-proved'

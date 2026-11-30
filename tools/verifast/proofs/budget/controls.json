@@ -5,15 +5,21 @@
     "file": "lib.rs",
     "old": "        budget.release(bytes)\n    };",
     "new": "        budget.release(bytes);\n        budget.release(bytes)\n    };",
-    "expect": ["verifast"]
+    "expect": [
+      "verifast"
+    ]
   },
   {
     "name": "verifast-commit-adds-one-byte",
     "description": "Reservation::commit adds one byte more than the reservation held to `occupied`. The ledger invariant cannot be re-established.",
     "file": "budget.rs",
-    "old": ".set(budget_numeric::credit(self.budget.occupied.get(), bytes));",
-    "new": ".set(budget_numeric::credit(budget_numeric::credit(self.budget.occupied.get(), bytes), 1));",
-    "expect": ["verifast", "refinement", "strip"]
+    "old": "                    self.budget.occupied.get(\n                        #[cfg(verus_keep_ghost)]\n                        g,\n                    ),\n                    bytes,\n",
+    "new": "                    self.budget.occupied.get(\n                        #[cfg(verus_keep_ghost)]\n                        g,\n                    ),\n                    bytes + 1,\n",
+    "expect": [
+      "verifast",
+      "refinement",
+      "strip"
+    ]
   },
   {
     "name": "verifast-ledger-invariant-changed",
@@ -21,15 +27,20 @@
     "file": "budget.rs",
     "old": "[1 - byte_frac(w, limit - occupied - available)]ghost_cell::<nat>(gr, w) &*&",
     "new": "[1 - byte_frac(w, limit - occupied)]ghost_cell::<nat>(gr, w) &*&",
-    "expect": ["verifast"]
+    "expect": [
+      "verifast"
+    ]
   },
   {
     "name": "refinement-accounting-release-zero",
     "description": "Accounting::release (not verified by VeriFast) releases 0 bytes instead of `bytes`. Only the refinement checker and the edit list can reject it.",
     "file": "budget.rs",
-    "old": "            Self::Local(b) => unsafe { b.release(bytes) },",
-    "new": "            Self::Local(b) => unsafe { b.release(0) },",
-    "expect": ["refinement", "strip"]
+    "old": "                b.release(\n                    bytes,",
+    "new": "                b.release(\n                    0,",
+    "expect": [
+      "refinement",
+      "strip"
+    ]
   },
   {
     "name": "strip-non-comment-edit",
@@ -37,27 +48,40 @@
     "file": "budget_numeric.rs",
     "old": "#[inline]\npub(crate) fn credit(",
     "new": "#[inline(never)]\npub(crate) fn credit(",
-    "expect": ["strip", "refinement"]
+    "expect": [
+      "strip",
+      "refinement"
+    ]
   },
   {
     "name": "mir-desugar-changes-behaviour",
     "description": "The desugared side of budget.rs credits 0 bytes in Reservation::drop. The MIR comparison with the original must fail.",
     "desugar_edit": true,
     "file": "budget.rs",
-    "old": "            self.bytes,\n        ));",
-    "new": "            0,\n        ));",
-    "expect": ["mir"]
+    "old": "                self.bytes,\n            ),\n",
+    "new": "                0,\n            ),\n",
+    "expect": [
+      "mir"
+    ]
   },
   {
     "name": "autotrait-probe-detects-a-sync-type",
     "description": "The auto-trait probe asserts that error::Error is not Sync; Error is Sync, so the probe must not compile.",
     "autotrait": true,
-    "expect": ["autotrait"]
+    "expect": [
+      "autotrait"
+    ]
   },
   {
     "name": "identity-product-changed",
     "description": "A one-character edit to a temporary copy of src/budget.rs. The identity check must fail.",
-    "product_edit": {"path": "src/budget.rs", "old": "    pub const fn limit(&self) -> usize {\n        self.limit\n    }", "new": "    pub const fn limit(&self) -> usize {\n        self.limit\n     }"},
-    "expect": ["identity"]
+    "product_edit": {
+      "path": "src/budget.rs",
+      "old": "    pub const fn limit(&self) -> usize {\n        self.limit\n    }",
+      "new": "    pub const fn limit(&self) -> usize {\n        self.limit\n     }"
+    },
+    "expect": [
+      "identity"
+    ]
   }
 ]

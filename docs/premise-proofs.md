@@ -254,7 +254,8 @@ are acceptable as long as the built binaries do not change.
    non-ghost field, type, parameter or call).
 4. *Scope.* The rule permits the additions; it is not a basis. A premise
    proved with ghost state is reported under the basis its proof meets, and
-   the trusted specifications it needs are listed with the row.
+   the trusted specifications it needs are listed with the row. (Item 4 was
+   written by an earlier agent; confirmed by the owner on 2026-11-30.)
 
 Status: applied in `03819df` to the local ledger (unit 2, "Ledger proof with
 real ghost parameters"): cfg-only ghost parameters and arguments, `proof!`
@@ -294,6 +295,43 @@ byte-identical; the Verus specification was not added, because the ledger
 design stops at the two `Drop` impls (unit 2, "Ledger cell wrapper"). Step 2 (the Verus form over a vstd `PCell` with the
 ghost ledger as a cfg-only parameter) applied in `03819df` (unit 2, "Ledger
 proof with real ghost parameters"), byte-identical.
+
+### Pinned Drop model (approved by the owner on 2026-11-30)
+
+**`pinned-drop-model`.** Approved by the owner on 2026-11-30 ("해") for unit 2.
+A row has this basis when it is in a `Drop` body, or in the verified model of
+that body, and all three hold:
+
+1. the `Drop` body is the pinned text checked by `scripts/pinned_drop.py`
+   (SHA-256 pins of the `fn drop` item and of the model impl, and the two
+   bodies equal token for token once the `#[cfg(verus_keep_ghost)]`
+   arguments and `proof!` statements are removed);
+2. the model, with those token-identical statements, is verified under
+   `--no-cheating` (the direct target `local-budget`);
+3. the trusted fact, a compiler item ("the compiler, `core` and `alloc`
+   behave as documented"): Rust runs `drop` at most once per value, with its
+   fields intact, and not after `mem::forget`.
+
+The basis is reported under its own name and count; it is not merged into
+`direct-source` or any other basis, and it does not block completion. What it
+does not establish: the model's own `requires` (a ghost token of exactly the
+value's bytes held in the ledger) is a premise of whoever drops the value, as
+the `requires` of a `direct-source` function is a premise of its callers. A
+contract whose every product caller is verified on the product source or is
+such a `Drop` body (the wrapping site of `budget_numeric::credit`) also has
+this basis. Implemented in `scripts/premise_status.py` (`PINNED_DROP`,
+`check_verified_callers`, `check_row_bases`).
+
+**Row bases.** The certificate records a disposition per contract. A contract
+whose rows do not all meet one basis lists, in `premise_status.ROW_BASES`, the
+functions whose rows do (file, impl, function, basis); every other row of the
+contract keeps the contract's status, `premise-stated-not-proved`. A listed
+`direct-source` function must carry its own `verus_spec` under `verus_verify`
+with no `external`/`assume_specification` marker, a listed `pinned-drop-model`
+function must be a pinned `Drop` body or its verified model, and a row gets its
+basis only while the target `direct:local-budget` is in the verified set;
+`check_row_bases` refuses the table otherwise. Applied on 2026-11-30 to the
+four ledger contracts (unit 2, "Owner decisions of 2026-11-30").
 
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
@@ -4104,7 +4142,8 @@ second `Drop` impl, a changed body with an updated hash, and a changed pin.
   `scripts/verus_std_specs.py` to the Rust 1.95 declaration
   `pub const fn forget<T>(t: T)` and its documentation line "without running
   its destructor". `commit` and `retain` call it. It is an entry of the
-  existing checked kind, outside the product crate.
+  existing checked kind, outside the product crate. Approved by the owner on
+  2026-11-30.
 
 **Machine code.** Product files touched: `src/budget.rs`,
 `src/budget/ledger_cell.rs`, `src/budget/owned.rs` and the new
@@ -4324,3 +4363,102 @@ Apart from that stopped invocation nothing timed out.
    contracts of their own with the basis `trust-boundary` (item "public unsafe
    caller"), as in unit 9? `Box::from_raw_parts` and `Vec::from_raw_parts` are
    also called by the library.
+
+### Owner decisions of 2026-11-30
+
+The owner answered "해" ("do it") to five decisions:
+
+| # | Decision | Result |
+| --- | --- | --- |
+| 1 | Approve the no-postcondition `assume_specification` of `core::mem::forget` (`tools/direct-verus/std-specs.rs`, checked by `scripts/verus_std_specs.py`) | Recorded: approved by the owner on 2026-11-30, in the trusted-items list of "Ledger proof with real ghost parameters" and in the comment of the entry |
+| 2 | Reclassify the ledger rows; define a named basis for the hash-pinned `Drop` models | Done: the basis `pinned-drop-model` and the row bases are defined under "Pinned Drop model (approved by the owner on 2026-11-30)" in the rule section; rows and contracts below |
+| 3 | Update the VeriFast probe pins so that `tools/verifast/check.py` passes (both proofs) | Not passing. The capacity proof passes; the budget proof was ported to `LedgerCell` and the cfg-only ghost code and passes every check except VeriFast itself, which loses the value of a `LedgerCell` field when it rebuilds a struct value ([verifast.md](verification/verifast.md#port-to-the-ledger-cell-wrapper-2026-11-30-not-passing)) |
+| 4 | Keep rule F item 4 | Kept, marked as confirmed by the owner on 2026-11-30 |
+| 5 | The concurrent ledger by the same method | Stopped before any product change, at the correspondence of the product's `Relaxed` atomics to vstd's atomics ("Concurrent ledger by the same method" below) |
+
+**Rows moved (decision 2).** Per row, from `premise-stated-not-proved`:
+
+| Contract | Rows | Where | New basis |
+| --- | ---: | --- | --- |
+| `ledger_reserve` | 3 | `MemoryBudget::reserve` (the `available` store and the two `Reservation` fields) | `direct-source` (reported as `solver-and-source-connected`) |
+| `ledger_commit` | 3 | `Reservation::commit` (the `occupied` store and the two `Charge` fields) | `direct-source` |
+| `ledger_release` | 2 | `MemoryBudget::release` (the two stores) | `direct-source` |
+| `ledger_release` | 5 | the real-build `LedgerCell` bodies (`new`, `get`, `set`, two `Debug` bodies) | stay `premise-stated-not-proved`: the `Cell` form is not verified; the Verus build verifies its `PCell` form, and their correspondence is the trusted fact of the ledger cell wrapper |
+| `ledger_cancel` | 4 | the two `Drop` bodies and their two models | `pinned-drop-model` |
+
+Each `direct-source` function carries its own `verus_spec` under
+`verus_verify` and is verified by `local-budget` under `--no-cheating`; its
+`requires` (the ledger `wf` and, for `release`, a charge token of exactly
+`bytes`) remains a premise of its callers, which are the unverified
+`Accounting` and `OwnedBudget` forwarders and the `Drop` bodies; their rows are
+bound to other contracts and stay stated. The `pinned-drop-model` rows'
+model `requires` (a token of the value's bytes) is likewise a premise of
+whoever drops the value.
+
+Wrapping-site adapter contracts (bound in the wrapping-memory ledger of
+`scripts/verify_wrapping_memory.py`, not certificate rows): `reserved`
+(`budget_numeric::pending`), `reserve` (`budget_numeric::reserve`) and
+`release` (`budget_numeric::retire`) moved to `verified-caller`: their only
+product callers are `MemoryBudget::reserved`, `::reserve` and `::release`.
+`commit` and `cancel` (the one wrapping site of `budget_numeric::credit`)
+moved to `pinned-drop-model`: the callers are `MemoryBudget::release`,
+`Reservation::commit`, the `Reservation` `Drop` body (through its pinned
+model) and the model itself. `premise_status.check_verified_callers` pins
+this call set (every `budget_numeric::` call in `src/`, by impl and function)
+and refuses a new caller, a caller without its `verus_spec`, a changed pinned
+`Drop`, a call outside `src/budget.rs`, or a contract whose basis its callers
+do not meet. The wrapping-memory ledger now reports 30 established, 1
+pinned-drop-model and 22 stated calls (26 established and 27 stated before).
+
+Not moved: `kani:budget::panic_proofs::reservation_and_commit_preserve_every_valid_state`
+(a separate Kani proof assuming the invariant on entry, its caller
+`OwnedBudget::reserve` passes fabricated tokens), the four credit contracts
+(they need the storage owner's retained charge) and
+`concurrent_commit_preserves_tokens` (decision 5).
+
+Tests (`scripts/test_verify.py`, `LedgerBasisTests`): the moved rows and the
+rows that stay; nothing moves without the `local-budget` target or without a
+site; the `budget_numeric` bases and the wrapping-memory premises; refused
+defects: a new unverified caller of `retire`, a removed `verus_spec` on
+`MemoryBudget::reserve`, a changed `Reservation` `Drop` body, a call outside
+`src/budget.rs`, a verified-caller contract whose callee gains a pinned
+caller, a verified-caller contract on `credit`, a row basis on a contract that
+is not stated by default, and a `pinned-drop-model` row on `Charge::retain`.
+
+**Certificate counts.** From the certificate's own `obligations` and
+`obligation_counts` (local `target/verification/i16/unit2/dec/counts2.py`)
+over a fresh `owner-protocol` stage (`verify_owner_protocol.py --mutations`,
+exit 0, 25 min 6 s, which also reruns `verify_wrapping_memory.py`), a fresh
+run of all 33 direct Verus targets, and the other area summaries on disk from
+the `433ac6c` runs (their sources are unchanged; they were not rerun). The
+earlier column is the `433ac6c` premise table over the same rows:
+
+| Disposition | `433ac6c` | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 109 | 117 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| pinned-drop-model | (none) | 4 |
+| premise-stated-not-proved | 987 | 975 |
+| unproved | 0 | 0 |
+| total | 1,188 | 1,188 |
+
+The full campaign was not run; its known failure (the mutation controls of
+`hash-set`, `binary-heap` and `deque`, where `cargo` fails while asking
+`rustc` for target information inside a mutation copy; it reproduces on
+`235afee`) is unchanged and those three mutation runs are not passes. The
+certificate stays incomplete.
+
+**Checks** (2026-11-30; no `src/` file changed in decisions 1 to 4, so the
+machine-code identity check does not apply):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/test_verify.py` | 85 tests, OK, 3 min 17 s |
+| `bash scripts/verify.sh` (quick) | PASS, 4 min 5 s |
+| `cargo test --locked --offline` (default) | 450 passed, 0 failed |
+| `scripts/verify_direct_verus.py`, all 33 targets, each with `--no-cheating` | PASS, `local-budget` 330 verified, 6 min 15 s |
+| `scripts/verify_owner_protocol.py --mutations` | exit 0, 25 min 6 s; the wrapping-memory ledger 30 established, 1 pinned-drop-model, 22 stated |
+| `python3 tools/verifast/check.py` (both proofs) | exit 1: setup and the 9 capacity checks pass; budget: 9 checks pass (assemble, identity, strip, inventory, trusted lemmas, MIR, auto-trait, refinement, controls), VeriFast fails; 31 s |

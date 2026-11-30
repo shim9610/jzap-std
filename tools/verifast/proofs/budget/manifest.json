@@ -90,7 +90,7 @@
     {
       "path": "budget.rs",
       "product": "src/budget.rs",
-      "product_sha256": "f6cfaf2806bf5e31b9ec0468ee2dfbd43f3d5ff56222bae81b0f0a1c084fd9b6",
+      "product_sha256": "ab220c1f12e0b9cff8adb05e8d29f13304ea777bf5fa68ceb11afb1bb149dca2",
       "original": {
         "kind": "product-drop-lines",
         "drop": [
@@ -128,94 +128,126 @@
           },
           {
             "lines": [
-              128,
-              131
+              20,
+              25
+            ],
+            "sha256": "c4b55f5ce28a518dff895c325731a6f3c064408c798c2f64ee2a267c9b5f0409",
+            "reason": "cfg(verus_keep_ghost) items (rule F): the ledger_ghost module and its imports; compiled only in the Verus build"
+          },
+          {
+            "lines": [
+              294,
+              359
+            ],
+            "sha256": "69f5bc371bca6ef6fa51a82f13c8fdceb64f1ef735f1124df95edfef2355f856",
+            "reason": "cfg(verus_keep_ghost) verus! block (rule F): the ledger predicate, token relations and spec accessors; compiled only in the Verus build"
+          },
+          {
+            "lines": [
+              365,
+              398
+            ],
+            "sha256": "531bdefe2be265ef8f05cc872fa479491aa1b12f9e803b6d989dc89e47de2934",
+            "reason": "cfg(verus_keep_ghost) model of the Reservation Drop body (rule F; pinned by scripts/pinned_drop.py); compiled only in the Verus build"
+          },
+          {
+            "lines": [
+              399,
+              418
+            ],
+            "sha256": "0beda77802ef1ff9c8e767a55261fbc16dfef81dbc97f88012575a7d7d82a02f",
+            "reason": "cfg(verus_keep_ghost) model of the Charge Drop body (rule F; pinned by scripts/pinned_drop.py); compiled only in the Verus build"
+          },
+          {
+            "lines": [
+              430,
+              433
             ],
             "sha256": "7c5da17c269bd73c9d6d761637d6b4a436d078dffca6cd8ba54e128dc496c523",
             "reason": "Sealed impls for OwnedBudget and OwnedConcurrentBudget (owned module cut)"
           },
           {
             "lines": [
-              133,
-              134
+              435,
+              436
             ],
             "sha256": "acde3c51df200801eeb2693d98b7e787b8aaba51d1f2478407007f34faf6a22a",
             "reason": "Sealed impl for ConcurrentBudget (concurrent module cut)"
           },
           {
             "lines": [
-              185,
-              186
+              487,
+              488
             ],
             "sha256": "1b39f5bef595ce41942462f5eafbe115ad7b99dca803e2e4cdc31ae33d3c57e3",
             "reason": "Accounting::Concurrent variant"
           },
           {
             "lines": [
-              197,
-              198
+              499,
+              500
             ],
             "sha256": "63969238225818712ac15b1f1445a167c6c1264fd039197ea5b6d67776b1769e",
             "reason": "same_domain arm for Accounting::Concurrent"
           },
           {
             "lines": [
-              213,
-              216
+              521,
+              524
             ],
             "sha256": "5ebaff135c440e2d1f762127c302e8f63c8221ad8f5d8dacb015b8ee4f74e88a",
             "reason": "Accounting::reserve arm for Accounting::Concurrent"
           },
           {
             "lines": [
-              224,
-              225
+              538,
+              539
             ],
             "sha256": "1c42b709a78c8e4fc08ba78b763d84f7365224d66a139db7364b88b4b84fcba4",
             "reason": "Accounting::release arm for Accounting::Concurrent"
           },
           {
             "lines": [
-              232,
-              233
+              546,
+              547
             ],
             "sha256": "de6ad6eeddea169276b3f9030e3ce1b352b3387248b5f631fd37aaa1c472a48f",
             "reason": "AccountingReservation::Concurrent variant"
           },
           {
             "lines": [
-              241,
-              242
+              562,
+              563
             ],
             "sha256": "c4c1a7cb5f182d4d5ff1fd6e9025c93ccebdd4aee803e0cfb42f4394b2c7f510",
             "reason": "AccountingReservation::commit arm for Concurrent"
           },
           {
             "lines": [
-              249,
-              250
+              570,
+              571
             ],
             "sha256": "a1e558af56686403c8054631a110c90176d39cf2cb0066c66b84b870496fa5d5",
             "reason": "AccountingCharge::Concurrent variant"
           },
           {
             "lines": [
-              258,
-              259
+              579,
+              580
             ],
             "sha256": "c676fea5c25f65eb0a4ef9375515ee0cb6efdfdd04381c8fe0804d96b05e0fab",
             "reason": "AccountingCharge::retain arm for Concurrent"
           },
           {
             "lines": [
-              263,
-              269
+              584,
+              590
             ],
             "sha256": "ba51221fee46b11969f9f25f0d0b80c4d71987d5a157527faae33dc51231b93d",
             "reason": "AllocationPolicy for ConcurrentBudget"
           }
         ],
-        "note": "Every dropped range starts with a #[cfg(..)] attribute; the kept items are those the product compiles for a target without pointer atomics, without the owned module."
+        "note": "Every dropped range starts with a #[cfg(..)] attribute; the kept items are those the product compiles for a target without pointer atomics, without the owned module and without the Verus cfg (verus_keep_ghost). The cfg-only ghost parameters, arguments and proof! statements inside the kept functions stay in the text and are compiled out by rustc (no verus_keep_ghost in rustc_args)."
       },
       "desugar": [
         {
@@ -238,27 +270,104 @@
         "over": "desugared side of src/budget.rs",
         "edits": [
           {
-            "old": "pub fn reserve(&self, bytes: usize) -> Result<Reservation<'_>, Error> {",
-            "new": "pub fn reserve<'a>(&'a self, bytes: usize) -> Result<Reservation<'a>, Error> {",
+            "old": "    pub fn reserve(\n        &self,",
+            "new": "    pub fn reserve<'a>(\n        &'a self,",
             "reason": "names the elided lifetime, which the safety proof needs"
           },
           {
-            "old": "pub(crate) fn release(&self, bytes: usize) {",
-            "new": "pub(crate) unsafe fn release(&self, bytes: usize) {",
+            "old": "    ) -> Result<Reservation<'_>, Error> {",
+            "new": "    ) -> Result<Reservation<'a>, Error> {",
+            "reason": "names the elided lifetime (result type)"
+          },
+          {
+            "old": "    pub(crate) fn release(\n        &self,",
+            "new": "    pub(crate) unsafe fn release(\n        &self,",
             "reason": "VeriFast checks every safe function against its semantic type; the bare-count release is correct only when the caller holds a charge of exactly `bytes` in this ledger, which its type cannot express. As an unsafe function it gets that precondition (Charge_valid) and every verified caller must establish it"
           },
           {
-            "old": "        self.budget.release(self.bytes);\n",
-            "new": "        unsafe { self.budget.release(self.bytes) };\n",
+            "old": "        self.budget.release(\n            self.bytes,\n            #[cfg(verus_keep_ghost)]\n            &mut Tracked::assume_new(),\n            #[cfg(verus_keep_ghost)]\n            Tracked::assume_new(),\n        );\n",
+            "new": "        unsafe {\n            self.budget.release(\n                self.bytes,\n                #[cfg(verus_keep_ghost)]\n                &mut Tracked::assume_new(),\n                #[cfg(verus_keep_ghost)]\n                Tracked::assume_new(),\n            )\n        };\n",
             "reason": "Charge::drop calls the now unsafe release"
           },
           {
-            "old": "            Self::Local(b) => b.release(bytes),",
-            "new": "            Self::Local(b) => unsafe { b.release(bytes) },",
+            "old": "            Self::Local(b) => b.release(\n                bytes,\n                #[cfg(verus_keep_ghost)]\n                &mut Tracked::assume_new(),\n                #[cfg(verus_keep_ghost)]\n                Tracked::assume_new(),\n            ),\n",
+            "new": "            Self::Local(b) => unsafe {\n                b.release(\n                    bytes,\n                    #[cfg(verus_keep_ghost)]\n                    &mut Tracked::assume_new(),\n                    #[cfg(verus_keep_ghost)]\n                    Tracked::assume_new(),\n                )\n            },\n",
             "reason": "Accounting::release calls the now unsafe release; Accounting::release itself stays safe and is not verified"
+          },
+          {
+            "old": "    pub fn occupied(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {\n        self.occupied.get(\n            #[cfg(verus_keep_ghost)]\n            g,\n        )\n    }",
+            "new": "    pub fn occupied(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {\n        unsafe {\n            self.occupied.get(\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        }\n    }",
+            "reason": "the call of LedgerCell::get, unsafe on the verified side, in an unsafe block"
+          },
+          {
+            "old": "        let available = self.available.get(\n            #[cfg(verus_keep_ghost)]\n            g,\n        );\n        budget_numeric::pending(\n            self.limit,\n            self.occupied.get(\n                #[cfg(verus_keep_ghost)]\n                g,\n            ),\n            available,\n        )\n",
+            "new": "        let available = unsafe {\n            self.available.get(\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        };\n        budget_numeric::pending(\n            self.limit,\n            unsafe {\n                self.occupied.get(\n                    #[cfg(verus_keep_ghost)]\n                    g,\n                )\n            },\n            available,\n        )\n",
+            "reason": "the two calls of LedgerCell::get in MemoryBudget::reserved, in unsafe blocks"
+          },
+          {
+            "old": "    pub fn available(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {\n        self.available.get(\n            #[cfg(verus_keep_ghost)]\n            g,\n        )\n    }",
+            "new": "    pub fn available(&self, #[cfg(verus_keep_ghost)] g: &Tracked<LedgerGhost>) -> usize {\n        unsafe {\n            self.available.get(\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        }\n    }",
+            "reason": "the call of LedgerCell::get in MemoryBudget::available, in an unsafe block"
+          },
+          {
+            "old": "        self.available.set(\n            available,\n            #[cfg(verus_keep_ghost)]\n            g,\n        );\n",
+            "new": "        unsafe {\n            self.available.set(\n                available,\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        };\n",
+            "reason": "the call of LedgerCell::set in MemoryBudget::reserve, in an unsafe block"
+          },
+          {
+            "old": "        self.budget.occupied.set(\n            budget_numeric::credit(\n                self.budget.occupied.get(\n                    #[cfg(verus_keep_ghost)]\n                    g,\n                ),\n                bytes,\n            ),\n            #[cfg(verus_keep_ghost)]\n            g,\n        );\n",
+            "new": "        unsafe {\n            self.budget.occupied.set(\n                budget_numeric::credit(\n                    self.budget.occupied.get(\n                        #[cfg(verus_keep_ghost)]\n                        g,\n                    ),\n                    bytes,\n                ),\n                #[cfg(verus_keep_ghost)]\n                g,\n            )\n        };\n",
+            "reason": "the calls of LedgerCell::get and ::set in Reservation::commit, in an unsafe block"
+          },
+          {
+            "old": "        self.budget.available.set(\n            budget_numeric::credit(\n                self.budget.available.get(\n                    #[cfg(verus_keep_ghost)]\n                    &Tracked::assume_new(),\n                ),\n                self.bytes,\n            ),\n            #[cfg(verus_keep_ghost)]\n            &mut Tracked::assume_new(),\n        );\n",
+            "new": "        unsafe {\n            self.budget.available.set(\n                budget_numeric::credit(\n                    self.budget.available.get(\n                        #[cfg(verus_keep_ghost)]\n                        &Tracked::assume_new(),\n                    ),\n                    self.bytes,\n                ),\n                #[cfg(verus_keep_ghost)]\n                &mut Tracked::assume_new(),\n            )\n        };\n",
+            "reason": "the calls of LedgerCell::get and ::set in Drop for Reservation, in an unsafe block"
           }
         ],
-        "reason": "Structural rewrite listed in `edits`; check.py checks that the verified side, with VeriFast comments removed, equals the desugared side with these edits, token for token. The refinement checker connects the desugared side to the verified side (its known limits: unwind paths and storage liveness are not compared)."
+        "reason": "Structural rewrite listed in `edits`; check.py checks that the verified side, with VeriFast comments removed, equals the desugared side with these edits, token for token. The refinement checker connects the desugared side to the verified side (its known limits: unwind paths and storage liveness are not compared). In MemoryBudget::release the calls of the unsafe LedgerCell methods need no block: release is an unsafe fn on the verified side."
+      }
+    },
+    {
+      "path": "budget/ledger_cell.rs",
+      "product": "src/budget/ledger_cell.rs",
+      "product_sha256": "917975bd1dcaccdf3f3b928483ad86aca97c8ef1becb05d8dda926ac0d2816a2",
+      "original": {
+        "kind": "product-drop-lines",
+        "drop": [
+          {
+            "lines": [
+              41,
+              85
+            ],
+            "sha256": "664f29bd36914d2784e67c0a4a9dfc87c98baf5064a7fad067c029219a3311fa",
+            "reason": "cfg(verus_keep_ghost) form of LedgerCell over vstd PCell (ledger cell wrapper, Verus build only) and its Debug impl"
+          }
+        ],
+        "note": "The dropped range starts with a #[cfg(..)] attribute; the kept items are the real-build LedgerCell over Cell<usize>."
+      },
+      "verified": {
+        "kind": "rewrite",
+        "stored": "verified/budget/ledger_cell.rs",
+        "over": "src/budget/ledger_cell.rs (kept part)",
+        "edits": [
+          {
+            "old": "    pub(super) fn get(&self) -> usize {",
+            "new": "    pub(super) unsafe fn get(&self) -> usize {",
+            "reason": "VeriFast checks every safe function against its semantic type; get reads the word only with a points-to of the cell, which its type cannot express. As an unsafe function it gets that precondition and every verified caller must establish it"
+          },
+          {
+            "old": "    pub(super) fn set(&self, value: usize) {",
+            "new": "    pub(super) unsafe fn set(&self, value: usize) {",
+            "reason": "as for get: set writes the word only with the points-to of the cell"
+          },
+          {
+            "old": "        self.0.get()\n",
+            "new": "        let r = self.0.get();\n        r\n",
+            "reason": "binds the result so that the ghost close of the cell's points-to can follow the call; the refinement checker connects it"
+          }
+        ],
+        "reason": "Structural rewrite listed in `edits` (get and set unsafe; the tail call of get bound so that a ghost close can follow it); new stays safe with a safety proof. The refinement checker connects the original side to the verified side."
       }
     },
     {
@@ -581,22 +690,25 @@
       "file": "budget.rs",
       "name": "occupied",
       "count": 1,
-      "class": "verified",
-      "vf_name": "budget::MemoryBudget::occupied"
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::MemoryBudget::occupied",
+      "note": "calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
     },
     {
       "file": "budget.rs",
       "name": "reserved",
       "count": 1,
-      "class": "verified",
-      "vf_name": "budget::MemoryBudget::reserved"
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::MemoryBudget::reserved",
+      "note": "calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
     },
     {
       "file": "budget.rs",
       "name": "available",
       "count": 1,
-      "class": "verified",
-      "vf_name": "budget::MemoryBudget::available"
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::MemoryBudget::available",
+      "note": "calls of the unsafe LedgerCell::get in unsafe blocks (edit)"
     },
     {
       "file": "budget.rs",
@@ -604,7 +716,7 @@
       "count": 1,
       "class": "verified-rewrite-refined",
       "vf_name": "budget::MemoryBudget::reserve",
-      "note": "lifetime named (edit)"
+      "note": "lifetime named (edit); LedgerCell::set in an unsafe block (edit)"
     },
     {
       "file": "budget.rs",
@@ -632,8 +744,9 @@
       "file": "budget.rs",
       "name": "commit",
       "count": 1,
-      "class": "verified",
-      "vf_name": "budget::Reservation::<'a>::commit"
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::Reservation::<'a>::commit",
+      "note": "calls of LedgerCell::get and ::set in an unsafe block (edit)"
     },
     {
       "file": "budget.rs",
@@ -648,7 +761,7 @@
       "count": 1,
       "class": "verified-rewrite-refined",
       "vf_name": "budget::<budget::Reservation<'a> as core::ops::Drop>::drop",
-      "note": "Drop for Reservation (cancel); impl header desugared (MIR-checked)"
+      "note": "Drop for Reservation (cancel); impl header desugared (MIR-checked); LedgerCell calls in an unsafe block (edit)"
     },
     {
       "file": "budget.rs",
@@ -698,8 +811,38 @@
       "name": "is_metered",
       "count": 1,
       "class": "skipped-specless"
+    },
+    {
+      "file": "budget/ledger_cell.rs",
+      "name": "new",
+      "count": 1,
+      "class": "verified",
+      "vf_name": "budget::ledger_cell::LedgerCell::new"
+    },
+    {
+      "file": "budget/ledger_cell.rs",
+      "name": "get",
+      "count": 1,
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::ledger_cell::LedgerCell::get",
+      "note": "unsafe on the verified side (edit); precondition: a points-to of the cell"
+    },
+    {
+      "file": "budget/ledger_cell.rs",
+      "name": "set",
+      "count": 1,
+      "class": "verified-rewrite-refined",
+      "vf_name": "budget::ledger_cell::LedgerCell::set",
+      "note": "unsafe on the verified side (edit); precondition: the points-to of the cell"
+    },
+    {
+      "file": "budget/ledger_cell.rs",
+      "name": "fmt",
+      "count": 1,
+      "class": "skipped-specless",
+      "note": "Debug impl (prints the inner Cell)"
     }
   ],
-  "derived_not_checked": "Derived impls (Debug of MemoryBudget, Clone/Copy/Debug of Budget, Unmetered and Accounting, and the derives of the arithmetic and error types) are not specified and not checked.",
+  "derived_not_checked": "Derived impls (Debug of MemoryBudget, the hand-written Debug of LedgerCell, Clone/Copy/Debug of Budget, Unmetered and Accounting, and the derives of the arithmetic and error types) are not specified and not checked.",
   "trusted_lemmas": []
 }

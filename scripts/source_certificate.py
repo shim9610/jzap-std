@@ -6,10 +6,11 @@ final-link inventory. A symbol name, hash or finite memory test alone is never
 accepted as a numeric/guard certificate. Payload/provenance remain the explicitly
 agreed compiler/Miri/unsafe-caller verification boundary.
 
-Each source obligation has one of five dispositions (premise_status.py):
+Each source obligation has one disposition of premise_status.DISPOSITIONS:
 solver-and-source-connected (verified contract, premise established),
 instantiated-kani and trust-boundary (the two bases approved on 2026-11-26,
-reported under their own names), premise-stated-not-proved (verified
+reported under their own names), the rule A/C forms of instantiated-kani,
+pinned-drop-model (approved on 2026-11-30), premise-stated-not-proved (verified
 contract, premise only stated) and unproved (no verified contract).
 Completion requires no premise-stated-not-proved and no unproved row.
 """
@@ -18,8 +19,8 @@ from pathlib import Path
 
 from certificate_artifacts import collect, digest, identity, publish
 from link_call_graph import PAIR_WINDOW_PATH, is_pair_window_edge
-from premise_status import (DISPOSITIONS, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, TRUSTED, UNPROVED,
-                            check_instantiated, disposition, verified_function_names)
+from premise_status import (DISPOSITIONS, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, PINNED_DROP, STATED_NOT_PROVED, TRUSTED, UNPROVED,
+                            check_instantiated, check_row_bases, check_verified_callers, disposition, verified_function_names)
 
 ROOT=Path(__file__).resolve().parents[1]
 PROFILES='release,release-lto,release-checked,debug'
@@ -321,10 +322,14 @@ def obligations(owner,string,areas,verified,lookup_source,closure=None,root=ROOT
     following=re.search(r'\n\s*(?:pub(?:\([^)]*\))?\s+)?fn\s',body)
     assert BPLUS_ANCESTOR['expression'] in body[:following.start() if following else len(body)],('B+ ancestor read moved',BPLUS_ANCESTOR)
     rows.append((dict(BPLUS_ANCESTOR),'lookup_path_read','initialized-ancestor-prefix'))
-    result=[dict(site=site,contract=contract,role=role,disposition=disposition(contract,verified,closure))
+    result=[dict(site=site,contract=contract,role=role,disposition=disposition(contract,verified,closure,site))
             for site,contract,role in rows]
     if any(row['disposition'] in (INSTANTIATED,INSTANTIATED_LOCAL,INSTANTIATED_TRUST,TRUSTED) for row in result):
         check_instantiated(root,closure,[(row['site'],row['contract']) for row in result],verified)
+    # Row bases and pinned-drop-model (issue #16 unit 2, owner decisions of
+    # 2026-11-30) are refused unless their functions meet them.
+    check_row_bases(root,[(row['site'],row['contract']) for row in result],verified)
+    if any(row['disposition']==PINNED_DROP for row in result):check_verified_callers(root)
     return result
 
 
@@ -600,9 +605,13 @@ def main():
     instantiations=check_instantiated(ROOT,closure,verified=verified)
     source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
     counts=obligation_counts(source_obligations)
+    # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.
+    from premise_status import PINNED_DROP_FACT
+    row_bases=dict(rows=check_row_bases(ROOT,[(row['site'],row['contract']) for row in source_obligations],verified),
+                   budget_numeric_callers=check_verified_callers(ROOT),pinned_drop_model=PINNED_DROP_FACT)
     # A row whose premise is only stated is open: the certificate is complete
     # only when no row is premise-stated-not-proved or unproved. Rows of the
-    # two approved bases do not block and are reported under their own names.
+    # approved named bases do not block and are reported under their own names.
     open_source=counts[UNPROVED]+counts[STATED_NOT_PROVED]
     unproved_edges=sum(b['disposition'] not in ('guard-unreachable-under-verified-source-contracts','no-unproved-library-originating-edge') for b in branches+forward)
     full_profiles=set(args.profiles.split(','))=={'release','release-lto','release-checked','debug'}
@@ -611,9 +620,10 @@ def main():
     report=dict(complete=complete,status='pass' if complete else 'development-only',
         source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
-        source_obligation_counts=counts,owner_closure=closure,instantiations=instantiations,
+        source_obligation_counts=counts,owner_closure=closure,instantiations=instantiations,row_bases=row_bases,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
-            'and zero unproved link edges; instantiated-kani and trust-boundary rows are reported under their own '
+            'and zero unproved link edges; instantiated-kani, instantiated-kani+local, instantiated-kani+trust, '
+            'trust-boundary and pinned-drop-model rows are reported under their own '
             'names and counts and do not block',
         steps=steps,reused_models=args.reuse_models,bplus=bplus,
         campaign=dict(started_ns=started,invocations=invocations,actions=context),
@@ -624,6 +634,8 @@ def main():
           f'source obligations: '+', '.join(f'{counts[name]} {name}' for name in DISPOSITIONS)+f'; complete={complete}',flush=True)
     for contract,listed in instantiations.items():
         print(f'{INSTANTIATED} {contract}: '+'; '.join(listed),flush=True)
+    for contract,used in row_bases['rows'].items():
+        print(f'row basis {contract}: '+', '.join(f'{n} {basis}' for basis,n in sorted(used.items())),flush=True)
     return int(not complete)
 
 

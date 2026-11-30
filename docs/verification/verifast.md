@@ -11,7 +11,8 @@ Two subset crates are checked: `capacity` (this section up to
 `budget`, the issue #16 unit 2 probe of the local budget ledger
 ([Budget ledger probe](#budget-ledger-probe-issue-16-unit-2)). The budget
 probe is work in progress: its first step verified, its second step stopped
-at a VeriFast limitation.
+at a VeriFast limitation, and since the ledger cell wrapper its port does not
+pass (see [Port to the ledger cell wrapper](#port-to-the-ledger-cell-wrapper-2026-11-30-not-passing)).
 
 VeriFast is a verification tool dependency only. It is downloaded to a cache
 outside the repository; the product crate, its manifest, lock file and build
@@ -425,6 +426,48 @@ the `ConcurrentBudget` share-predicate limitation above.
 wall (cached archive, fresh unpack): MIR comparison 0.4 s, auto-trait probe
 0.1 s, VeriFast 633 statements 1.1 s, refinement checker 1.2 s, 8 of 8
 controls rejected. The run of both proofs is under [Reproduce](#reproduce).
+
+### Port to the ledger cell wrapper (2026-11-30): not passing
+
+Owner decision 3 of 2026-11-30: update the pins so that
+`python3 tools/verifast/check.py` passes again. The pins could not simply be
+renewed: since `fff97e3` the two ledger words are `LedgerCell` values (a
+crate-private `repr(transparent)` wrapper of `Cell<usize>` in the new file
+`src/budget/ledger_cell.rs`) and since `03819df` `src/budget.rs` holds
+cfg-only ghost parameters, arguments, `proof!` statements, a `verus!` block
+and the two `Drop` models. The proof was ported under the existing manifest
+kinds:
+
+| Change | Kind |
+| --- | --- |
+| `src/budget.rs`: new sha256; 19 dropped ranges (the 15 earlier ones at their new lines, and four new ones: the cfg(verus_keep_ghost) module and imports, the `verus!` block and the two `Drop` models) | `product-drop-lines` |
+| `src/budget.rs`, verified side: 11 edits (the 4 earlier ones re-anchored as 5, the lifetime edit of `reserve` now in two parts; 6 new ones that put the calls of the then unsafe `LedgerCell::get`/`set` into `unsafe` blocks in `occupied`, `reserved`, `available`, `reserve`, `commit` and the `Reservation` `Drop`; in `release`, an `unsafe fn` on the verified side, the calls need no block) | `rewrite` with `edits` |
+| `src/budget/ledger_cell.rs`: new module of the subset; its cfg(verus_keep_ghost) tail (lines 41 to 85) dropped; verified side with 3 edits (`get` and `set` `unsafe`, the tail call of `get` bound to a local so that a ghost close can follow it) | `product-drop-lines`, `rewrite` with `edits` |
+| Annotations: `Cell_value(x)` of a word became `Cell_value(x.0)`; `init_ref_Cell` of a word became the proved lemma `ledger_cell::init_ref_LedgerCell`; `LedgerCell` gets `own = true` and the proved lemma `LedgerCell_drop`; specifications of `LedgerCell::new`/`get`/`set` | annotations |
+| Inventory (4 new functions), three controls re-anchored | manifest, `controls.json` |
+
+No check was weakened and no trusted item was added. Result
+(`check.py --proof budget`, local `target/verification/i16/unit2/dec/vf-b6`):
+assemble, identity, strip, inventory, trusted-lemmas, MIR comparison,
+auto-trait probe and the refinement checker pass; **VeriFast fails**, so the
+budget proof does not pass and `check.py` exits 1 (the capacity proof passes).
+The controls are reported as rejected, but the three VeriFast controls are
+rejected only because VeriFast already fails on the unchanged crate, so they
+show nothing.
+
+The blocker is in VeriFast 26.10's handling of a struct field whose type is a
+struct holding an opaque `Cell`: once the points-to chunk of a `MemoryBudget`
+place is split into field chunks and rebuilt (at the return of the struct
+literal in `MemoryBudget::new`, and in `MemoryBudget_share_full`), the rebuilt
+`LedgerCell` value `mk_LedgerCell(c)` is no longer related to the value the
+proof knew (`Cannot prove Cell_value(LedgerCell_0(MemoryBudget_occupied(result))) = 0`;
+`No matching heap chunks: MemoryBudget_ledger(.., Cell_value(LedgerCell_0(mk_LedgerCell(c10))), ..)`).
+A local assertion right after the same struct literal succeeds; only the
+rebuilt value loses it. Minimal probes are local under
+`target/verification/i16/unit2/dec/vf/` (`mini`, `mini2`, `exp` to `exp4`).
+Making `MemoryBudget::new` unsafe without its value postcondition would get
+past the first error, but that drops the proof that a new budget's ledger
+balances, so it was not done.
 
 ### Effort to extend, and the owner decision
 

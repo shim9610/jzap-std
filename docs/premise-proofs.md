@@ -431,7 +431,8 @@ own boundary (its model of `core`, CBMC). It is not a solver proof for every
 **`pinned-ownership-induction`.** Approved by the owner on 2026-11-30 for the
 charge-ownership premise; conditions (b) and (c), the trusted facts and the
 completion effect revised by the owner on 2026-11-30 (unit 2, "Charge
-ownership: owner decisions of 2026-11-30, third set"). The basis covers the
+ownership: owner decisions of 2026-11-30, third set", and the fourth set on
+the completion effect). The basis covers the
 charge-ownership premise of the four credit contracts of unit 2
 (`allocation_credit`, `reallocation_credit`, `released_credit`,
 `transferred_credit`). It is reported under its own name and count and is
@@ -593,38 +594,44 @@ accounting: its harness fails); (4) a release of a different byte count
 (a release made against another accounting: its harness fails); (6) a
 harness with a `kani::assume` narrowing its inputs (refused).
 
-**Trusted and stated with every such row** (exactly these):
+**What a row relies on, and completion (owner decision of 2026-11-30,
+fourth set).** A row of this basis does not block completion only if
+everything it relies on is either guaranteed by Rust itself or proved:
 
-1. compiler items ("the compiler, `core` and `alloc` behave as documented"):
-   Rust move semantics (a value of a type that is not `Copy` is moved, not
-   duplicated, by safe code, and a moved-from value is not dropped); `drop`
-   runs at most once per value, with its fields intact, and not after
-   `mem::forget` or inside `ManuallyDrop`; private fields are written only
-   inside their module, so the scanner's file set holds every writer;
-2. the projection `tools/memory-proof/owner-credit.verus.rs` (with
-   `shared.verus.rs`) for the ledger sum: it proves that a credit created by
-   `allocation_credit` is owned, survives other owners' transitions
-   (`preserved_credit`, `release_other_owner`), is kept by
-   `transferred_credit` for the same policy and bytes, and is removed
-   exactly by `released_credit`; that its `Ledger` and key stand for the
-   product ledger and one live owner is a projection, not a proof on the
-   product source;
-3. the already-reported bases it rests on: `instantiated-kani@method` (the
-   real-build `LedgerCell` over every `usize`, and (c) for the two owning
-   policies; Kani's own boundary, its model of `core` and CBMC, is the
-   boundary of that basis and of the harnesses of (b)) and
-   `relaxed-projection` (the concurrent ledger word).
+1. guaranteed by Rust itself (compiler items, "the compiler, `core` and
+   `alloc` behave as documented"): move semantics (a value of a type that is
+   not `Copy` is moved, not duplicated, by safe code, and a moved-from value
+   is not dropped); `drop` runs at most once per value, with its fields
+   intact, and not after `mem::forget` or inside `ManuallyDrop`; private
+   fields are written only inside their module, so the scanner's file set
+   holds every writer;
+2. proved: the ledger sum by the direct product-source Verus targets
+   `local-budget` and `concurrent-budget` under `--no-cheating` (the ledger
+   word equals the sum of the live reservation and charge tokens and is at
+   most the limit; `reserve`, `commit`, `release` and `storage::deallocate`
+   with their token `requires`); the actual-Rust Kani harnesses of (b) and
+   (c) under the approved bases, with their own boundary (Kani's model of
+   `core` and CBMC); the real-build `LedgerCell` by `instantiated-kani@method`;
+   and, for the concurrent ledger word, the approved basis
+   `relaxed-projection`.
 
-Limits stated with the rows (not trusted facts): the writer-site induction
-of (a) and (b) is over the pinned source text and the scanner's channels,
-not MIR; the Kani harnesses of (b) cover the listed instantiations only and
-are not a solver proof for every `T` or every policy value.
+The writer sets of (a) and (b) are pinned by the same scanner mechanism that
+the existing `instantiated-kani` owner closure uses (the inventory of
+`scripts/caller_bindings.py`, read as in `scripts/owner_closure.py`, with
+sha256 pins of the mapped items); it is used as that mechanism, with its
+stated channel limits (pinned source text and the scanner's channels, not
+MIR). The Kani harnesses of (b) cover the listed instantiations only and are
+not a solver proof for every `T` or every policy value; the instantiations are
+listed with each row.
 
-**Completion effect: pending owner decision.** The certificate reports the
-rows of this basis under its own name and count. Whether they block
-completion is not decided by the owner; until it is, the certificate counts
-them as open (`complete` stays false while one exists). How completion is
-computed for every other basis is unchanged.
+The projection `tools/memory-proof/owner-credit.verus.rs` is not used to
+justify a row: the ledger sum is cited from the direct targets above. A row
+that still needs the projection, or any other check that is not proved (a
+check by text pattern alone, outside the scanner mechanism above), does not
+get the basis and stays `premise-stated-not-proved`, which blocks completion;
+there is no separate non-blocking class for such rows. Rows that get the
+basis are reported under its own name and count and do not block
+completion. How completion is computed for every other basis is unchanged.
 
 Every other row is `premise-stated-not-proved` and keeps the certificate
 incomplete. Baseline at `c9c61b7`, from the binding lists without solvers:
@@ -5617,8 +5624,17 @@ After the stop of step A the owner decided on 2026-11-30:
 | 1 | Condition (c), policy determinism, is proved by actual-Rust Kani on the real `OwnedBudget::budget` and `OwnedConcurrentBudget::budget` (`src/budget/owned.rs`; both types are non-generic): two calls on one value return the same ledger (`core::ptr::eq` on the returned references; the same `Accounting` variant and the same pointer). The basis `instantiated-kani@method` is extended to admit exactly these two methods (specification pinned, harness names pinned, a body-mutation control detected), in the same way as the `LedgerCell` rows. The simple policies (`Budget`, `Unmetered`, `ConcurrentBudget`, `&P` of these) get the same fact from Kani harnesses too, if cheap; otherwise they are listed as not covered | Rule text revised ("Per-method instantiated Kani", "Pinned ownership induction" (c)); implementation in step 2 below |
 | 2 | Condition (b), the token part, is not checked by text pattern alone. The owner's charge fields (pointer, layout or byte count, policy) are a Box owner invariant proved like the existing `instantiated-kani` owner closure: the writer set of the fields is pinned by the scanner, and actual-Rust Kani harnesses show that every constructor establishes "the policy's ledger was charged exactly `layout.size()` bytes (committed) for this owner's allocation before the fields are set", that every writer and transfer preserves it (same policy, same bytes), and that every release (the `Drop` guards, `into_inner`, conversions that free) returns exactly `layout.size()` to the same ledger. Instantiations as the existing closure rules allow (zero-sized and sized elements), named with each row | Rule text revised ("Pinned ownership induction" (b)); implementation in step 3 below |
 | 3 | The remaining trusted facts of `pinned-ownership-induction` are only: Rust move semantics, at-most-once `Drop` and private-field visibility (compiler); the projection `owner-credit.verus.rs` for the ledger sum (stated as a projection); and the already-reported bases it rests on (`instantiated-kani@method`, `relaxed-projection`). Public `unsafe` entry points and macros that expand at user sites stay excluded (trust-boundary only if they match the fixed list, otherwise stated) | Rule text revised ("Trusted and stated with every such row", "Excluded") |
-| 4 | Whether rows of this basis block completion is not yet decided: the certificate reports the basis under its own name and count. Completion effect: pending owner decision. How completion is computed for the other bases does not change | Rule text revised ("Completion effect: pending owner decision"): until the decision, the certificate counts these rows as open |
+| 4 | Whether rows of this basis block completion is not yet decided: the certificate reports the basis under its own name and count. How completion is computed for the other bases does not change | Superseded by the fourth set below (the "pending" effect was never implemented in the certificate) |
 
 The pilot stays on Box (the owners `Box`, `Buffer`, the Box slice `IntoIter`,
 `AllocationGuard` and `CallRelease`) and stops after it; Vec and the other
 owners are not started.
+
+### Charge ownership: owner decision of 2026-11-30, fourth set (completion effect)
+
+| # | Decision (2026-11-30) | Status |
+| --- | --- | --- |
+| 1 | Completion effect of `pinned-ownership-induction`: a row of this basis does not block completion only if everything it relies on is either (1) guaranteed by Rust itself (move semantics, at-most-once `Drop`, private-field visibility) or (2) proved (Verus direct-source, actual-Rust Kani under the approved bases). If a row relies on anything built here that is not proved (for example the `owner-credit.verus.rs` projection, or a check done only by text pattern), it blocks completion: such rows stay `premise-stated-not-proved`; there is no separate non-blocking class for them | Rule text revised ("What a row relies on, and completion"); replaces "Completion effect: pending owner decision" |
+| 2 | For the ledger sum, cite the direct product-source Verus proofs (targets `local-budget` and `concurrent-budget`: the ledger word equals the sum of the live tokens and is at most the limit) instead of the `owner-credit` projection wherever that suffices; a row that still needs the projection stays stated | Rule text revised: the projection is no longer cited by the basis; (b) and (c) need only the direct targets for the ledger sum |
+| 3 | The scanner that pins the writer set is the same mechanism the existing `instantiated-kani` owner closure uses; keep it as that and state this in the rule text | Stated in the rule text |
+| 4 | Do not change completion handling of any other basis; continue the plan otherwise unchanged | Recorded |

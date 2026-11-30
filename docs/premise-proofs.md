@@ -5456,5 +5456,82 @@ be built under the Verus cfg alone (local probes,
 | # | Decision (2026-11-30) | Status |
 | --- | --- | --- |
 | 1 | The change of the unsafe-operation scanner in `1313c04`/`834b3fa` is approved: `parsed_operations` (`scripts/caller_bindings.py`) drops `vstd::prelude::Tracked::assume_new` from an unsafe block's operations only when every textual occurrence in the block is a `#[cfg(verus_keep_ghost)]` argument, and fails otherwise | Approved; recorded here. No change |
-| 2 | Blocker A is solved by a Verus form of `Strong::as_ref` over vstd raw pointers with a tracked read permission (`ptr_ref(self.ptr, Tracked(self.perm.borrow()))`, `requires perm.ptr() == ptr && perm.is_init()`, `ensures *r == perm.value()`, so two calls return the same value), in the dual-form pattern of `LedgerCell`: the real-build body unchanged, a cfg-only ghost permission field on the handle, a cfg-only Verus body, and real-build correspondence evidence. Where the permission is created (Rc/Arc construction) and duplicated (clone) and those paths are not verified, one cfg-only `assume_new` at construction is allowed and that row stays stated (the unit 6 premise "payload live while a strong handle exists"). Goal: a verified determinism postcondition of `OwnedBudget::budget` and the concurrent form, usable by owners. A non-cfg change, a new trusted fact, or touching the shared counter protocol beyond cfg-only fields stops the step | Pending (step A) |
-| 3 | Blocker B is solved by a new basis, `pinned-ownership-induction`, defined in the rule section ("Pinned ownership induction") before it is used: the ghost arguments at owner release and transfer sites are justified by (a) the scanner-pinned writer set of the ledger words, (b) the scanner-pinned writer set of each owner's charge fields with Rust move semantics and the Verus protocol model `owner-credit.verus.rs`, and (c) the policy determinism of step A. Public `unsafe` entry points and user-site macro rows are not covered. Pilot on Box only, then stop | Rule defined; pilot pending |
+| 2 | Blocker A is solved by a Verus form of `Strong::as_ref` over vstd raw pointers with a tracked read permission (`ptr_ref(self.ptr, Tracked(self.perm.borrow()))`, `requires perm.ptr() == ptr && perm.is_init()`, `ensures *r == perm.value()`, so two calls return the same value), in the dual-form pattern of `LedgerCell`: the real-build body unchanged, a cfg-only ghost permission field on the handle, a cfg-only Verus body, and real-build correspondence evidence. Where the permission is created (Rc/Arc construction) and duplicated (clone) and those paths are not verified, one cfg-only `assume_new` at construction is allowed and that row stays stated (the unit 6 premise "payload live while a strong handle exists"). Goal: a verified determinism postcondition of `OwnedBudget::budget` and the concurrent form, usable by owners. A non-cfg change, a new trusted fact, or touching the shared counter protocol beyond cfg-only fields stops the step | Stopped at the probes, before any committed product change ("Step A: stopped" below) |
+| 3 | Blocker B is solved by a new basis, `pinned-ownership-induction`, defined in the rule section ("Pinned ownership induction") before it is used: the ghost arguments at owner release and transfer sites are justified by (a) the scanner-pinned writer set of the ledger words, (b) the scanner-pinned writer set of each owner's charge fields with Rust move semantics and the Verus protocol model `owner-credit.verus.rs`, and (c) the policy determinism of step A. Public `unsafe` entry points and user-site macro rows are not covered. Pilot on Box only, then stop | Rule defined; pilot not started: no row can meet condition (c) while step A is stopped |
+
+### Step A: stopped at the trait bounds of `Strong`
+
+Stopped on 2026-11-30 at the stop condition of decision 2. No product file
+changed (`git diff 834b3fa -- src` is empty); no script, binding, pin or
+status changed. Verus 0.2026.11.02.8bf68ee, Z3 4.16.0, Rust 1.95.0; each
+probe is the `local-budget` command of `scripts/verify_direct_verus.py`
+(`src/lib.rs` with `--no-cheating` and the composition) on a copy of
+`834b3fa` from `git archive` (local, outside the repository; diffs and logs
+in `target/verification/i16/unit2/stepA/`). The copy verifies unchanged:
+348 verified, 0 errors.
+
+The decision's probe (`q.rs`, a non-generic `Strong { ptr: *mut Ledger,
+perm: Tracked<&PointsTo<Ledger>> }` with `as_ref` by `ptr_ref`) verifies
+again under `--no-cheating`: 2 verified, 0 errors. The product handle is
+generic, `Strong<T: ?Sized, C: Counter, P: SharedPolicy>` with the field
+`ptr: NonNull<Control<C, P, T>>`, and `OwnedBudget` holds
+`Rc<MemoryBudget>`, which is `Strong<MemoryBudget, LocalCount, Unmetered>`.
+For Verus to accept a ghost field and a Verus body on it, the struct must be
+known to Verus, and with it every type and trait it names:
+
+| Probe | Cfg-only change on the copy | Verus result |
+| --- | --- | --- |
+| P1 | `verus_verify` on `Strong` | refused: `cannot use type shared::Control` (ignored, outside `verus!`) |
+| P2 | P1 and `verus_verify` on `Control` | refused: type parameter `C` of `Strong` must be `reject_recursive_types` |
+| P3 | P2 and `reject_recursive_types(T, C, P)` | refused: traits `Counter` and `SharedPolicy` unknown |
+| P4 | P3 and `verus_verify` on the traits of the bounds: `Counter` and its `Sealed`, `SharedPolicy`, `AllocationPolicy` and its `Sealed`, `TryClone` | refused: the default methods of `TryClone` name `CopyWitness`, `Vec`, `InitSlot` and `Rejected` and call `InitSlot::get` and `InitSlot::write`, none known to Verus (Verus suggests `assume_specification`s of these product functions) |
+| P5 | P4 with `verifier::external` on the five default methods of `TryClone` | refused: "an individual item of a trait cannot be marked external" |
+| P6 | P4 with `verifier::external` on the whole `TryClone` | Verus panics (`compute_dyn_compatibility: missing trait TryClone`) |
+
+So the Verus form needs one of the following, each outside decision 2:
+
+1. making `TryClone` known to Verus, which verifies its default method
+   bodies and therefore needs `Vec`, `InitSlot`, `CopyWitness` and
+   `Rejected` known and their called methods verified: a verification of a
+   large part of the crate, not a cfg-only field and body on the handle;
+2. `assume_specification` entries for product functions
+   (`InitSlot::get`, `InitSlot::write` and the like): new trusted facts, and
+   refused by `--no-cheating` for functions of the product crate;
+3. making the `Counter` trait known to Verus, which is required by the
+   bound `C: Counter` of `Control` and `Strong` (P3): an attribute on the
+   shared counter protocol beyond a cfg-only field.
+
+The same bounds stop the other half of the goal independently of `Strong`:
+`OwnedBudget::budget` is the `AllocationPolicy` trait method, and a verified
+implementation of it needs `AllocationPolicy`, and so `TryClone`, known to
+Verus (P4).
+
+Not done: the permission field, the Verus body, the correspondence evidence,
+any row move, and the checks of the step (no committed file other than this
+document changed; the machine-code check does not apply). The pilot of
+`pinned-ownership-induction` was not started: every Box owner can hold an
+`OwnedBudget` or `OwnedConcurrentBudget` (the `P` of `Box<T, P>` is any
+`AllocationPolicy`), so condition (c) fails for every Box row of the four
+credit contracts.
+
+**Decisions for the owner.**
+
+1. A different evidence form for condition (c), each a new approval:
+   (i) per-method actual-Rust Kani on the real `OwnedBudget::budget` and
+   `OwnedConcurrentBudget::budget` (two calls on one value return
+   `Accounting::Local`/`Concurrent` of the same pointer, by `ptr::eq`), in
+   the manner of `instantiated-kani@method`, whose rule now admits only the
+   `LedgerCell` rows; or (ii) a pinned structural fact: `budget` of both
+   types is the pinned text `Accounting::Local(self.ledger())` /
+   `Accounting::Concurrent(self.ledger())`, `ledger` is `self.inner.as_ref()`,
+   `inner` has no writer after construction, and `Strong::as_ref` is the
+   pinned `unsafe { &*data(self.ptr) }` with `ptr` never written (a
+   scanner fact, with the unit 6 premise "payload live while a strong handle
+   exists" stated).
+2. Restrict the pilot to the policy types whose `budget` is a pure match on
+   a `Copy` value (`Budget<'_>`, `Unmetered`, `ConcurrentBudget<'_>`, and
+   `&P` of those). Box is generic in `P`, so a Box row would then have the
+   basis only for those instantiations, listed with the row; this is a
+   change of what a row's basis states and needs approval.
+3. Approve making `TryClone`, `AllocationPolicy`, `SharedPolicy` and
+   `Counter` known to Verus (option 1 above), as a separate unit of work.

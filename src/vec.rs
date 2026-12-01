@@ -791,6 +791,10 @@ const _: () = ();
 #[path = "vec/metadata_proofs.rs"]
 mod metadata_proofs;
 
+#[cfg(kani)]
+#[path = "vec/charge_proofs.rs"]
+mod charge_proofs;
+
 /// The storage transition of `Vec::grow(1, false)` on the pointer and capacity
 /// words: the same length admission, growth proposal and layout, then a fresh
 /// allocation or a reallocation. Refusal leaves the caller's words unchanged.

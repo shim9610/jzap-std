@@ -6562,3 +6562,192 @@ the compatibility check were made before a comment-only edit of the
 second runs (the same results). Not run in this step: the full certificate
 campaign (`scripts/verify_panic_paths.py`), `verify_budget_native.py`,
 `verify_shared.py`, loom and `verify_wrapping_memory.py`.
+
+### Step 4: the Vec owner of `pinned-ownership-induction` (owner decision of 2026-12-01)
+
+The owner decided on 2026-12-01 to continue the basis from the Box pilot, Vec
+first. This step applies the method of step 3 unchanged to the Vec owner
+(`src/vec.rs`, `src/vec/**`): the same conditions (a), (b) and (c), the same
+checker (`scripts/charge_closure.py`), the same Kani runner
+(`scripts/verify_budget_native.py`) and the same completion rule ("What a row
+relies on, and completion"). No rule was changed.
+
+**Owners and charge fields.**
+
+| Owner | Charge fields | Bytes of the charge |
+| --- | --- | --- |
+| `Vec<T, P, L>` (`src/vec.rs`) | `ptr`, `cap`, `policy` | `cap.layout().size()` (`capacity * size_of::<T>()`; 0 for a zero-sized `T`) |
+| `Allocation` (the release guard local to `Vec::drop`) | `.0`, `.1`, `.2` | `.1.size()` |
+
+The fields of `Vec` are private to the `vec` module (`src/vec.rs` and its
+child modules); `Allocation` is an item inside the body of `Vec::drop` and
+cannot be named elsewhere (Rust visibility, a compiler item). `IntoIter`,
+`Drain`, `ExtractIf`, `Splice` and the guards of `src/vec/edit.rs` hold a
+`Vec` or `&mut Vec` and never write its charge fields; a whole-value exchange
+of one of them is a site (below).
+
+**Harnesses** (`src/vec/charge_proofs.rs`, a `#[cfg(kani)]` module of
+`src/vec.rs`; run by `scripts/verify_budget_native.py` with the Box ones):
+16 actual-Rust Kani harnesses on the real product functions with the real
+ledger (no stub of `storage`, `budget` or the allocator calls). The local
+ledger is `MemoryBudget::new(kani::any())` with an arbitrary prior retained
+charge, as in step 3. A helper `charged(owner, ledger, base)` asserts the
+charge invariant of a live owner: `layout().size() == capacity() *
+size_of::<T>()`, `committed(ledger) == base + layout().size()` (`base` is the
+start plus the charges of the other live owners of that ledger) and the
+owner's policy names the ledger (`Accounting::same_domain`). It is asserted
+after every step, on success and on refusal. Every harness drops what it
+built (`Vec::drop`, which builds `Allocation`) and asserts the committed bytes
+are back at their start. No `kani::assume` or `any_where`; Kani's unwinding
+assertions stay on; every cover property must be satisfied.
+
+| Harness | Product functions | Instantiations |
+| --- | --- | --- |
+| `vec_new_unmetered` | `Vec::new`, `try_push` | `T = ()`, `u64`; `Unmetered` (no charge: layout as above, nothing committed) |
+| `vec_new_in_local` | `empty` (`new_in`, `with_limit_in`), `try_push`, `Drop` | `T = ()`, `u64`; `L = Unlimited`, `LengthLimit(any)`; `Budget::Limited` |
+| `vec_try_from_std_in_local` | `try_from_std_in` (adoption: reserve, commit, retain) | std `Vec<()>` (len, cap) (3, 3); `Vec<u64>` (0, 0), (1, 3), (3, 3) with `LengthLimit(any)`; `Budget::Limited` |
+| `vec_try_from_std_in_owned` | `try_from_std_in` | std `Vec<()>` (3, 3), `Vec<u64>` (1, 3); `OwnedBudget` (its own ledger, arbitrary limit and prior charge) |
+| `vec_reserve_and_shrink_local` | `try_reserve_exact`, `try_reserve`, `try_shrink_to`, `try_shrink_to_fit` (`resize_storage`: allocate, growing and shrinking reallocate), `try_push` | `T = ()` arbitrary amounts; `T = u64` (exact, more, keep) = (1, 3, 1), (3, 0, 0); `Budget::Limited` |
+| `vec_try_push_local` | `try_push` (`grow_for_push`: allocate, then reallocate) | `T = ()`; `T = u64` with `Unlimited` and `LengthLimit(1)`; three pushes; `Budget::Limited` |
+| `vec_try_reuse_larger_buffer_local` | `try_reuse_larger_buffer` (the three `mem::swap` of the storage words) | `T = ()`, `u64`, lengths 1 and 2, one ledger; `Budget::Limited` |
+| `vec_try_clone_from_equal_local` | `TryClone::try_clone_from` (copy in place) | `T = u64`, lengths (1, 1); `Budget::Limited` |
+| `vec_try_clone_from_release_local` | `try_clone_from` (replacement, `mem::swap(self, ..)`, the old storage released) | `T = u64`, lengths (1, 0); `#[kani::unwind(6)]` |
+| `vec_try_clone_from_charge_local` | `try_clone_from` (a charged replacement exchanged in) | `T = u64`, lengths (0, 1); `#[kani::unwind(6)]` |
+| `vec_into_iter_try_clone_from_release_local` | `IntoIter::try_clone_from` (`mem::swap` of whole iterators) | `T = u64`, lengths (1, 0); `#[kani::unwind(8)]` |
+| `vec_raw_parts_local` | `into_raw_parts` (charge kept, parts of the same bytes and ledger), then `from_raw_parts` back | `T = ()`, `u64`, length 1; `Budget::Limited` |
+| `vec_into_std_local` | `into_std` (releases exactly the capacity bytes) | `T = ()`, `u64`, length 1; `Budget::Limited` |
+| `vec_leak_local` | `leak` (charge kept, as documented), then raw recovery with the original capacity and ledger | `T = ()`, `u64`, length 1; `Budget::Limited` |
+| `vec_try_into_flattened_local` | `try_into_flattened` (`into_raw_parts`, `Vec::from_raw_parts`) | `[(); 3]`, `[u64; 0]`, `[u64; 2]`, length 1; `Budget::Limited` |
+| `vec_try_into_boxed_slice_local` | `try_into_boxed_slice` (shrinking `resize_storage`, `into_raw_parts`, `Box::from_raw_parts`) | `T = ()`, `u64` (exact capacity 3), length 1; `Budget::Limited`; the Box's `allocation_layout` and policy checked, the Box dropped |
+
+Every harness has `#[kani::unwind(5)]` unless listed otherwise; the larger
+bounds cover the `mem::swap` byte loops of a whole `Vec` (40 bytes) and
+`IntoIter` (56 bytes), with the unwinding assertions on.
+
+**Bounded or not covered** (listed, not claimed):
+
+- `Vec::try_clone_from` with lengths (1, 1) and (1, 2) in one harness, and
+  (1, 2) alone, ran CBMC out of memory (the machine's 15 GB); the
+  replacement path is covered by the two halves (1, 0) and (0, 1) above.
+- `IntoIter::try_clone_from` with lengths (1, 2) ran out of memory, and with
+  (0, 1) ran out of memory with the default solver and with `kissat` (in the
+  SSA post-processing, before the solver); only (1, 0) is covered: an empty
+  replacement, the exchange and the release of the old storage. The charge of
+  a non-empty replacement through this function is not covered by a harness.
+- `ConcurrentBudget`, `OwnedConcurrentBudget` and `&P` policies, as in step 3.
+- No harness for the functions that only call the harnessed transitions
+  (`try_with_capacity_in`, `try_split_off`, `try_clone`, `try_clone_in`, the
+  edit and conversion APIs): they are not sites; their storage words change
+  only through the sites below.
+
+**Checker** (`scripts/charge_closure.py`). Additions for the Vec owner, all
+through the scanner inventory of `scripts/caller_bindings.py`:
+
+- struct literals of `Vec` (constructor `Self` in a `Vec` context) in the vec
+  module only; the vec module's `IntoIter` is not the Box slice `IntoIter`;
+- assignments in the vec module to a field `ptr`, `cap` or `policy` (any
+  receiver), to `*self`, and through the `&mut` parameters `*ptr`, `*cap`
+  (`grow_for_push`);
+- every `mem::swap`, `replace` or `take` call in the vec module; a borrow of a
+  storage word is accepted only as an argument of such a call on the same
+  line, a pattern binding never;
+- the construction of `Allocation` in the vec module;
+- every library call of `Vec::from_raw_parts` (any path except `alloc::`/`std::`)
+  in every file;
+- extractions: `ptr::read(&<path>.<field>)` of a charge field in the vec
+  module, and every method call `.into_raw_parts()` in every non-proof file
+  (the Box form is an associated function, matched separately);
+- macros naming `Vec::from_raw_parts` or `.into_raw_parts()`, or, in the vec
+  module, `from_raw_parts`, `into_raw_parts` or `ptr::read` (none today).
+
+The second proof file is pinned like the first (sha256 of each item, no
+`kani::assume`, `any_where` or stub, the harness set equal to the listed one);
+the 15 Vec functions holding a harness-mapped site or a `CHARGE_ROWS` row are
+body-pinned. `charge_closure.qualify` gives a harness its module path;
+`premise_status.charge_basis` and the Kani controls use it.
+
+**Closure** (`python3 scripts/charge_closure.py`): 117 charge sites (89
+before this step): 42 harness, 60 `open`, 15 `excluded`. The Box owners are
+unchanged (89 sites: 22, 54, 13); the reason of the `open` Box site in
+`Vec::try_into_boxed_slice` now names the Vec step.
+
+| Owner | Sites | Harness | Open | Excluded | Statically closed |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Vec` | 27 | 20 | 5 | 2 | no |
+| `Allocation` (in `Vec::drop`) | 1 | 0 | 1 | 0 | no (built from an existing `Vec`, whose owner is not closed; run by `vec_new_in_local`, `vec_reserve_and_shrink_local`, `vec_try_push_local`) |
+| `Box`, `Buffer`, `IntoIter`, `AllocationGuard`, `CallRelease` | 89 | 22 | 54 | 13 | as before (only `Buffer`) |
+
+The 27 `Vec` sites:
+
+| Site | Disposition |
+| --- | --- |
+| literals in `new`, `empty`, `try_from_std_in` | harness |
+| writes of `ptr`, `cap` in `resize_storage` (2), `try_push` (2) and of `*ptr`, `*cap` in `grow_for_push` (2) | harness |
+| `mem::swap` in `try_reuse_larger_buffer` (3: `ptr`, `len`, `cap`), `Vec::try_clone_from`, `IntoIter::try_clone_from` | harness |
+| `ptr::read(&owner.policy)` in `into_raw_parts`; `.into_raw_parts()` in `leak`, `try_into_flattened`, `into_std`, `try_into_boxed_slice` | harness |
+| `Vec::from_raw_parts` in `try_into_flattened` | harness |
+| the literal in the public `unsafe fn from_raw_parts` | `excluded` (public `unsafe` entry point) |
+| `Vec::from_raw_parts` in the public `unsafe fn String::from_raw_parts` | `excluded` (inside a public `unsafe` entry point) |
+| the literal in `from_boxed_slice` | `open`: built from an existing `Box`, whose owner is not closed |
+| `.into_raw_parts()` in `String::into_raw_parts` | `open`: the String owner is not in this step |
+| `.into_raw_parts()` in `VecDeque::from_vec`; `Vec::from_raw_parts` in `VecDeque::into_vec` and `VecDeque::try_from_std_in` | `open`: VecDeque conversions, not in this step |
+
+The `Vec` owner is therefore not closed, for three independent reasons: the
+public `unsafe` constructor `Vec::from_raw_parts` is a writer whose words are
+the caller's (`excluded`, as `Box::from_raw_parts` keeps `Box` open), the
+conversion from a `Box` inherits the open `Box` owner, and the String and
+VecDeque sites are outside this step. Under the rule, `excluded` leaves an
+owner not closed, so even with every `open` site harnessed `Vec` would stay
+open while `from_raw_parts` exists (decision 1 below).
+
+**Rows.** The Vec rows of the four credit contracts, from the certificate's
+`obligations` (counted as below), and `CHARGE_ROWS`:
+
+| Function | Rows | Kind | Disposition | Why |
+| --- | --- | --- | --- | --- |
+| `try_from_std_in` (`src/vec/ownership.rs`) | `allocation_credit` 3, `transferred_credit` 1 | create | moved to `pinned-ownership-induction` | charges and sets the owner in the same function; its harnesses (local and owned) verified; local-ledger instantiations only |
+| `resize_storage` | `allocation_credit` 1, `reallocation_credit` 1 | consume `Vec` | stays `premise-stated-not-proved` | uses the charge of an existing `Vec`; `Vec` not closed |
+| `grow_for_push` | `allocation_credit` 1, `reallocation_credit` 1 | consume `Vec` | stays | as above |
+| `Vec::drop` | `released_credit` 1, `transferred_credit` 1 | consume `Vec` | stays | as above |
+| `into_std` | `released_credit` 1, `transferred_credit` 1 | consume `Vec` | stays | as above |
+| `into_raw_parts` | `transferred_credit` 1 | consume `Vec` | stays | as above |
+| `try_into_flattened` | `transferred_credit` 1 | consume `Vec` | stays | as above |
+| `try_into_boxed_slice` | `transferred_credit` 1 | consume `Vec` (Vec to Box) | stays | as above |
+| `from_raw_parts` | `transferred_credit` 1 | public `unsafe` entry point | stays | not covered by the basis (`excluded`) |
+
+Box and Vec conversions. Vec to Box (`try_into_boxed_slice`): the function is
+run by `vec_try_into_boxed_slice_local` (the Vec's shrink, the extraction and
+the Box construction, with the Box's layout and policy checked and the Box
+dropped), but its row consumes an existing `Vec`, which is not closed, so it
+stays stated; the Box site there stays `open` for the same reason. Box to Vec
+(`from_boxed_slice`): it has no credit row; its `Vec` literal and its
+`Box::into_raw_parts` extraction stay `open` because `Box` is not closed, and
+no harness runs it. Neither conversion becomes provable in this step. String
+(`try_into_boxed_str`, `into_raw_parts`, `from_raw_parts`) and VecDeque rows
+are not touched.
+
+**Controls.**
+
+| # | Control | Mechanism | Result |
+| --- | --- | --- | --- |
+| 1 | new unharnessed writer of a Vec charge field (`self.cap = self.cap;` in `try_shrink_to_fit`) | `charge_closure.controls` (`vec-new-charge-field-writer`) | refused: charge site without an entry |
+| 1b | a `&mut` borrow of a storage word outside an exchange (`let _words = &mut self.cap;`) | `vec-storage-word-borrowed` | refused: borrow of a charge field |
+| 3 | construction without a committed charge of the same bytes (`try_from_std_in` reserves against `Accounting::Unmetered`) | Kani, `verify_budget_native.py --mutations` (`vec-construct-other-accounting`, harness `vec_try_from_std_in_local`) | see the check table |
+| 4 | release of a different byte count (`Vec::drop` builds `Allocation` with `Layout::new::<u8>()`) | Kani (`vec-release-other-bytes`, `vec_new_in_local`) | see the check table |
+| 4b | reallocation from a different byte count (`resize_storage` passes `Layout::new::<u8>()` as the old layout) | Kani (`vec-reallocate-other-bytes`, `vec_reserve_and_shrink_local`) | see the check table |
+| 5 | policy changed between allocation and release (`Vec::drop` releases to `Accounting::Unmetered`) | Kani (`vec-release-other-policy`, `vec_new_in_local`) | see the check table |
+| 6 | harness with a `kani::assume` in the Vec proof file | `charge_closure.controls` (`vec-harness-assumes`) | refused: a charge harness restricts its inputs |
+
+A Kani control is detected when its harness fails with an assertion
+`committed(ledger) == ..` located in the Vec proof file. The Box controls of
+step 3 are unchanged and run in the same check.
+
+Unit tests (`scripts/test_verify.py`, `LedgerBasisTests`): the std adoption
+row gets the basis and loses it without its owned harness; the `Vec`
+consume rows (`resize_storage`, `drop`, `into_std`, `into_raw_parts`,
+`try_into_boxed_slice`) stay stated; `Vec` and `Allocation` are not closed;
+the scanner and Kani control lists include the Vec controls.
+
+**Product files.** `src/vec.rs`: a `#[cfg(kani)]` module declaration
+(`charge_proofs`), appended after the existing proof modules. No other product
+file changed.

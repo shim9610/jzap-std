@@ -371,7 +371,7 @@ CONTROLS = {
         harness=V + 'vec_new_in_local', proofs=VEC_PROOFS),
     'vec-reallocate-other-bytes': dict(file='src/vec.rs',
         old='                    self.ptr.cast(),\n                    self.layout(),\n                    new_layout,\n',
-        new='                    self.ptr.cast(),\n                    Layout::new::<u8>(),\n                    new_layout,\n',
+        new='                    self.ptr.cast(),\n                    Layout::new::<T>(),\n                    new_layout,\n',
         harness=V + 'vec_reserve_and_shrink_local', proofs=VEC_PROOFS),
 }
 

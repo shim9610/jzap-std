@@ -17,8 +17,14 @@ impl<T, P: AllocationPolicy, L: LengthPolicy> Vec<T, P, L> {
     }
     /// # Safety
     /// Unique globally allocated storage for capacity elements, first len initialized;
-    /// valid array layout, len <= capacity <= limit, correct existing budget charge.
+    /// valid array layout, len <= capacity <= limit.
     /// For ZSTs, use an aligned non-null pointer and capacity equal to the limit.
+    ///
+    /// The budget of `policy` must already hold a charge of exactly
+    /// `capacity * size_of::<T>()` bytes (the size of `Layout::array::<T>(capacity)`;
+    /// zero for a zero-sized `T` or a zero capacity) for this storage, as left by
+    /// `into_raw_parts`. No other owner may drop, deallocate or release that storage
+    /// or that charge; the returned `Vec` releases it exactly once.
     pub unsafe fn from_raw_parts(
         ptr: NonNull<T>,
         len: usize,

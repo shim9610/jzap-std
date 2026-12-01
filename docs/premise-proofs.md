@@ -6906,7 +6906,7 @@ block it.
 |---|---|---|
 | `Box` literal in `Box::from_raw_parts` | "`policy` must own the existing charge for the full allocation" | `trust` |
 | `Box::from_raw` calling `from_raw_parts` | "without a budget charge" (policy `Unmetered`) | `trust` |
-| `Vec` literal in `Vec::from_raw_parts` | "correct existing budget charge" | `trust` |
+| `Vec` literal in `Vec::from_raw_parts` | "The budget of `policy` must already hold a charge of exactly `capacity * size_of::<T>()` bytes" | `trust` |
 | `Vec::from_raw_parts` in `String::from_raw_parts` | "All Vec::from_raw_parts allocation, initialized-prefix, limit and budget requirements apply" | `trust` |
 
 **Sites moved from `excluded` to `open`.** The functions below are public
@@ -6941,14 +6941,24 @@ create row does not depend on the owner, so its label does not change.
 No row changes disposition, so the counts stay 42 `pinned-ownership-induction`
 and 919 `premise-stated-not-proved`.
 
-The `Vec` wording "correct existing budget charge" states the requirement,
-but less precisely than the `Box` wording, which names the full allocation.
-The product docs were not changed.
+The `Vec` wording was "correct existing budget charge". On the owner's
+instruction of 2026-12-01 the `# Safety` section of `Vec::from_raw_parts` now
+states the charge exactly:
+
+- `capacity * size_of::<T>()` bytes, the size of `Layout::array::<T>(capacity)`
+  (zero for a zero-sized `T` or a zero capacity);
+- held by the budget of `policy`, as `into_raw_parts` leaves it;
+- not dropped, deallocated or released by any other owner, and released
+  exactly once by the returned `Vec`.
+
+The checker pins this clause. The change is to a doc comment only: the five
+benchmark executables are byte-identical to `72c1872` (0 differing bodies),
+and the certificate counts are unchanged.
 
 **Checks.**
 
 - `charge_closure.py --controls`: 9 controls refused, the 7 before plus 2 new
-  ones. The new ones remove the charge clause from the `Vec::from_raw_parts`
+  ones. The new ones reword the charge clause of the `Vec::from_raw_parts`
   `# Safety` section, and make `Box::from_raw_parts` `pub(crate)`; both are
   refused.
 - `test_verify.LedgerBasisTests`: 14 tests OK. They include a what-if run in

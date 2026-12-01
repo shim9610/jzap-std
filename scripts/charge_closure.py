@@ -129,7 +129,8 @@ def trust(doc):
 TRUST_DOCS = {
     ('src/boxed/owned.rs', 'from_raw_parts'): '`policy` must own the existing charge for the full allocation',
     ('src/boxed/owned.rs', 'from_raw'): 'without a budget charge',
-    ('src/vec/ownership.rs', 'from_raw_parts'): 'correct existing budget charge',
+    ('src/vec/ownership.rs', 'from_raw_parts'): 'The budget of `policy` must already hold a charge of exactly '
+                                                '`capacity * size_of::<T>()` bytes',
     ('src/string/convert.rs', 'from_raw_parts'): 'All Vec::from_raw_parts allocation, initialized-prefix, limit and budget',
 }
 OPEN_UNSAFE_VALUE = ('the # Safety section covers value validity only; the charge comes from an input Box through '
@@ -744,8 +745,8 @@ def controls(root=ROOT, out=None):
            '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
            'pinned function body changed')
     mutate('safety-doc-without-charge', 'src/vec/ownership.rs',
-           '    /// valid array layout, len <= capacity <= limit, correct existing budget charge.\n',
-           '    /// valid array layout, len <= capacity <= limit.\n',
+           '    /// The budget of `policy` must already hold a charge of exactly\n',
+           '    /// The budget of `policy` must already hold storage for\n',
            'does not state the charge requirement')
     mutate('trust-site-not-public-unsafe', 'src/boxed/owned.rs',
            '    pub unsafe fn from_raw_parts(ptr: NonNull<T>, policy: P) -> Self {\n',

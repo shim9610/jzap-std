@@ -6982,6 +6982,9 @@ close together as one group. The group is still not closed. 3 sites stay
 `open`: one extraction into `Strong` and two creations of a `Vec` in VecDeque
 code. The 4 macro bodies stay `excluded`: the owner rule of 2026-12-01 keeps
 them `excluded`, and `excluded` blocks closure. No certificate row moved.
+(The follow-ups approved by the owner on 2026-12-01, at the end of this
+section, change this: the macro bodies are harnessed, the chars collector has
+non-empty cases, and the group's blocking list is down to the 3 `open` sites.)
 
 **Joint closure group (course correction of 2026-12-01).** Until this step
 each owner closed on its own, and a site whose input came from another owner
@@ -7274,7 +7277,8 @@ Not run in this step: the full certificate campaign
 changed, and no file they read changed outside the `#[cfg(kani)]` proof
 modules.
 
-**Decisions for the owner.**
+**Decisions for the owner** (as first reported; the owner's answers are in the
+follow-ups below).
 
 1. The 4 macro bodies are `excluded` by the rule of 2026-12-01, so the group
    cannot close while they exist. Two of them (`downcast`, `error_downcast`)
@@ -7293,3 +7297,160 @@ modules.
 4. The text collector `try_from_fallible_chars_in` is harnessed only with the
    empty source (zero bytes). Is that acceptable as its listed instantiation,
    or should the site stay `open` until a non-empty case fits in memory?
+
+#### Step 5 follow-ups (owner approval of 2026-12-01)
+
+The owner approved five follow-ups to the report above. The binding rules are
+unchanged: no product file changed, no `kani::assume`, no stub, and every
+harness runs the real functions on the real ledger with unwinding assertions
+on and every cover satisfied.
+
+**1. Macro bodies: proved, with no exception rule.** The 4 macro sites are now
+`harness`. Each one is mapped to harnesses that run actual expansions of that
+macro:
+
+| Macro | Harness | Expansions run | Instantiations |
+| --- | --- | --- | --- |
+| `box_unsize` | `box_unsize_local` | written in the proof file: `T` to `dyn Any`, `[T; 2]` to `[T]`; the library's own expansion in `Box<[T; N]>::into_slice` | `T = ()`, `u64`; `Budget::Limited` over `local()` |
+| `pin_box_unsize` | `box_pin_unsize_local` | written in the proof file: a pinned `[T; 2]` to a pinned `[T]`, then `Pinned::into_inner` | `T = ()`, `u64` |
+| `downcast` | `box_downcast_local` | the three library expansions: `Box<dyn Any, P>`, `+ Send`, `+ Send + Sync` | a `u64` erased by `box_unsize!`; refused (`u32`), then accepted (`u64`) |
+| `error_downcast` | `box_error_downcast_local` | the three library expansions (`try_from_error_in`, which expands `box_unsize`, and `downcast`) for `dyn Error`, `+ Send`, `+ Send + Sync` | a harness-local `Fault(u64)` error; refused (`Other`), then accepted (`Fault`) |
+
+Each harness checks the charge after every step with `charged`. A refused
+downcast returns the owner with its charge, and an accepted one moves the
+charge to the concrete owner. Each harness checks that the ledger is back at
+its start.
+
+The existing mechanism could not tie a macro site to a harness, because the
+inventory has no body row for a macro. The checker was extended minimally:
+
+- `PIN_MACROS` pins the compacted text of each harness-mapped macro body.
+- `MACRO_TOKENS` names the text each harness of a macro site must reach, and
+  `reach` collects that harness's own item plus the proof-file fns and macros
+  it names, transitively. The required texts are `box_unsize!(`,
+  `pin_box_unsize!(`, and `.downcast::<` together with `dyn core::any::Any` or
+  `dyn core::error::Error`.
+- The proof file's own `macro_rules!` case generators are pinned as items.
+- The four macro rows are in `CHARGE_ROWS` as `consume` rows of `Box`.
+
+**2. Chars collector.** An empty-only harness checks only a zero-byte charge.
+The site and its `CHARGE_ROWS` entry were therefore set back to `open`, and
+cheaper constructions were tried. These ran CBMC out of memory with an
+arbitrary local ledger:
+
+- the fixed one-char sources `['a']` and `['é']`;
+- a harness-local one-char `TryIterator` with an exact size hint;
+- `['a']` with the `cadical` solver;
+- `['a']` at `#[kani::unwind(3)]`;
+- `['a']` over `MemoryBudget::new(kani::any())` with no prior charge;
+- `['a']` and `['a', 'é']` over a ledger whose limit and prior charge are
+  arbitrary `u8` values.
+
+A fixed ledger state does verify. The site is `harness` again, with these exact
+instantiations:
+
+| Harness | Source | Ledger states (limit, prior retained charge) | Result |
+| --- | --- | --- | --- |
+| `box_str_from_chars_local` | `['a']` (1 byte) | (16, 0) | collected; 1 byte charged, then released |
+| `box_str_from_two_chars_local` | `['a', 'é']` (3 bytes; the first reservation, then the growth path in `collect_rest`) | (16, 0) and (16, 14) | (16, 0) collected, 3 bytes charged; (16, 14) refused at the growth, ledger unchanged |
+
+This instantiation is narrower than the other harnesses, which use an arbitrary
+limit and prior charge. A second ledger state in the one-char harness also ran
+out of memory: (16, 16), and (16, 15) with (0, 0).
+
+`try_from_fallible_texts_in` keeps its one chunk `"ab"` over the arbitrary
+`local()` ledger. That is a 2-byte charge, so it is non-zero.
+
+**3. `Strong::try_from_box_with`: still `open`, and the reason is now
+established.** The harness tried `Rc<u64>` with an `Unmetered` shared policy
+and a fixed local ledger of limit 4096 (room for every header). It classifies
+the error of each refusal:
+
+- `Error::Layout` is satisfiable;
+- `Allocation`, `Budget` and `Capacity` are unsatisfiable;
+- the success cover is unreachable.
+
+The `Layout` error comes from `control_from_value` (`src/shared/convert.rs`).
+That function moves the source pointer to the new allocation with `with_addr`,
+writes the base pointer into the data component, and then refuses unless
+`ptr::eq(result.with_addr(original.addr()), original)`.
+
+A probe harness repeated exactly these pointer operations on two stack values.
+Its covers came out as follows:
+
+- "data component written" (`result.addr() == base.addr()`): satisfiable;
+- "round trip equal": unsatisfiable;
+- "round trip differs": satisfiable.
+
+In Rust, `ptr::eq` compares addresses (and metadata), so the round trip is
+equal. In Kani's pointer model the pointer made by `with_addr` keeps the new
+allocation's object, so it never equals `original`, which points into the
+source object. The function therefore always returns `Error::Layout` under
+Kani, before `Box::into_raw_parts` and the release of the Box's charge. The
+success branch, with the release, cannot be reached.
+
+The same `control_from_value` serves `Arc`, so `Arc` was not tried separately.
+The probes were removed afterwards. The site stays `open` with this reason,
+and the release of the Box's charge in that function is not proved.
+
+**4. VecDeque creations.** `VecDeque::into_vec` and `VecDeque::try_from_std_in`
+stay `open` for the VecDeque step, which was not started.
+
+**5. Buffer outside the group.** The owner accepted it. `Buffer` stays a
+separate owner, closed on its own, and the group needs it closed
+(`GROUP_DEPENDS`).
+
+**Closure after the follow-ups.**
+
+| Owner | Sites | Harness | Open | Excluded | Trust |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Box` | 75 | 72 | 1 | 0 | 2 |
+| `Buffer` (outside the group; closed) | 6 | 6 | 0 | 0 | 0 |
+| `IntoIter`, `AllocationGuard`, `CallRelease`, `Allocation` | 9 | 9 | 0 | 0 | 0 |
+| `Vec` | 27 | 23 | 2 | 0 | 2 |
+| all | 117 | 110 | 3 | 0 | 4 |
+
+The group's blocking list:
+
+| Before the follow-ups | After |
+| --- | --- |
+| `box_unsize`, `pin_box_unsize`, `downcast`, `error_downcast` (`excluded`); `Strong::try_from_box_with`, `VecDeque::into_vec`, `VecDeque::try_from_std_in` (`open`) | `Strong::try_from_box_with`, `VecDeque::into_vec`, `VecDeque::try_from_std_in` (`open`) |
+
+The group is still not closed, so no row moves. `CHARGE_ROWS` now has 39 Box
+`consume` entries (the 35 above and the 4 macro rows). The certificate counts
+are unchanged from before the follow-ups: `pinned-ownership-induction` 42,
+`+trust` 0, `premise-stated-not-proved` 919, total 1,196. All 104 Box, Vec and
+String rows have the same disposition, compared row by row.
+
+**Controls added.**
+
+| Control | Mechanism | Result |
+| --- | --- | --- |
+| a macro site's harness removed (`box_downcast_local` deleted) | `charge_closure.controls` (`macro-harness-removed`) | refused: charge harness set changed |
+| a macro site's harness no longer expands the macro (`pin_box_unsize!` replaced by `into_inner_unchecked`, `into_slice` and `into_pin`) | `macro-harness-without-expansion` | refused: macro site harness does not expand the macro |
+| a macro body changed (`box_unsize` casts the coerced pointer) | `macro-body-changed` | refused: pinned macro body changed |
+
+In the unit test's what-if run, the group stays open while the `Strong` site
+is `open` and every other site is harnessed. Once every site is harnessed, it
+closes with `+trust`.
+
+**Checks** (fresh, one at a time, on the final tree of the follow-ups):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity (five executables vs `72c1872`) | byte-identical; 691, 834, 706, 645 and 573 bodies, 0 differing | about 65 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS: 72 harnesses (68 in `native.log`, 4 with `--features std`), every cover satisfied; 13 controls detected | 30 min 31 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` (rerun: the proof file under `src` changed, and the run hashes the source tree) | exit 0; `source_closure_complete` true; 64 of 64 mutations detected | 25 min 28 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 14 scanner controls and 4 group closure controls refused | 19 s |
+| `python3 scripts/check_unsafe_inventory.py` | exit 0; 607 blocks | 3 s |
+| `test_verify.LedgerBasisTests` | 14 tests OK | 20 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 451 passed, 0 failed; 463 passed, 0 failed | 30 s; 20 s |
+| `bash scripts/verify.sh` (quick) | PASS (`test_verify.py` 96 tests) | 3 min 58 s |
+| certificate counts | 42 / 0 / 919 / 1,196 | 9 s |
+| `bash scripts/verify.sh --check docs` | PASS (run after the last edit of this section) | 3 s |
+
+`verify_direct_verus.py` was not rerun for the follow-ups. Its sources (the
+product files and `tools/direct-verus`) did not change; the summary used for
+the counts is the fresh run from the step 5 checks above. The single-harness
+runs made while the follow-up harnesses were written, and the removed probes,
+are not counted.

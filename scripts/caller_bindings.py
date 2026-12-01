@@ -57,7 +57,7 @@ def audit_operations(rows,out):
         'InitSlot::new','crate::init::InitSlot::new','crate::init::InitSlot::from_raw',
         'storage::reallocate','storage::deallocate','alloc::alloc::alloc','alloc::alloc::alloc_zeroed','alloc::alloc::dealloc','alloc::alloc::realloc',
         'Self::from_raw_parts','Self::from_raw','Self::from_bytes_unchecked','Self::from_utf8_unchecked',
-        'Box::from_raw_parts','Box::into_std','Vec::from_raw_parts','Self::into_raw','deallocate','crate::boxed::Box::from_raw_parts','crate::boxed::CallRelease::new','crate::boxed::StandardCallOwner::from_raw',
+        'Box::from_raw_parts','Box::into_std','Vec::from_raw_parts','Self::into_raw','deallocate','crate::boxed::Box::from_raw_parts',
         'alloc::boxed::Box::from_raw','alloc::boxed::Box::into_raw','alloc::vec::Vec::from_raw_parts',
         'alloc::string::String::from_utf8_unchecked','OsString::from_encoded_bytes_unchecked',
         'Pin::new_unchecked','Pin::into_inner_unchecked','crate::boxed::Pinned::into_inner_unchecked',
@@ -515,7 +515,6 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       ('MemoryBudget','new'):('ledger_new',dict(limit='limit',occupied='LedgerCell::new(0,#[cfg(verus_keep_ghost)]opening,)',available='LedgerCell::new(limit,#[cfg(verus_keep_ghost)]opening,)')),
       ('MemoryBudget','reserve'):('ledger_reserve',dict(budget='self',bytes='bytes')),
       ('Reservation','commit'):('ledger_commit',dict(budget='self.budget',bytes='bytes')),
-      ('CallRelease','new'):('transferred_credit',dict(policy='policy',bytes='bytes')),
       ('InitSlot','new'):('prefix_storage_connection',dict(ptr='ptr',initialized='false',marker='PhantomData')),
       ('Compaction','full'):('c_full',dict(read='Checked::new(0)',write='Checked::new(0)',original='Checked::new(original)')),
       ('Compaction','first_kept'):('c_first_kept',dict(read='Checked::new(first)',write='Checked::new(first)',original='Checked::new(original)')),
@@ -606,6 +605,11 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif ctor in ('Pinned','Self') and ctx in ('Box','Pinned'):
             assert set(actual)=={'inner'},items
             contract='transferred_credit'
+        elif ctor=='CallRelease':
+            # Built only by the safe library split (owner decision of 2026-12-01: the
+            # public unsafe constructor CallRelease::new was removed).
+            assert (f,ctx,fn)==('src/boxed/call.rs','','into_call_parts') and actual==dict(policy='policy',bytes='bytes'),items
+            contract='transferred_credit'
         else:raise AssertionError(('unbound state constructor',items))
         for row in items:bindings.append(dict(site=row,contract=proof(contract),role='state-construction'))
     # Close the entry conditions of the two private capacity helpers. All other
@@ -658,9 +662,11 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
     assert 'letnew=matchcrate::layout::array::<T>(len)' in adopt_slice
     exported=body('src/vec/ownership.rs','pub fn into_std(')
     assert 'letbytes=self.layout().size();' in exported and exported.count('letbytes=')==1
+    split=body('src/boxed/call.rs','pub fn into_call_parts<')
+    assert split.startswith('letbytes=Box::allocation_layout(&this).size();let(ptr,policy)=Box::into_raw_parts(this);letrelease=CallRelease{policy,bytes};'),'unbound call release bytes'
+    assert split.count('letbytes=')==1 and split.count('CallRelease{')==1,'shadowed call release bytes'
     call=compact((root/'src/boxed/call.rs').read_text())
-    assert 'let__bytes=$crate::boxed::Box::allocation_layout(&__owner).size();' in call
-    assert 'let(__ptr,__policy)=$crate::boxed::Box::into_raw_parts(__owner);' in call
+    assert 'let(__release,__owner)=$crate::boxed::into_call_parts($value);' in call,'call release order changed'
     # The sealed built-in policies and scoped references retain their identity. A new policy implementation
     # must establish its own fixed-limit/accounting-identity contract.
     budget=(root/'src/budget.rs').read_text()

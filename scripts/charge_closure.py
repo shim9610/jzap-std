@@ -64,7 +64,7 @@ def boxed_file(file):
 # of one is a site of its own.
 UNSAFE_BOX_FNS = ('from_utf8_unchecked', 'from_bytes_unchecked', 'from_raw', 'assume_init')
 # Exported or internal macros whose bodies name a Box owner constructor.
-MACROS = ('box_unsize', 'pin_box_unsize', 'box_call_once', 'downcast', 'error_downcast')
+MACROS = ('box_unsize', 'pin_box_unsize', 'downcast', 'error_downcast')
 
 # (a) The writers of the local ledger words, from the inventory's protocol
 # `set` calls: (impl, function) -> receiver. Creation: the MemoryBudget::new
@@ -161,7 +161,8 @@ SITES = {
         ('src/boxed/foreign.rs', 'Box', 'try_from_os_str', 'Box::into_raw_parts'),
         ('src/boxed/foreign.rs', 'Box', 'try_from_std_path_buf_in', 'Box::into_raw_parts'),
         ('src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts'),
-        ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts'))},
+        ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts'),
+        ('src/boxed/call.rs', '', 'into_call_parts', 'Box::into_raw_parts'))},
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): d('excluded', EXCLUDED_UNSAFE),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): d('excluded', EXCLUDED_UNSAFE),
     ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): d('open', OPEN_BOX),
@@ -182,9 +183,10 @@ SITES = {
     ('AllocationGuard', 'constructor', 'src/boxed/owned.rs', 'Box', 'into_inner', 'AllocationGuard', 1): d('open', OPEN_BOX),
     ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'IntoIter', 'drop', 'AllocationGuard', 1):
         d('open', 'releases an IntoIter, whose owner is not closed'),
-    # CallRelease.
-    ('CallRelease', 'constructor', 'src/boxed/call.rs', 'CallRelease', 'new', 'Self{policy,bytes}', 1):
-        d('excluded', 'the public unsafe constructor CallRelease::new, called only by the exported macro box_call_once'),
+    # CallRelease: built only by the safe library function into_call_parts (the public
+    # unsafe constructor CallRelease::new was removed by the owner's decision of 2026-12-01).
+    ('CallRelease', 'constructor', 'src/boxed/call.rs', '', 'into_call_parts', 'CallRelease{policy,bytes}', 1):
+        d('open', 'built from an existing Box, whose owner is not closed'),
     # Calls of the other public unsafe Box constructors inside the library.
     ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'empty_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
     ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_str_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
@@ -201,7 +203,7 @@ SITES = {
         d('open', 'the bytes come from a Vec, whose charge invariant is not in this pilot'),
     # Macros (expanded at user sites or inside the library).
     **{('Box', 'macro', f, '', m, '', 1): d('excluded', 'a macro body: expands at its use site') for f, m in (
-        ('src/boxed/owned.rs', 'box_unsize'), ('src/boxed/pinned.rs', 'pin_box_unsize'), ('src/boxed/call.rs', 'box_call_once'),
+        ('src/boxed/owned.rs', 'box_unsize'), ('src/boxed/pinned.rs', 'pin_box_unsize'),
         ('src/boxed/traits.rs', 'downcast'), ('src/boxed/traits.rs', 'error_downcast'))},
 }
 
@@ -372,7 +374,7 @@ def charge_sites(root, rows):
         text = strip_comments(path.read_text())
         for m in re.finditer(r'\bmacro_rules!\s*(\w+)', text):
             inner = text[m.end():block_end(text, text.index('{', m.end()))]
-            if re.search(r'from_raw_parts|CallRelease::new|into_inner_unchecked|into_raw_parts', inner) and 'boxed' in inner + rel:
+            if re.search(r'from_raw_parts|CallRelease|into_inner_unchecked|into_raw_parts', inner) and 'boxed' in inner + rel:
                 found.append(dict(owner='Box', kind='macro', file=rel, context='', function=m.group(1), expression='',
                                   line=text[:m.start()].count('\n') + 1))
     count = {}

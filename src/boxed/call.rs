@@ -7,14 +7,21 @@ pub struct CallRelease<P: AllocationPolicy> {
     policy: P,
     bytes: usize,
 }
-impl<P: AllocationPolicy> CallRelease<P> {
-    /// # Safety
-    /// This guard must own exactly the charge of an allocation transferred to a
-    /// standard Box. That allocation must be freed before the guard is dropped.
-    #[doc(hidden)]
-    pub unsafe fn new(policy: P, bytes: usize) -> Self {
-        Self { policy, bytes }
-    }
+/// Split an owner into the charge release and the standard owner of its allocation.
+/// No allocation is performed. The release owns the charge of the allocation;
+/// dropping it ends jzap's accounting for that allocation, as `Vec::into_std` does.
+/// `box_call_once!` drops it after the standard owning call frees the storage.
+#[doc(hidden)]
+pub fn into_call_parts<T: ?Sized, P: AllocationPolicy>(
+    this: Box<T, P>,
+) -> (CallRelease<P>, StandardCallOwner<T>) {
+    let bytes = Box::allocation_layout(&this).size();
+    let (ptr, policy) = Box::into_raw_parts(this);
+    let release = CallRelease { policy, bytes };
+    // SAFETY: identical global allocation layout; ownership transferred once.
+    // The charge moves to the release; the std owner frees without accounting.
+    let owner = unsafe { alloc::boxed::Box::from_raw(ptr.as_ptr()) };
+    (release, owner)
 }
 impl<P: AllocationPolicy> Drop for CallRelease<P> {
     fn drop(&mut self) {
@@ -34,16 +41,13 @@ impl<P: AllocationPolicy> Drop for CallRelease<P> {
 macro_rules! box_call_once {
     (@argument_type $arg:expr) => { _ };
     ($value:expr; $($arg:expr),* $(,)?) => {{
-        let __owner = $value;
-        let __bytes = $crate::boxed::Box::allocation_layout(&__owner).size();
-        let (__ptr, __policy) = $crate::boxed::Box::into_raw_parts(__owner);
-        // SAFETY: the charge is transferred with its allocation; local destruction
-        // order frees the standard callable owner before releasing its charge.
-        let __release = unsafe { $crate::boxed::CallRelease::new(__policy, __bytes) };
+        // The release is declared before the callable, so local destruction order
+        // frees the standard callable owner before releasing its charge.
+        let (__release, __owner) = $crate::boxed::into_call_parts($value);
         // Explicit FnOnce selection also works around concrete Box call inference
         // selecting Fn on supported stable Rust. Coercion preserves the allocation.
         let __callable: $crate::boxed::StandardCallOwner<dyn FnOnce($($crate::box_call_once!(@argument_type $arg)),*) -> _ + '_> =
-            unsafe { $crate::boxed::StandardCallOwner::from_raw(__ptr.as_ptr()) };
+            __owner;
         __callable($($arg),*)
     }};
 }

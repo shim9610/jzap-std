@@ -495,8 +495,9 @@ def main():
     # and the six swap operands of Vec::try_reuse_larger_buffer.
     assert owner['source_bindings']['state_lends']==10
     assert owner['source_bindings']['constructor_fields']==132
-    assert owner['source_bindings']['unsafe_callers']==181
-    assert len(owner['owner_expressions']['caller_bindings'])==181
+    # 180 since 2026-12-01: the two box_call_once macro blocks became one library block (into_call_parts).
+    assert owner['source_bindings']['unsafe_callers']==180
+    assert len(owner['owner_expressions']['caller_bindings'])==180
     generated=evidence(ROOT/'target/verification/owner-protocol/owner-protocol.generated.rs').read_text()
     native=next(r for r in owner['results'] if r['name']=='owner-protocol')
     assert hashlib.sha256(generated.encode()).hexdigest()==native['generated_sha256'],'generated proof input differs from the verified input'

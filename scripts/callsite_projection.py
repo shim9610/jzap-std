@@ -33,7 +33,7 @@ REPRESENTATION={('method',name) for name in (
     'crate::init::collection::fill','crate::init::prefix::initialize','prefix::initialize','initialize_one','write_next',
     'alloc::boxed::Box::into_raw','alloc::boxed::Box::from_raw','Box::into_std',
     'alloc::vec::Vec::from_raw_parts','Vec::from_raw_parts','alloc::string::String::from_utf8_unchecked',
-    'OsString::from_encoded_bytes_unchecked','crate::boxed::CallRelease::new','crate::boxed::StandardCallOwner::from_raw',
+    'OsString::from_encoded_bytes_unchecked',
     'crate::capacity::Capacity::from_validated_raw','crate::error::InitError::Storage','Err')}|{('macro','core::ptr::addr_of_mut')}
 
 

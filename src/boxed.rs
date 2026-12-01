@@ -261,7 +261,7 @@ mod traits;
 pub use pinned::Pinned;
 mod call;
 #[doc(hidden)]
-pub use call::{CallRelease, StandardCallOwner};
+pub use call::{CallRelease, StandardCallOwner, into_call_parts};
 
 /// Strict dynamic owners do not implicitly expose indexing or escape pinning.
 /// ```compile_fail

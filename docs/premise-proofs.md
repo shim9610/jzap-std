@@ -517,7 +517,8 @@ table, establishes for a row:
    an assignment to a charge field or to a whole owner (`*self = ..`), a
    `&mut` borrow or pattern binding of a charge field, a call of the
    owner's public `unsafe` constructors (`Box::from_raw_parts` under any
-   path, `CallRelease::new`), and an extraction of a charge field
+   path; `CallRelease::new` until its removal on 2026-12-01, see
+   "Owner decision of 2026-12-01" below), and an extraction of a charge field
    (`Box::into_raw_parts`, `ptr::read` of a charge field). Each site is
    mapped in the pinned table `SITES` to Kani harnesses, to `open` with a
    reason, or to `excluded` (a public `unsafe` entry point or a macro that
@@ -574,11 +575,14 @@ such harness does not get the basis.
 
 **Excluded.** Public `unsafe` entry points through which the user hands raw
 ownership to the library or takes it out (`Box::from_raw_parts`,
-`Box::from_raw`, `CallRelease::new`, the `assume_init` functions,
+`Box::from_raw`, the `assume_init` functions,
 `Box<str>::from_utf8_unchecked`, the `from_bytes_unchecked` functions,
 `Vec::from_raw_parts`) and the rows of macros that expand at user sites
-(`box_unsize`, `pin_box_unsize`, `box_call_once`, the downcast macros) are
-not covered. Such a row goes to the fixed trust-boundary list only if it is
+(`box_unsize`, `pin_box_unsize`, the downcast macros) are
+not covered. (`CallRelease::new` and the `box_call_once` macro rows were in
+this list until 2026-12-01; the constructor was removed and the macro now
+calls the safe library function `into_call_parts`, see "Owner decision of
+2026-12-01" below.) Such a row goes to the fixed trust-boundary list only if it is
 exactly one item there ("the caller of a public `unsafe fn` meets its
 documented contract"), under the rules of `trust-boundary`; otherwise it
 stays `premise-stated-not-proved`. A library call of such a function is a
@@ -3868,7 +3872,8 @@ Checked from the source and the scanner inventory:
 bare byte count:
 
 - `storage::deallocate` and `storage::reallocate` (the old size);
-- `CallRelease::drop` (built only by `pub unsafe fn CallRelease::new`);
+- `CallRelease::drop` (built only by `pub unsafe fn CallRelease::new`; since
+  2026-12-01 only by the safe library function `into_call_parts`);
 - `WeakRelease::drop` (`src/shared.rs`, the retired word);
 - `Vec::into_std`;
 - `BTreeMap::try_append` (two).
@@ -4688,7 +4693,9 @@ Apart from that stopped invocation nothing timed out.
    `Box<str>::from_utf8_unchecked` and `Vec::from_raw_parts`. Should they get
    contracts of their own with the basis `trust-boundary` (item "public unsafe
    caller"), as in unit 9? `Box::from_raw_parts` and `Vec::from_raw_parts` are
-   also called by the library.
+   also called by the library. (2026-12-01: `CallRelease::new` was removed;
+   its 2 rows are now in the safe library function `into_call_parts`, see
+   "Owner decision of 2026-12-01" below.)
 
 ### Owner decisions of 2026-11-30
 
@@ -5821,6 +5828,10 @@ sized Buffer runs with symbolic hints (CBMC ran out of memory on a shrinking
 | `AllocationGuard` | 6 | 3 | 3 | 0 | no (built in `Box::drop`, `into_inner`, the `IntoIter` `Drop`) |
 | `CallRelease` | 1 | 0 | 0 | 1 | no (public `unsafe` constructor, macro only) |
 
+(2026-12-01: `CallRelease::new` was removed. `CallRelease` is now 1 site,
+`open`, built only by the safe `into_call_parts`; `Box` is 75 sites, 13
+harness, 49 open, 13 excluded. See "Owner decision of 2026-12-01" below.)
+
 `Box` is open for: library functions that consume an existing `Box`
 (`into_inner`, `take`, `into_boxed_slice`, `write`, `try_into_array`,
 `into_iter`, `into_bytes`, the `CStr`/`OsStr`/`Path` conversions, the
@@ -5873,6 +5884,10 @@ harness leaves the consume row stated; `Box` is not closed),
 | `reallocation_credit` | 3 | 3 | 0 | `Buffer::reserve` 1, `Buffer::finish` 1 (consume, `Buffer` closed), `try_from_std_vec_in` 1 (the unmetered shrink of the adopted std storage; its harness checks the whole function) | - |
 | `released_credit` | 2 | 0 | 2 | - | `AllocationGuard::drop` (the guard is not closed: built in `Box::drop`, `into_inner`, the `IntoIter` `Drop`); `CallRelease::drop` (public `unsafe` constructor, macro only) |
 | `transferred_credit` | 65 | 11 | 54 | `try_init_in` 1 (the guard), `try_new_uninit_in` 1, `try_new_zeroed_in` 1, `try_from_std_in` 1, `empty_in` 1, `try_init_slice_in` 1, `try_new_uninit_slice_in` 1, `try_new_zeroed_slice_in` 1, `try_from_std_vec_in` 2, `Buffer::drop` 1 | 22 rows consume an existing `Box`, `IntoIter` or guard, and those owners are not closed (`Box::drop`, the `IntoIter` `Drop`, `into_inner` 2, `take`, `into_boxed_slice`, `write`, `into_raw_parts`, `try_into_array`, `into_std_vec`, `into_bytes`, `into_std_string`, `Box<str>::try_clone_from`, `Box::into_std`, `into_pin`, `Pinned::as_ref`/`as_mut`/`into_std`, `try_into_bytes_with_nul`, `try_into_os_str`, `try_from_os_str`, `try_from_std_path_buf_in`); 11 rows are in public `unsafe` entry points (`from_raw_parts` 3, `from_raw`, the two `assume_init`, `from_utf8_unchecked`, `from_bytes_unchecked` 2, `CallRelease::new` 2); 6 rows are macro bodies (`box_call_once` 2, `box_unsize`, `pin_box_unsize`, `downcast`, `error_downcast`); 12 rows build the `Box` through a library call of `from_utf8_unchecked` or `from_bytes_unchecked`, which is not harnessed in this pilot (`Box<str>::empty_in`, `try_from_str_in`, `try_from_utf8`, `try_from_std_string_in` 2, the two `text.rs` collectors, `try_from_c_str_in`, `try_from_bytes_with_nul`, `try_from_os_str_in`, `try_from_std_os_string_in` 2); 3 rows adopt a std `Box` without a budget (`Box::from_std`, `Pinned::from_std` 2) |
+
+(2026-12-01: the 2 `CallRelease::new` rows and the 2 `box_call_once` rows
+were replaced by 3 rows in the safe `into_call_parts`, which stay stated; see
+"Owner decision of 2026-12-01" below.)
 
 The rows of public `unsafe` entry points would match the trust item "the
 caller of a public `unsafe fn` meets its documented contract", but
@@ -6194,3 +6209,124 @@ repeated on the final tree):
 Not run: the full certificate campaign (`scripts/verify_panic_paths.py`),
 `verify_shared.py` and loom (not rerun in this step; the `shared` summary
 used by the counts is reused from step 3).
+
+### Owner decision of 2026-12-01: `CallRelease::new` removed
+
+`CallRelease::new` (`src/boxed/call.rs`) was a `#[doc(hidden)] pub unsafe fn`
+whose safety promise (the guard owns exactly the charge of an allocation moved
+into a std `Box`, and that allocation is freed before the guard drops) was not
+in the public manual; only the exported macro `box_call_once!` called it. The
+owner decided on 2026-12-01 to remove it (option "나") rather than document
+it. This is an approved product API change, separate from the proof work.
+
+**Change.** `CallRelease::new` is gone; `CallRelease` keeps its private fields
+`policy` and `bytes` and its `Drop`. A safe library function builds it:
+
+```rust
+#[doc(hidden)]
+pub fn into_call_parts<T: ?Sized, P: AllocationPolicy>(
+    this: Box<T, P>,
+) -> (CallRelease<P>, StandardCallOwner<T>)
+```
+
+It computes `Box::allocation_layout(&this).size()`, splits the owner with
+`Box::into_raw_parts`, builds `CallRelease { policy, bytes }` and adopts the
+pointer with `alloc::boxed::Box::from_raw` (the same reasoning as
+`Box::into_std` for the unmetered owner: identical global allocation layout,
+ownership transferred once). `box_call_once!` now binds
+`let (__release, __owner) = into_call_parts($value);`, coerces `__owner` to
+`StandardCallOwner<dyn FnOnce(_, ..) -> _ + '_>` (an unsizing coercion) and
+calls it. The macro expansion holds no `unsafe` block. The release is declared
+before the callable, so the callable's storage is freed by the std owning call
+(or by the drop of the callable when an argument expression or the callable
+unwinds) before the charge is released, as before. A scratch program with a
+recording global allocator observed, on this tree and on `4b1c994`, the
+ledger's `occupied` still at the callable's 24 bytes when its storage was
+freed and 0 afterwards, on the normal return, on a panicking argument and on a
+panicking callable.
+
+`into_call_parts` is safe, so safe code can call it directly and drop the
+release before the std owner. That ends jzap's accounting for the allocation
+while the allocation lives on, as the existing safe `Vec::into_std` does
+(`src/vec/ownership.rs`, "Explicitly end jzap's accounting"); it does not
+affect memory safety and keeps `occupied + available <= limit`.
+
+**Scanners and pins.**
+
+| File | Change |
+| --- | --- |
+| `scripts/charge_closure.py` | `CallRelease` constructor site: now `into_call_parts` (`CallRelease{policy,bytes}`), `open` ("built from an existing Box, whose owner is not closed"); new `Box` extraction site `into_call_parts` (`Box::into_raw_parts`), `open`; the `box_call_once` macro site is gone (the body names no charge constructor); the macro detection pattern names `CallRelease` instead of `CallRelease::new` |
+| `scripts/caller_bindings.py` | the `('CallRelease','new')` factory is removed; a `CallRelease` literal is accepted only in `into_call_parts` with `policy`, `bytes` and binds `transferred_credit`; the macro-text pins are replaced by pins of the `into_call_parts` body (bytes from `allocation_layout`, one split, one literal) and of the macro's `let (__release, __owner) = ..into_call_parts($value);`; `crate::boxed::CallRelease::new` and `crate::boxed::StandardCallOwner::from_raw` are removed from the allowed unsafe calls |
+| `scripts/callsite_projection.py` | the same two calls removed from its allowed set |
+| `scripts/check_unsafe_inventory.py` | blocks 608 to 607 (`G12` 2 to 1), ordinary unsafe signatures 118 to 117, macro unsafe blocks routed to the expansion test 7 to 5, expansion marker `::jzap::boxed::into_call_parts` instead of the two removed calls |
+| `scripts/verify_owner_protocol.py`, `scripts/source_certificate.py` | owner unsafe callers 181 to 180 (two macro blocks became one library block) |
+
+**Charge closure** (`scripts/charge_closure.py --controls`): 89 sites, 22
+harness, 54 `open`, 13 `excluded` (before: 52 `open`, 15 `excluded`).
+
+| Owner | Sites | Harness | Open | Excluded | Closed |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Box` | 75 | 13 | 49 | 13 | no |
+| `CallRelease` | 1 | 0 | 1 | 0 | no (built from an existing `Box`) |
+
+The other owners are unchanged.
+
+**Rows.** From the certificate's own `obligations` and `obligation_counts`
+(local `target/verification/i16/unit2/callrelease/counts/`, the same method
+as "Owner-credit refinement": before on a copy of `4b1c994` with the
+owner-protocol summary of that tree, after on this tree with the fresh
+owner-protocol summary and the fresh all-target direct-Verus summary; the
+other area summaries reused as there):
+
+| `src/boxed/call.rs` rows | Before | After | Disposition |
+| --- | --- | --- | --- |
+| `released_credit` | `CallRelease::drop` 1 | `CallRelease::drop` 1 | `premise-stated-not-proved` |
+| `transferred_credit` | `CallRelease::new` 2 (fields `policy`, `bytes`; a public `unsafe` entry point), `box_call_once` 2 (the two macro `unsafe` blocks) | `into_call_parts` 3 (fields `policy`, `bytes`; its `Box::from_raw` block) | `premise-stated-not-proved` |
+
+None of these rows moves. `into_call_parts` consumes an existing `Box`, so
+its `transferred_credit` rows are in the group "consume an existing `Box`"
+and need the `Box` owner closed; `CallRelease::drop` needs `CallRelease`
+closed, which needs the same. `Box` is not closed (48 `open` sites of the
+pilot plus this one), so the rows stay stated under the existing rules. They
+are no longer rows of a public `unsafe` entry point or of a macro body, so
+decision 2 of step 3 (a row-level `trust-boundary` for public `unsafe` entry
+points) no longer concerns them.
+
+| Disposition | Before (`4b1c994`) | After |
+| --- | ---: | ---: |
+| pinned-ownership-induction | 38 | 38 (the same rows) |
+| premise-stated-not-proved | 924 | 923 |
+| other dispositions | 235 | 235 (unchanged) |
+| total | 1,197 | 1,196 |
+
+`Box` rows of the four credit contracts: 94 to 93 (`transferred_credit`
+stated 54 to 53).
+
+**Machine code.** Product files touched: `src/boxed/call.rs`, `src/boxed.rs`
+(the re-export). The five benchmark executables against `72c1872`:
+byte-identical by `cmp`, `codegen_diff.py` 691, 834, 706, 645 and 573 bodies
+with 0 differing (none of them uses `box_call_once!`).
+
+**Checks** (2026-12-01, fresh on this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity (five executables vs `72c1872`) | byte-identical, 0 differing bodies | 29 s |
+| `cargo test --test box_complete --test unsafe_paths --all-features` | 31 and 11 passed | under 1 min |
+| `cargo test --locked --offline` (default; `--all-features`) | 450 passed, 0 failed; 462 passed, 0 failed | under 1 min each |
+| Miri, strict provenance, Tree Borrows and i686 (`verify.sh --area box --test-target box_complete`) | PASS, 31 tests in each mode | 57 s |
+| Miri, the same three modes (`verify.sh --area foundation --test-target unsafe_paths`) | PASS, 11 tests in each mode | 7 s |
+| `panic=abort` release run of `examples/abort_failure.rs` | exit 0 | 6 s |
+| `python3 scripts/check_box_compatibility.py` | 14 expected compiler outcomes confirmed | 5 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 4 scanner controls refused | 4 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; `source_closure_complete` true, 180 unsafe callers; 64 mutations detected | 16 min 17 s |
+| `python3 scripts/verify_direct_verus.py` (all 35 targets) | PASS; `local-budget` 349, `concurrent-budget` 335, `ledger-refinement` 366 | 4 min 23 s |
+| `python3 tools/verifast/check.py --offline` | ALL PASSED | 35 s |
+| `python3 scripts/check_link_exits.py` (four profiles) | product: retained panic call sites release 6, release-lto 9, release-checked 6, debug 81, the same functions and targets as the earlier run `target/verification/i16/final/link` (commit `a1af8a5`); all controls detected | 4 min 52 s |
+| `bash scripts/verify.sh` (quick: runner, format, tests, clippy) | PASS (`test_verify.py` 96 tests OK) | 2 min 22 s |
+| `bash scripts/verify.sh --check docs` | PASS | 3 s |
+| `python3 scripts/check_unsafe_inventory.py` | the census (607 blocks, 117 signatures), the expansion markers and the 5 routed macro blocks pass; the script then stops at `assert len(shared_bindings())==172` (`shared_bindings` returns 186, the same on `4b1c994`; not changed here) | 24 s |
+
+Not run in this step: the full certificate campaign
+(`scripts/verify_panic_paths.py`), `verify_budget_native.py`,
+`verify_shared.py`, loom and `verify_wrapping_memory.py`.

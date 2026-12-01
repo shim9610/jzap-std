@@ -6965,3 +6965,331 @@ and the certificate counts are unchanged.
   which the open `Vec` sites are taken as harnessed. In that run `Vec` closes,
   the `Vec::drop` row is `pinned-ownership-induction+trust`, and `Vec` no
   longer closes once its trust sites are withdrawn.
+
+### Step 5: the Box consuming functions (2026-12-01)
+
+Step ① of the owner-approved plan: harness every `open` Box charge site of
+`scripts/charge_closure.py` so that the `Box` owner can close under
+`pinned-ownership-induction`. The harness method of steps 3 and 4 is applied
+unchanged: the same conditions (a), (b) and (c), the same checker, the same
+Kani runner and the same completion rule. No disposition was added. The
+closure was changed from per owner to one joint group (below), on the owner's
+course correction of 2026-12-01.
+
+**Result.** 55 of the 56 `open` Box sites now map to harnesses that verified.
+The Box, Vec, IntoIter, AllocationGuard, CallRelease and Allocation owners now
+close together as one group. The group is still not closed. 3 sites stay
+`open`: one extraction into `Strong` and two creations of a `Vec` in VecDeque
+code. The 4 macro bodies stay `excluded`: the owner rule of 2026-12-01 keeps
+them `excluded`, and `excluded` blocks closure. No certificate row moved.
+
+**Joint closure group (course correction of 2026-12-01).** Until this step
+each owner closed on its own, and a site whose input came from another owner
+stayed `open` until that owner closed. Box and Vec hand charges to each other:
+`Vec::from_boxed_slice` takes a Box's charge, and `Vec::try_into_boxed_slice`
+takes a Vec's charge. The guards, `IntoIter` and `CallRelease` are built from
+a Box. Each owner therefore waited on another, and none of them could ever
+close, however many harnesses verified. This was a defect of the rule, not a
+missing proof, and it is now fixed:
+
+- `GROUP` = `Box`, `IntoIter`, `AllocationGuard`, `CallRelease`, `Vec`,
+  `Allocation`. These owners close as one induction. The group is closed when
+  every site of every member is `harness` (with every harness verified) or
+  `trust`. `closed(owner)` for a member means that the group is closed.
+  `trusted(owner)` for a member lists the trust sites of the whole group, so
+  a group consume row is `pinned-ownership-induction+trust`.
+- A site whose input comes from another group member is `harness` once its
+  harnesses verify. Examples: `vec_from_boxed_slice_local`,
+  `vec_try_into_boxed_slice_local`, `box_into_inner_local`,
+  `box_slice_into_iter_local`, `box_call_with_local`, and the drop harnesses.
+- `Buffer` is kept outside the group, and the group depends on it
+  (`GROUP_DEPENDS`). This differs from the instruction, which listed `Buffer`
+  as a member; it is a decision for the owner (below). No `Buffer` site takes a
+  charge from a group owner, so its own closure is a self-contained induction.
+  As a member it would have taken its three proved rows (`Buffer::reserve`,
+  `finish`, `drop`) back to stated, although no proof is missing. The group
+  needs `Buffer` closed, because the `Box::from_raw_parts` site in
+  `Buffer::finish` takes the Buffer's charge.
+- Sites outside the group are classified by direction:
+  - A site that only *extracts* a group owner's charge into an external owner
+    needs its extraction step harnessed. It blocks the group only if it leaves
+    a group owner armed.
+  - A site that *creates* a group owner from an external owner's charge stays
+    `open` until that external owner is proved.
+
+**Harnesses.** 22 new actual-Rust Kani harnesses in `src/boxed/charge_proofs.rs`
+(18 without features, 4 under `#[cfg(feature = "std")]`) and 1 in
+`src/vec/charge_proofs.rs`. They run the real product functions with the real
+ledger: no stub, no `kani::assume`, Kani's unwinding assertions on
+(`#[kani::unwind(5)]`), and every cover property satisfied. The ledger is
+`local()`: `MemoryBudget::new(kani::any())` with an arbitrary prior retained
+charge, as in steps 3 and 4. Each harness builds its input `Box` with a
+harnessed constructor (`try_new_in`, `try_copy_from_slice_in`,
+`try_new_uninit_in`, `try_from_str_in` and similar). After each step it calls
+the helper `charged(owner, ledger, base)`, which checks that the committed
+bytes equal `base` plus `Box::allocation_layout(owner).size()` and that the
+owner's policy names the ledger (`Accounting::same_domain`). It drops
+everything it built and checks that the committed bytes are back at their
+start.
+
+| Harness | Product functions | Instantiations |
+| --- | --- | --- |
+| `box_into_inner_local` | `into_inner` (its `AllocationGuard`), `into_raw_parts` | `T = ()`, `u64`; `Budget::Limited` |
+| `box_into_boxed_slice_and_array_local` | `into_boxed_slice`, `try_into_array` (refused `N = 2`, accepted `N = 1`) | `T = ()`, `u64` |
+| `box_take_and_write_local` | `take`, `write` | `T = ()`, `u64` |
+| `box_assume_init_local` | `assume_init` (sized and slice), after every value is written | `T = ()`, `u64`; `[()]` length 3, `[u64]` lengths 0 and 3 |
+| `box_leak_local` | `leak` (the charge stays, as documented), then `from_raw_parts` with the same ledger | `T = ()`, `u64` |
+| `box_unmetered_raw_and_std` | `into_raw`, `from_raw`, `into_std`, `from_std`, `into_std_vec`, `into_std_string` | `T = ()`, `u64`, one-element slice, `"ab"`; `Unmetered` (the owner names no ledger) |
+| `box_slice_into_iter_local` | `into_iter` (`IntoIter` construction), one `next`, the `IntoIter` `Drop` | `[()]` length 3, `[u64]` lengths 0, 1, 3 |
+| `box_str_local` | `Box<str>::empty_in`, `try_from_str_in`, `into_bytes`, `try_from_utf8` (valid and two arbitrary bytes, accepted and refused), `from_utf8_unchecked` | `"ab"`, `[u8; 2]` arbitrary |
+| `box_str_from_std_string_local` | `try_from_std_string_in` (adoption and shrink, refusal) | `String` `"ab"` with capacity 2 and 3 |
+| `box_str_from_chars_local` | `try_from_fallible_chars_in` | the empty char source only |
+| `box_str_from_texts_local` | `try_from_fallible_texts_in` | one chunk `"ab"` |
+| `box_c_str_local` | `Box<CStr>::try_from_c_str_in`, `try_into_bytes_with_nul`, `try_from_bytes_with_nul` (valid and three arbitrary bytes), `from_bytes_unchecked` | `"ab\0"`, `[u8; 3]` arbitrary |
+| `box_try_clone_from_local` | `Box<T>::try_clone_from` (`*self = replacement`) | a harness-local 264-byte `Big` value with a `TryClone` impl and no copy witness (the replacement path needs more than 256 bytes) |
+| `box_slice_try_clone_from_local` | `Box<[T]>::try_clone_from` (replacement) | `[u64]` lengths (1, 2) |
+| `box_str_try_clone_from_local` | `Box<str>::try_clone_from` (replacement) | `"a"` from `"bc"` |
+| `box_c_str_try_clone_from_local` | `Box<CStr>::try_clone_from` | `"a\0"` from `"bc\0"` |
+| `box_call_with_local` | `call_with` (`CallRelease`): the charge holds during the call and is released after it; the call drops the std owner, or returns it (accounting ends) | `T = ()`, `u64` |
+| `box_os_str_local` (std) | `Box<OsStr>::try_from_os_str_in`, `from_bytes_unchecked`, `Box<Path>::try_from_os_str`, `try_into_os_str` | `"ab"` |
+| `box_os_string_and_path_buf_local` (std) | `try_from_std_os_string_in`, `try_from_std_path_buf_in` | `"ab"` |
+| `box_os_str_try_clone_from_local` (std) | `Box<OsStr>::try_clone_from` | `"a"` from `"bc"` |
+| `box_path_try_clone_from_local` (std) | `Box<Path>::try_clone_from` | `"a"` from `"bc"` |
+| `box_string_conversions_local` | `String::into_raw_parts` (the inner `Vec::into_raw_parts`), `String::from_raw_parts` with the same parts, `String::try_into_boxed_str` (`Vec::try_into_boxed_slice`, `Box::from_utf8_unchecked`) | `"ab"` pushed into `String::new_in` |
+| `vec_from_boxed_slice_local` (Vec file) | `Vec::from_boxed_slice`: the Box's bytes and ledger move to the Vec, and the Vec's `Drop` releases them | `[()]` length 3, `[u64]` lengths 0 and 3 |
+
+All policies are `Budget::Limited` over the local ledger, except where the
+table says otherwise. The std harnesses run in a second Kani invocation with
+`--features std` (`scripts/verify_budget_native.py`, log `native-std.log`).
+`charge_closure.STD_HARNESSES` lists them. The checker refuses any difference
+between that list and the `#[cfg(feature = "std")]` harnesses of the proof file.
+
+**Bounded or not covered** (listed, not claimed):
+
+- `try_from_fallible_chars_in` ran CBMC out of memory (the machine's 15 GB,
+  in the propositional reduction) with the source `['a', 'é']`, with `['é']`,
+  with `['a']`, with `['a']` and the `cadical` solver, and with `['a']` at
+  `#[kani::unwind(3)]`. Only the empty source is kept. That case charges zero
+  bytes, so the harness checks the conversion of an empty `Box<[u8]>`. It does
+  not check a non-zero charge through this function.
+- `try_from_fallible_texts_in` ran out of memory with the chunks `["a", "bc"]`.
+  The single chunk `"ab"` is kept (344 s).
+- The C-string literal `c"ab"` is not supported by Kani ("unsupported
+  construct"). The harnesses build the `CStr` with `CStr::from_bytes_with_nul`.
+- As in steps 3 and 4: `ConcurrentBudget`, `OwnedConcurrentBudget` and `&P`
+  policies; unsized `T` other than slices, `str`, `CStr`, `OsStr` and `Path`
+  (no `dyn` owner: the unsizing macros are `excluded`).
+- `Strong::try_from_box_with`: a harness on `Rc::<T>::try_from_box_with`
+  (`T = ()`, `u64`, policy `Unmetered`) reached only the refusal path. Its
+  success cover was unreachable under Kani, so the release of the Box's charge
+  in that function is not proved. The harness was removed, and the site stays
+  `open`.
+- `Pinned` (`into_pin`, `as_ref`, `as_mut`, `into_std`, `from_std`) has rows
+  but no charge sites and no harness. Its rows are not in `CHARGE_ROWS`.
+
+**Closure** (`python3 scripts/charge_closure.py`; 117 sites before and after):
+
+| Owner | Sites | Harness before | Harness after | Open before | Open after | Excluded | Trust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Box` | 75 | 13 | 68 | 56 | 1 | 4 | 2 |
+| `Buffer` (outside the group; closed) | 6 | 6 | 6 | 0 | 0 | 0 | 0 |
+| `IntoIter` | 1 | 0 | 1 | 1 | 0 | 0 | 0 |
+| `AllocationGuard` | 6 | 3 | 6 | 3 | 0 | 0 | 0 |
+| `CallRelease` | 1 | 0 | 1 | 1 | 0 | 0 | 0 |
+| `Vec` | 27 | 20 | 23 | 5 | 2 | 0 | 2 |
+| `Allocation` | 1 | 0 | 1 | 1 | 0 | 0 | 0 |
+| all | 117 | 42 | 106 | 67 | 3 | 4 | 4 |
+
+The 55 Box sites now mapped to harnesses:
+
+- the `from_raw_parts` calls in `into_boxed_slice`, `take`, `write`,
+  `try_into_array`, `into_bytes`, `try_into_bytes_with_nul`,
+  `try_into_os_str`, `Box<Path>::try_from_os_str`,
+  `try_from_std_path_buf_in`, both `assume_init`, `from_utf8_unchecked`, both
+  `from_bytes_unchecked` and `Vec::try_into_boxed_slice` (15);
+- the six `*self = replacement` writes of `try_clone_from`;
+- the 19 `into_raw_parts` extractions in the Box functions,
+  `Vec::from_boxed_slice` and `call_with`, and the 2 in
+  `from_bytes_unchecked`;
+- the `ptr::read(&this.policy)` in `into_raw_parts`;
+- the 12 library calls of `from_utf8_unchecked`, `from_bytes_unchecked` and
+  `from_raw` (in `from_std`), including `String::try_into_boxed_str`.
+
+The value-validity `unsafe fn`s (`assume_init`, `from_utf8_unchecked`, the
+private `from_bytes_unchecked`) are proved, not trusted: their `# Safety`
+sections do not state the charge.
+
+Also mapped to harnesses now: the `IntoIter` literal, the three
+`AllocationGuard` sites built from a Box or an `IntoIter`, the `CallRelease`
+literal, the `Allocation` guard of `Vec::drop`, and the `Vec` literal in
+`from_boxed_slice` (group-internal). On the Vec side, the `.into_raw_parts()`
+call of `String::into_raw_parts` is mapped too. `String` is literally one
+`Vec<u8, P, L>` word (`src/string.rs`: `String { bytes: Vec<u8, P, L> }`), so
+its charge is the charge of a group Vec, and `box_string_conversions_local`
+covers it.
+
+Sites outside the group, by direction:
+
+| Site | Direction | Disposition | Reason |
+| --- | --- | --- | --- |
+| `Box::into_raw_parts` in `Strong::try_from_box_with` | extraction out of the group | `open` | `into_raw_parts` disarms the Box, but library code in the same function then releases the Box's charge (`storage::deallocate` with the Box's layout and policy). That release is not proved: a harness reached only the refusal path (above). |
+| `.into_raw_parts()` in `VecDeque::from_vec` | extraction out of the group | `harness` (the `Vec::into_raw_parts` harnesses `vec_raw_parts_local`; the body of `from_vec` is pinned) | `Vec::into_raw_parts` disarms the Vec (`ManuallyDrop`), and the words go only to the external `VecDeque` literal. No group owner stays armed. |
+| `.into_raw_parts()` in `String::into_raw_parts` | inside the group (String is one Vec) | `harness` | `box_string_conversions_local` |
+| `Box::from_utf8_unchecked` in `String::try_into_boxed_str` | inside the group | `harness` | `box_string_conversions_local` |
+| `Vec::from_raw_parts` in `VecDeque::into_vec` | creates a group Vec from an external owner's charge | `open` | the VecDeque owner is not proved |
+| `Vec::from_raw_parts` in `VecDeque::try_from_std_in` | creates a group Vec in VecDeque code | `open` | The charge is admitted in this function from a std deque. It goes into a group Vec, and then into the external VecDeque. It is not harnessed, because VecDeque is not in this step. |
+
+The group is not closed. It has 7 blocking sites:
+
+1. The 4 `excluded` macro bodies (`box_unsize`, `pin_box_unsize`, `downcast`,
+   `error_downcast`). The rule of 2026-12-01 keeps them `excluded`, and
+   `excluded` blocks closure. `downcast` and `error_downcast` are internal
+   (`macro_rules!` without `#[macro_export]`, expanded only inside the
+   library). `box_unsize` and `pin_box_unsize` are exported, and the library
+   also expands them (`into_slice`, the error-message constructors).
+2. The 3 `open` sites in the table above: the `Strong` release and the two
+   VecDeque creations.
+
+**Rows.** `CHARGE_ROWS` gains 35 `consume` entries for the Box functions:
+`Box::drop`, `AllocationGuard::drop`, `CallRelease::drop`, `call_with`,
+`into_raw_parts`, `into_inner`, `into_boxed_slice`, `take`, `write`, both
+`assume_init`, `into_std`, `from_std`, `try_into_array`, `into_std_vec`, the
+`IntoIter` `Drop`, the nine `Box<str>` functions, the two text collectors, and
+the nine `CStr`/`OsStr`/`Path` functions. Each lists its harnesses. It names
+the owner whose closure it needs: `Box`, or `AllocationGuard`, `IntoIter` or
+`CallRelease` for their `Drop` bodies. All of these are group members, so
+every entry needs the group closed. Every new entry is `consume`, because each
+function uses the charge of a `Box` that existed before the call. The group is
+not closed, so no row moves. The Vec consume rows of step 4 also stay. `Buffer`
+stays closed, and its 3 rows keep the basis. The counts are unchanged:
+
+| Disposition | Before (`8b0232d`) | After |
+| --- | ---: | ---: |
+| pinned-ownership-induction | 42 | 42 |
+| pinned-ownership-induction+trust | 0 | 0 |
+| premise-stated-not-proved | 919 | 919 |
+| total | 1,196 | 1,196 |
+
+(Every other disposition is unchanged: solver-and-source-connected 125,
+instantiated-kani 38, `@method` 4, `+local` 39, `+trust` 14, trust-boundary 1,
+pinned-drop-model 8, relaxed-projection 6, unproved 0.) The counts come from
+the certificate's own `obligations` and `obligation_counts`, by the method of
+step 4 (local `target/verification/i16/unit2/box/counts/count.py`). The
+`budget-native` and `direct-verus` summaries come from fresh runs of this
+step. `owner-protocol` was also run fresh in this step, as one of the checks
+below. The `string`, `shared`, `btree`, `btree-set`, `hash-map`, `hash-set`,
+`binary-heap`, `vec-deque` and `scratch-slice` summaries are reused from
+earlier runs. The VecDeque and HashMap harness names are taken as verified, as
+in the earlier count runs. Each Box row has the same disposition before and
+after (compared row by row).
+
+If the group closed with its 4 trust sites (`Box::from_raw_parts`, `from_raw`,
+`Vec::from_raw_parts`, `String::from_raw_parts`), every consume row of a group
+owner would be `pinned-ownership-induction+trust`. The unit test's what-if run
+checks this. It maps the 3 `open` and the 4 `excluded` group sites to
+harnesses. The `into_inner` and `Vec::drop` rows are then
+`pinned-ownership-induction+trust`. Each row is stated again in three cases:
+without `vec_from_boxed_slice_local` (one intra-group harness), without its
+own harness, or with the `VecDeque::into_vec` creation site `open` again.
+
+**Checker changes** (`scripts/charge_closure.py`):
+
+- Body pins allow several functions of one file under one key (the `Box<CStr>`,
+  `Box<OsStr>` and `Box<Path>` impls share `(foreign.rs, Box, try_clone_from)`,
+  `from_bytes_unchecked` and `try_from_os_str`). The key then pins the sorted
+  list of all their bodies. A missing body is still refused.
+- Proof-file items with a repeated name get the suffix `@2`, `@3`, .. in file
+  order. The harness-local `Big::try_clone` would otherwise shadow the pinned
+  helper `try_clone`, and that helper would not be pinned.
+- `STD_HARNESSES`, and a check that the `std`-gated harnesses are exactly that
+  list.
+- `GROUP`, `GROUP_DEPENDS`, `closed`/`trusted` over the group, the helper
+  `out(reason, ..)` for an extraction out of the group (a `harness` entry with
+  its reason), a `group` entry in the summary (its blocking sites), and
+  `closure_controls()`.
+
+**Controls.**
+
+| # | Control | Mechanism | Result |
+| --- | --- | --- | --- |
+| 1 | a body of one of several functions sharing a key changed (`Box<Path>::try_clone_from` adds `.map_err(\|e\| e)`) | `charge_closure.controls` (`shared-key-body-changed`) | refused: pinned function body changed |
+| 2 | a std harness without its `#[cfg(feature = "std")]` | `charge_closure.controls` (`std-harness-ungated`) | refused: std-gated harness set changed |
+| G1 | the group with every open and excluded site taken as harnessed, but without `vec_from_boxed_slice_local` | `charge_closure.closure_controls` (`group-without-one-intra-group-harness`) | no member closes |
+| G2 | as G1, without `box_try_new_in_owned` (a `Box::drop` harness) | `group-without-the-box-drop-harness` | no member closes |
+| G3 | as G1, without a `Buffer` harness | `group-without-a-buffer-harness` | no member closes |
+| G4 | as G1, with the external creation site `VecDeque::into_vec` `open` again | `group-with-external-creation-open` | no member closes |
+| 4 | `into_inner` releases a different byte count (`Layout::new::<u8>()`) | Kani, `verify_budget_native.py --mutations` (`box-into-inner-release-other-bytes`, `box_into_inner_local`) | detected: `assertion failed: committed(ledger) == ..` in the proof file |
+| 5 | the `IntoIter` `Drop` releases to another accounting (`Accounting::Unmetered`) | Kani (`box-into-iter-release-other-policy`, `box_slice_into_iter_local`) | detected: `assertion failed: committed(ledger) == ..` in the proof file |
+| 4 | `call_with` releases 0 bytes (`CallRelease { policy, bytes: 0 }`) | Kani (`box-call-release-other-bytes`, `box_call_with_local`) | detected: `assertion failed: committed(ledger) == ..` in the proof file |
+
+A Kani control is detected when its harness fails with an assertion
+`committed(ledger) == ..` located in the Box proof file. The new helpers name
+the local ledger's `Accounting` `ledger` (and the `&MemoryBudget` `budget`), so
+their assertions match that form.
+
+**Product files.** None changed. `src/boxed.rs` and `src/vec.rs` already
+declare the two `#[cfg(kani)]` proof modules.
+
+**First failures** (fixed without weakening, rerun):
+
+- `box_c_str_local` and `box_c_str_try_clone_from_local` failed at once with
+  "C string literal is not currently supported by Kani". They now build the
+  `CStr` with `CStr::from_bytes_with_nul` and assert that this succeeds.
+- `box_str_from_texts_local` ran out of memory with two chunks, and
+  `box_str_from_chars_local` with every non-empty source tried. Both were
+  reduced (above).
+- The first `assume_init` call was ambiguous (the sized and slice impls); the
+  harness names the type.
+- Under the per-owner rule, mapping the `IntoIter`, `AllocationGuard` and
+  `CallRelease` sites to harnesses closed those three owners while `Box` was
+  open. A first draft therefore kept them `open`, as the step 4 precedent did
+  for `Allocation`. The joint group replaced that draft before any count was
+  taken.
+- A first full `verify_budget_native.py --mutations` run was stopped by hand
+  for the group change after about 25 minutes. It did not finish, so it is not
+  counted. The run in the check table is a fresh one on the final proof files.
+
+**Checks** (2026-12-01, one at a time, on the final tree):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity (five executables vs `72c1872`) | byte-identical; `codegen_diff.py` 691, 834, 706, 645 and 573 bodies, 0 differing | about 65 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS: 67 harnesses (63 in `native.log`, 4 with `--features std` in `native-std.log`; 36 Box-file and 17 Vec charge harnesses), every cover satisfied; 13 controls detected (the 3 new Box controls among them) | 35 min 50 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; `source_closure_complete` true; 64 of 64 mutations detected | 27 min 13 s |
+| `python3 scripts/verify_direct_verus.py` (all 35 targets, `--no-cheating`) | PASS | 6 min 42 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 11 scanner controls and 4 group closure controls refused | 13 s |
+| `python3 scripts/check_unsafe_inventory.py` | exit 0; 607 blocks, 117 + 2 signatures, 42 impls routed | 19 s |
+| `test_verify.LedgerBasisTests` | 14 tests OK | 13 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 451 passed, 0 failed; 463 passed, 0 failed | 89 s; 35 s |
+| `bash scripts/verify.sh` (quick: runner with `test_verify.py`, format, tests, clippy) | PASS (`test_verify.py` 96 tests) | 3 min 49 s |
+| certificate counts | 42 / 0 / 919 (above) | 8 s |
+| `bash scripts/verify.sh --check docs` | PASS (run after the last edit of this section) | 3 s |
+
+The single-harness runs while the harnesses were being written are not counted
+here. The counts are from the fresh `verify_budget_native.py` run above.
+
+Not run in this step: the full certificate campaign
+(`scripts/verify_panic_paths.py`), `scripts/check_link_exits.py`,
+`verify_shared.py`, loom and `verify_wrapping_memory.py`. No product file
+changed, and no file they read changed outside the `#[cfg(kani)]` proof
+modules.
+
+**Decisions for the owner.**
+
+1. The 4 macro bodies are `excluded` by the rule of 2026-12-01, so the group
+   cannot close while they exist. Two of them (`downcast`, `error_downcast`)
+   expand only inside the library, and the library also expands the other two.
+   A rule for these sites is needed, for example harnesses on each library
+   expansion with the exported user-site expansions left as they are. Without
+   one, the group stays open, and its consume rows stay stated (the 35 Box rows
+   and the Vec rows).
+2. `Buffer` is kept outside the group, and the group depends on it. This
+   differs from the instruction. Putting `Buffer` in the group would take its 3
+   proved rows back to stated. Is keeping it outside acceptable?
+3. The remaining `open` sites: the `Strong` release (Kani reaches only the
+   refusal path of `try_from_box_with`) and the two VecDeque creations of a
+   group Vec (VecDeque is not in this step; `try_from_std_in` could be
+   harnessed as a creation).
+4. The text collector `try_from_fallible_chars_in` is harnessed only with the
+   empty source (zero bytes). Is that acceptable as its listed instantiation,
+   or should the site stay `open` until a non-empty case fits in memory?

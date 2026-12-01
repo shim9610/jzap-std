@@ -115,6 +115,28 @@ def d(disposition, reason):
     return dict(disposition=disposition, reason=reason)
 
 
+def out(reason, *names):
+    """A site that only extracts a group owner's charge into an owner outside the
+    group: harnessed by the harnesses of the extraction step itself, with the reason
+    no group owner stays armed (course correction of 2026-12-01)."""
+    return dict(h(*names), reason=reason)
+
+
+# The joint induction group (course correction of 2026-12-01). Box, Vec and the
+# owners built from them hand charges to one another (Box to Vec, Vec to Box, Box to
+# IntoIter, guards and CallRelease), so a per-owner closure could never close any of
+# them: each waited on another. The group closes as one induction: every site of
+# every member is harness (verified) or trust.
+# Buffer is kept outside the group (reported as a deviation from the instruction for
+# the owner's decision): no Buffer site takes a charge from a group owner, so its own
+# closure is a self-contained induction, and putting it in the group would return
+# its three proved rows to stated with no proof gap. The group depends on it (the
+# Box::from_raw_parts site in Buffer::finish takes the Buffer's charge), so a group
+# member is closed only when Buffer is closed too (GROUP_DEPENDS).
+GROUP = ('Box', 'IntoIter', 'AllocationGuard', 'CallRelease', 'Vec', 'Allocation')
+GROUP_DEPENDS = ('Buffer',)
+
+
 OPEN_BOX = 'consumes an existing Box, whose owner is not closed'
 # Owner rule (2026-11-26 item (3), restated 2026-12-01): a site whose words
 # come from the arguments of a public `unsafe fn` is the caller's promise, and
@@ -162,7 +184,7 @@ VEC_LEAK = (V + 'vec_leak_local',)
 VEC_FLATTEN = (V + 'vec_try_into_flattened_local',)
 VEC_BOXED = (V + 'vec_try_into_boxed_slice_local',)
 VEC_DROP = (V + 'vec_new_in_local', V + 'vec_reserve_and_shrink_local', V + 'vec_try_push_local')
-OPEN_VEC_FROM_BOX = 'built from an existing Box, whose owner is not closed (run by vec_from_boxed_slice_local)'
+STRING = ('box_string_conversions_local',)
 # Step 5 (2026-12-01): the consuming Box functions.
 INTO_INNER = ('box_into_inner_local',)
 INTO_SLICE = ('box_into_boxed_slice_and_array_local',)
@@ -191,12 +213,10 @@ VEC_FROM_BOX = (V + 'vec_from_boxed_slice_local',)
 STD_HARNESSES = tuple(H + x for x in OS_STR + OS_STRING + OS_CLONE_FROM + PATH_CLONE_FROM)
 FROM_UTF8 = STR + STR_STD + STR_CHARS + STR_TEXTS
 # Every harness that runs Box::into_raw_parts (its ptr::read of the policy).
-INTO_RAW_PARTS = (INTO_INNER + INTO_SLICE + TAKE_WRITE + ASSUME + LEAK + UNMETERED_STD + INTO_ITER + FROM_UTF8 + C_STR
+INTO_RAW_PARTS = (STRING + INTO_INNER + INTO_SLICE + TAKE_WRITE + ASSUME + LEAK + UNMETERED_STD + INTO_ITER + FROM_UTF8 + C_STR
                   + CALL + VEC_FROM_BOX + OS_STR + OS_STRING)
 # Harnesses that drop a live Box (Box::drop builds its AllocationGuard).
 BOX_DROP = NEW + INTO_SLICE + TAKE_WRITE + ASSUME + CLONE_FROM + SLICE_CLONE_FROM
-OPEN_DEQUE = 'a VecDeque conversion: the VecDeque owner is not in this step'
-OPEN_STRING = 'the String owner is not in this step'
 
 # (owner, kind, file, context, function, expression, occurrence) -> entry.
 SITES = {
@@ -238,9 +258,8 @@ SITES = {
     # The private from_bytes_unchecked: 1 is Box<CStr>, 2 is Box<OsStr> (std).
     ('Box', 'raw-call', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Self::from_raw_parts', 1): h(*C_STR),
     ('Box', 'raw-call', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Self::from_raw_parts', 2): h(*OS_STR, *OS_STRING),
-    ('Box', 'raw-call', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', 'crate::boxed::Box::from_raw_parts', 1):
-        d('open', 'the charge comes from a Vec, whose owner is not closed (the Vec step: run by '
-                  'vec_try_into_boxed_slice_local, but the Vec owner has excluded and open sites)'),
+    # Vec to Box inside the closure group (GROUP): the charge comes from a group Vec.
+    ('Box', 'raw-call', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', 'crate::boxed::Box::from_raw_parts', 1): h(*VEC_BOXED),
     # Whole-owner replacements (`*self = replacement`): the old owner is dropped.
     # foreign.rs: 1 is Box<CStr>, 2 is Box<OsStr>, 3 is Box<Path> (2 and 3 need std).
     **{('Box', 'write', f, 'Box', 'try_clone_from', '*self', n): h(*hs)
@@ -270,7 +289,9 @@ SITES = {
         ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts', VEC_FROM_BOX),
         ('src/boxed/call.rs', '', 'call_with', 'Box::into_raw_parts', CALL))},
     ('Box', 'extract', 'src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts', 1):
-        d('open', 'the charge moves to a shared Strong owner, which is not in this step'),
+        d('open', 'extraction out of the group: into_raw_parts disarms the Box, then library code in this function '
+                  'releases its charge (storage::deallocate); that release is not proved: a harness on Rc reached '
+                  'only the refusal path (its success cover was unreachable under Kani)'),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): h(*C_STR),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): h(*OS_STR, *OS_STRING),
     ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): h(*INTO_RAW_PARTS),
@@ -282,24 +303,17 @@ SITES = {
     ('Buffer', 'write', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'self.layout', 1): h(*BUFFER[1:]),
     ('Buffer', 'extract', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'ptr::read(&owner.policy)', 1): h(*BUFFER[1:]),
     # IntoIter: built from an existing Box.
-    # As the Vec step's Allocation guard: an owner built from an existing owner that
-    # is not closed stays open, even when a harness runs it.
-    ('IntoIter', 'constructor', 'src/boxed/slice.rs', 'Box', 'into_iter', 'IntoIter{ptr,span,layout,policy,marker}', 1):
-        d('open', 'built from an existing Box, whose owner is not closed (run by box_slice_into_iter_local)'),
+    ('IntoIter', 'constructor', 'src/boxed/slice.rs', 'Box', 'into_iter', 'IntoIter{ptr,span,layout,policy,marker}', 1): h(*INTO_ITER),
     # AllocationGuard constructions.
     ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'try_init_in', 'AllocationGuard', 1): h(*INIT),
     ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'Box', 'try_init_slice_in', 'AllocationGuard', 1): h(*INIT_SLICE),
     ('AllocationGuard', 'constructor', 'src/boxed/buffer.rs', 'Buffer', 'drop', 'AllocationGuard', 1): h(BUFFER[0]),
-    ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'drop', 'AllocationGuard', 1):
-        d('open', 'built in Box::drop from an existing Box, whose owner is not closed (run by the BOX_DROP harnesses)'),
-    ('AllocationGuard', 'constructor', 'src/boxed/owned.rs', 'Box', 'into_inner', 'AllocationGuard', 1):
-        d('open', 'built from an existing Box, whose owner is not closed (run by box_into_inner_local)'),
-    ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'IntoIter', 'drop', 'AllocationGuard', 1):
-        d('open', 'releases an IntoIter, whose owner is not closed (run by box_slice_into_iter_local)'),
+    ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'drop', 'AllocationGuard', 1): h(*BOX_DROP),
+    ('AllocationGuard', 'constructor', 'src/boxed/owned.rs', 'Box', 'into_inner', 'AllocationGuard', 1): h(*INTO_INNER),
+    ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'IntoIter', 'drop', 'AllocationGuard', 1): h(*INTO_ITER),
     # CallRelease: built and dropped only inside the safe library function call_with
     # (owner decisions of 2026-12-01: CallRelease::new removed, into_call_parts replaced).
-    ('CallRelease', 'constructor', 'src/boxed/call.rs', '', 'call_with', 'CallRelease{policy,bytes}', 1):
-        d('open', 'built from an existing Box, whose owner is not closed (run by box_call_with_local)'),
+    ('CallRelease', 'constructor', 'src/boxed/call.rs', '', 'call_with', 'CallRelease{policy,bytes}', 1): h(*CALL),
     # Calls of the other public unsafe Box constructors inside the library.
     ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'empty_in', 'Self::from_utf8_unchecked', 1): h(*STR),
     ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_str_in', 'Self::from_utf8_unchecked', 1): h(*STR),
@@ -315,7 +329,7 @@ SITES = {
     # pointer; the harness checks the unmetered owner names no ledger.
     ('Box', 'unsafe-call', 'src/boxed/owned.rs', 'Box', 'from_std', 'Self::from_raw', 1): h(*UNMETERED_STD),
     ('Box', 'unsafe-call', 'src/string/convert.rs', 'String', 'try_into_boxed_str', 'crate::boxed::Box::from_utf8_unchecked', 1):
-        d('open', 'the bytes come from a String (a Vec inside), and the String owner is not in this step'),
+        h(*STRING),
     # Macros (expanded at user sites or inside the library).
     **{('Box', 'macro', f, '', m, '', 1): d('excluded', 'a macro body: expands at its use site') for f, m in (
         ('src/boxed/owned.rs', 'box_unsize'), ('src/boxed/pinned.rs', 'pin_box_unsize'),
@@ -327,7 +341,7 @@ SITES = {
     ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'from_raw_parts', 'Self{ptr,len,cap,policy,limit,marker}', 1):
         trust(('src/vec/ownership.rs', 'from_raw_parts')),
     ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'Self{ptr,len,cap,policy,limit,marker}', 1):
-        d('open', OPEN_VEC_FROM_BOX),
+        h(*VEC_FROM_BOX),
     # Writes of the storage words (resize_storage; try_push after grow_for_push,
     # which writes the caller's words through its &mut parameters).
     ('Vec', 'write', 'src/vec.rs', 'Vec', 'resize_storage', 'self.ptr', 1): h(*VEC_RESIZE),
@@ -345,21 +359,30 @@ SITES = {
     # Extractions: into_raw_parts reads the policy out of the disarmed owner;
     # every method call of into_raw_parts takes a Vec's charge out.
     ('Vec', 'extract', 'src/vec/ownership.rs', 'Vec', 'into_raw_parts', 'ptr::read(&owner.policy)', 1):
-        h(*VEC_RAW, *VEC_INTO_STD, *VEC_LEAK, *VEC_FLATTEN, *VEC_BOXED),
+        h(*VEC_RAW, *VEC_INTO_STD, *VEC_LEAK, *VEC_FLATTEN, *VEC_BOXED, *STRING),
     ('Vec', 'extract', 'src/vec/convenience.rs', 'Vec', 'leak', '.into_raw_parts()', 1): h(*VEC_LEAK),
     ('Vec', 'extract', 'src/vec/convenience.rs', 'Vec', 'try_into_flattened', '.into_raw_parts()', 1): h(*VEC_FLATTEN),
     ('Vec', 'extract', 'src/vec/ownership.rs', 'Vec', 'into_std', '.into_raw_parts()', 1): h(*VEC_INTO_STD),
     ('Vec', 'extract', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', '.into_raw_parts()', 1): h(*VEC_BOXED),
-    ('Vec', 'extract', 'src/string/convert.rs', 'String', 'into_raw_parts', '.into_raw_parts()', 1): d('open', OPEN_STRING),
-    ('Vec', 'extract', 'src/deque.rs', 'VecDeque', 'from_vec', '.into_raw_parts()', 1): d('open', OPEN_DEQUE),
+    # String is exactly one Vec<u8> word (`String { bytes: Vec<u8, P, L> }`), so its
+    # conversions are inside the group and are harnessed.
+    ('Vec', 'extract', 'src/string/convert.rs', 'String', 'into_raw_parts', '.into_raw_parts()', 1): h(*STRING),
+    # Extraction out of the group: Vec::into_raw_parts (harnessed) disarms the Vec and
+    # hands its words to the external VecDeque literal; no group owner stays armed
+    # and the rest of the function builds only the VecDeque (its body is pinned).
+    ('Vec', 'extract', 'src/deque.rs', 'VecDeque', 'from_vec', '.into_raw_parts()', 1):
+        out('Vec::into_raw_parts disarms the Vec; the words go only to the external VecDeque', *VEC_RAW),
     # Library calls of Vec::from_raw_parts.
     ('Vec', 'raw-call', 'src/vec/convenience.rs', 'Vec', 'try_into_flattened', 'Vec::from_raw_parts', 1): h(*VEC_FLATTEN),
     ('Vec', 'raw-call', 'src/string/convert.rs', 'String', 'from_raw_parts', 'Vec::from_raw_parts', 1): trust(('src/string/convert.rs', 'from_raw_parts')),
-    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1): d('open', OPEN_DEQUE),
-    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'try_from_std_in', 'Vec::from_raw_parts', 1): d('open', OPEN_DEQUE),
+    # Creations of a group Vec from outside the group stay open until that side is proved.
+    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1):
+        d('open', 'creates a group Vec from the charge of an external VecDeque, whose owner is not proved'),
+    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'try_from_std_in', 'Vec::from_raw_parts', 1):
+        d('open', 'creates a group Vec in VecDeque code from std deque storage (charge admitted in this function, then '
+                  'moved into the external VecDeque); not harnessed: VecDeque is not in this step'),
     # The release guard of Vec::drop.
-    ('Allocation', 'constructor', 'src/vec.rs', 'Vec', 'drop', 'Allocation', 1):
-        d('open', 'built in Vec::drop from an existing Vec, whose owner is not closed (run by the VEC_DROP harnesses)'),
+    ('Allocation', 'constructor', 'src/vec.rs', 'Vec', 'drop', 'Allocation', 1): h(*VEC_DROP),
 }
 
 # Functions whose credit rows get the basis: (file, context, function) ->
@@ -474,6 +497,7 @@ INSTANTIATIONS = {
     'box_os_str_try_clone_from_local': 'OsStr "a" from "bc" (std); P = Budget::Limited',
     'box_path_try_clone_from_local': 'Path "a" from "bc" (std); P = Budget::Limited',
     'vec_from_boxed_slice_local': '[()] length 3, [u64] lengths 0 and 3; P = Budget::Limited',
+    'box_string_conversions_local': 'String "ab" (pushed into String::new_in), raw parts and back, then a boxed str; P = Budget::Limited',
 }
 DEFAULT_INSTANTIATION = 'T = () and u64 (slices: lengths 0, 1 and 3), P = Budget::Limited'
 # Kani body-mutation controls run by scripts/verify_budget_native.py --mutations
@@ -791,7 +815,14 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
                              trust=[dict(key=list(k), doc=list(e['doc'])) for k, e in mine if e['disposition'] == 'trust'],
                              harnesses=sorted({x for _, e in mine if e['disposition'] == 'harness' for x in e['harnesses']}),
                              statically_closed=all(e['disposition'] in ('harness', 'trust') for _, e in mine))
+    # A member of the joint group is statically closed only with the whole group.
+    group_static = all(e['disposition'] in ('harness', 'trust') for k, e in table.items() if k[0] in GROUP + GROUP_DEPENDS)
+    for owner in GROUP:
+        owners[owner]['statically_closed'] = group_static
     result = dict(status='pass', ledger=ledger, sites=len(sites), owners=owners, harnesses=harness['harnesses'],
+                  group=dict(members=list(GROUP), statically_closed=group_static,
+                             blocking=[dict(key=list(k), disposition=e['disposition'], reason=e.get('reason'))
+                                       for k, e in table.items() if k[0] in GROUP and e['disposition'] not in ('harness', 'trust')]),
                   rows={'|'.join(k): dict(kind=v[0], owner=v[1], harnesses=[qualify(x) for x in v[2]],
                                           instantiation='; '.join(INSTANTIATIONS.get(x.rsplit('::', 1)[-1], DEFAULT_INSTANTIATION)
                                                                   for x in v[2]))
@@ -808,17 +839,43 @@ def harness_names():
                   | {qualify(n) for _, _, hs in CHARGE_ROWS.values() for n in hs})
 
 
-def closed(owner, verified):
+def closed(owner, verified, table=None):
     """The owner is closed: every site is mapped to harnesses that all verified, or is a
-    public unsafe caller promise stated in its # Safety section (checked by safety_docs)."""
-    entries = [e for k, e in SITES.items() if k[0] == owner]
+    public unsafe caller promise stated in its # Safety section (checked by safety_docs).
+    A member of GROUP is closed only when every site of every member is."""
+    table = SITES if table is None else table
+    members = GROUP + GROUP_DEPENDS if owner in GROUP else (owner,)
+    entries = [e for k, e in table.items() if k[0] in members]
     return bool(entries) and all(e['disposition'] == 'trust' or (e['disposition'] == 'harness' and
                                  all('kani:' + x in verified for x in e['harnesses'])) for e in entries)
 
 
 def trusted(owner):
     """The public unsafe functions whose caller promise the owner's closure relies on."""
-    return sorted({e['doc'] for k, e in SITES.items() if k[0] == owner and e['disposition'] == 'trust'})
+    members = GROUP + GROUP_DEPENDS if owner in GROUP else (owner,)
+    return sorted({e['doc'] for k, e in SITES.items() if k[0] in members and e['disposition'] == 'trust'})
+
+
+def closure_controls():
+    """What-if controls of the group closure (no Kani run): with every open and excluded
+    group site taken as harnessed and every harness verified, the group closes; it does
+    not close when one intra-group harness is missing, nor when an external creation
+    site is open again."""
+    every = {'kani:' + x for x in harness_names()}
+    filled = {k: (h(*NEW) if k[0] in GROUP and e['disposition'] in ('open', 'excluded') else e) for k, e in SITES.items()}
+    results = []
+    assert closed('Box', every, filled) and closed('Vec', every, filled), 'group does not close in the what-if table'
+    for name, verified, table, expected in (
+            ('group-without-one-intra-group-harness', every - {'kani:' + VEC_FROM_BOX[0]}, filled, False),
+            ('group-without-the-box-drop-harness', every - {'kani:' + H + 'box_try_new_in_owned'}, filled, False),
+            ('group-without-a-buffer-harness', every - {'kani:' + H + BUFFER[0]}, filled, False),
+            ('group-with-external-creation-open',  every,
+             {**filled, ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1):
+              SITES[('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1)]}, False)):
+        got = [closed(o, verified, table) for o in GROUP]
+        assert not any(got) if not expected else all(got), ('group closure control not refused', name)
+        results.append(dict(name=name, refused=True))
+    return results
 
 
 def safety_docs(root):
@@ -931,6 +988,7 @@ PIN_HARNESSES = {
     'box_str_from_texts_local': '4c070b33214b4cf3e44c4254aaa54dcf384d6e6656916643d5d9fbc85e6de3cc',
     'box_str_local': '665c4486d066edba74ecf3f7859e6e2b33aa9dbabf3096e26570d2a77ed4786a',
     'box_str_try_clone_from_local': 'de943a1644019f0152256dd4511ce05bf0380ae663be7cf6a6b86d6697c7bc9d',
+    'box_string_conversions_local': '8782422465e464ad964c57de3f07d2347ed80abb57d5df02ef0e71e2cbd6a416',
     'box_take_and_write_local': 'e7a6a931d195e15083833806b7c5ef9c22bcbbf27763e0d4edc93e70465003ab',
     'box_try_clone_from_local': '004871f086da5e164b608086c4608b695b1d11a0113133916a5a1a24e9eef8d1',
     'box_try_clone_local': '1a9193d501ba733fc75d4fe1f2e478b49da06317f4849b4bfbc65d6729b1e994',
@@ -963,6 +1021,7 @@ PIN_HARNESSES = {
     'str_from_chars': 'fd03de5c69726999c1c2154b8448e64ea1ec52a9d534a26e2b854f487ecf1d28',
     'str_from_std_string': 'e82688e7c2c0365d9e3c7bf1670934932d890e94a9ee0603b6b22fd07486343d',
     'str_from_texts': '4bf1d84a98e1be46186bc9d6c43e10a43ae01fb359b42f1779d9bbfed774bbb8',
+    'string_conversions': 'e8d04220fc5e9ab00bd38b1bd064b7dae7ea6a29a007e328aed976a6449bdc2d',
     'take_and_write': '53e43b565c56042b91e966e0b51a354ad46df0a6c7c532bd8eac7f654e2623b2',
     'try_clone': 'a9945ecf9c55f0a320a7a72ec9ad6543f196326b431b9d0f8102f274933ed545',
     'try_clone@2': '680f0590e61248db89f762440ea1b53b6dd4c9d70db5ecb74590618ab84169a0',
@@ -1079,6 +1138,9 @@ PIN_BODIES = {
     'src/boxed/string.rs|Box|try_from_utf8': '54d6df07ea3ed24d6a2d8087b4320d9f8c27a5a2c96862a06655be29d9cc0fe3',
     'src/boxed/text.rs|Box|try_from_fallible_chars_in': 'a8e47add41d64299cae6fbc21fd8ec985076870dbddf45c94272883101f6d481',
     'src/boxed/text.rs|Box|try_from_fallible_texts_in': 'e1a83292b4589ef0205d461511dfab2c43ab696b5f58cfa9ac02a59282103715',
+    'src/deque.rs|VecDeque|from_vec': '32877a3dab8d6d8a61e75df5d08e5fbc1a60882b7c706cc695224f60b8327849',
+    'src/string/convert.rs|String|into_raw_parts': '906aa05febea7810e68cd735cdb7955e23256c9be6bcaaef6c91b89e1e94b068',
+    'src/string/convert.rs|String|try_into_boxed_str': '39187861d38dfd78df7fc27ff5f2c3c9933bdeda8e48350469ebd17417d1eba5',
     'src/vec.rs|Vec|drop': '272a6ca3ffed32b034f07a9d287945d8f36cec3d73cace39fafd956fc317876a',
     'src/vec.rs|Vec|empty': '661f54110e8184cdacb7ca786b4568bfee65a093f39cfc7e906c5eb78c2836cd',
     'src/vec.rs|Vec|new': '14eb62cd7806440734c363ed9e129f026441aeb4216b1586174d18c06e493869',
@@ -1114,9 +1176,14 @@ def main():
     result = report()
     print(json.dumps({o: dict(sites=v['sites'], harness=v['harness'], open=len(v['open']), excluded=len(v['excluded']),
                               statically_closed=v['statically_closed']) for o, v in result['owners'].items()}))
+    print('group', json.dumps(dict(statically_closed=result['group']['statically_closed'],
+                                   blocking=[b['key'][0] + ' ' + b['key'][4] + ' ' + b['disposition'] for b in result['group']['blocking']])))
     if args.controls:
         done = controls()
         print(f'{len(done)} scanner controls refused')
+        group = closure_controls()
+        print(f'{len(group)} group closure controls refused')
+        done += group
         (ROOT / 'target/verification/charge-closure/controls.json').write_text(json.dumps(done, indent=1) + '\n')
 
 

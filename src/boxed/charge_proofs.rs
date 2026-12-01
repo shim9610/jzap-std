@@ -647,6 +647,37 @@ fn call_with_local<T: kani::Arbitrary>(budget: &MemoryBudget) {
     assert!(committed(ledger) == before);
 }
 
+// String is one Vec<u8> word: its raw parts and its boxed str carry that Vec's
+// charge (String::into_raw_parts, then the trusted from_raw_parts with the same
+// parts, then try_into_boxed_str through Box::from_utf8_unchecked).
+fn string_conversions(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let mut text = crate::string::String::new_in(Budget::Limited(budget));
+    let _ = text.try_push_str("ab");
+    let capacity = text.capacity();
+    assert!(committed(ledger) == before + capacity);
+    let (ptr, len, cap, policy, limit) = text.into_raw_parts();
+    assert!(cap == capacity);
+    assert!(committed(ledger) == before + capacity);
+    assert!(policy.budget().same_domain(ledger));
+    // SAFETY: the parts come from into_raw_parts just above, unchanged.
+    let text = unsafe { crate::string::String::from_raw_parts(ptr, len, cap, policy, limit) };
+    match text.try_into_boxed_str() {
+        Ok(boxed) => {
+            kani::cover!(boxed.len() == len, "boxed");
+            charged(&boxed, ledger, before);
+            assert!(Box::allocation_layout(&boxed).size() == len);
+            drop(boxed);
+        }
+        Err(rejected) => {
+            assert!(committed(ledger) == before + rejected.value.capacity());
+            drop(rejected);
+        }
+    }
+    assert!(committed(ledger) == before);
+}
+
 #[cfg(feature = "std")]
 use std::{
     ffi::{OsStr, OsString},
@@ -1145,4 +1176,11 @@ fn box_os_str_try_clone_from_local() {
 fn box_path_try_clone_from_local() {
     let ledger = local();
     try_clone_from_path(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_string_conversions_local() {
+    let ledger = local();
+    string_conversions(&ledger);
 }

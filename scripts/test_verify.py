@@ -1776,44 +1776,49 @@ class LedgerBasisTests(unittest.TestCase):
         for function in ('resize_storage','drop','into_std','into_raw_parts','try_into_boxed_slice'):
             self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/vec.rs' if function in ('resize_storage','drop') else 'src/vec/ownership.rs',context='Vec < T , P , L >',function=function)),ps.STATED_NOT_PROVED,function)
         self.assertFalse(cc.closed('Vec',base));self.assertFalse(cc.closed('Allocation',base))
-        # Trust sites (owner rule of 2026-12-01): the public unsafe constructors count as the
-        # caller's promise and do not block closure; a consume row of such an owner is
-        # reported as pinned-ownership-induction+trust. Shown on a table whose open Vec
-        # sites are taken as harnessed (a what-if; the real table keeps them open).
+        # Trust sites (owner rule of 2026-12-01) and the joint group (course correction of
+        # 2026-12-01): Box, IntoIter, AllocationGuard, CallRelease, Vec and Allocation close
+        # together, and only with Buffer closed; the public unsafe constructors count as the
+        # caller's promise, so a consume row of a group owner is pinned-ownership-induction+trust.
         self.assertIn(ps.OWNERSHIP_TRUST,ps.DISPOSITIONS);self.assertIn(ps.OWNERSHIP_TRUST,ps.NAMED_BASES)
-        self.assertEqual(cc.trusted('Vec'),[('src/string/convert.rs','from_raw_parts'),('src/vec/ownership.rs','from_raw_parts')])
+        self.assertEqual(cc.trusted('Vec'),[('src/boxed/owned.rs','from_raw'),('src/boxed/owned.rs','from_raw_parts'),
+                                            ('src/string/convert.rs','from_raw_parts'),('src/vec/ownership.rs','from_raw_parts')])
+        self.assertEqual(cc.trusted('Box'),cc.trusted('Vec'))
         self.assertEqual(cc.trusted('Buffer'),[])
+        # Step 5: the consuming Box functions and the cross-owner Box/Vec sites have harnesses,
+        # but the group stays open (Strong and two VecDeque sites open, four macro bodies
+        # excluded), so their rows stay stated.
+        for function in ('into_inner','take','into_raw_parts'):
+            self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)),ps.STATED_NOT_PROVED,function)
+        self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0] in cc.GROUP and e['disposition'] in ('open','excluded')),
+                         ['box_unsize','downcast','error_downcast','into_vec','pin_box_unsize','try_from_box_with','try_from_std_in'])
+        for owner in cc.GROUP:self.assertFalse(cc.closed(owner,base),owner)
+        self.assertEqual(sorted(c['name'] for c in cc.closure_controls()),
+                         ['group-with-external-creation-open','group-without-a-buffer-harness',
+                          'group-without-one-intra-group-harness','group-without-the-box-drop-harness'])
         saved=dict(cc.SITES)
         try:
             for k,e in saved.items():
-                if k[0]=='Vec' and e['disposition']=='open':cc.SITES[k]=cc.h(*cc.VEC_STD)
-            self.assertTrue(cc.closed('Vec',base))
+                if k[0] in cc.GROUP and e['disposition']=='open':cc.SITES[k]=cc.h(*cc.NEW)
+            self.assertFalse(cc.closed('Box',base))
+            for k,e in saved.items():
+                if k[0] in cc.GROUP and e['disposition']=='excluded':cc.SITES[k]=cc.h(*cc.NEW)
+            for owner in cc.GROUP:self.assertTrue(cc.closed(owner,base),owner)
+            into_inner=dict(file='src/boxed/owned.rs',context='Box < T , P >',function='into_inner')
             vec_drop=dict(file='src/vec.rs',context='Vec < T , P , L >',function='drop')
+            self.assertEqual(ps.disposition('transferred_credit',base,None,into_inner),ps.OWNERSHIP_TRUST)
             self.assertEqual(ps.disposition('transferred_credit',base,None,vec_drop),ps.OWNERSHIP_TRUST)
+            # One intra-group harness missing (Vec from Box): every member is open again.
+            self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.VEC_FROM_BOX[0]},None,into_inner),ps.STATED_NOT_PROVED)
+            self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.H+cc.INTO_INNER[0]},None,into_inner),ps.STATED_NOT_PROVED)
+            # An external creation site open again blocks the group.
+            key=('Vec','raw-call','src/deque.rs','VecDeque','into_vec','Vec::from_raw_parts',1)
+            cc.SITES[key]=saved[key]
+            self.assertFalse(cc.closed('Vec',base))
+            cc.SITES[key]=cc.h(*cc.NEW)
             for k,e in saved.items():
                 if e['disposition']=='trust':cc.SITES[k]=cc.d('open','what-if: trust withdrawn')
             self.assertFalse(cc.closed('Vec',base))
-        finally:
-            cc.SITES.clear();cc.SITES.update(saved)
-        # Step 5: the consuming Box functions have harnesses, but Box stays open (three
-        # cross-owner sites and the four excluded macro bodies), so their rows stay stated.
-        for function in ('into_inner','take','into_raw_parts'):
-            self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)),ps.STATED_NOT_PROVED,function)
-        self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0]=='Box' and e['disposition'] in ('open','excluded')),
-                         ['box_unsize','downcast','error_downcast','pin_box_unsize','try_from_box_with','try_into_boxed_slice','try_into_boxed_str'])
-        self.assertFalse(cc.closed('Box',base))
-        self.assertFalse(cc.closed('IntoIter',base));self.assertFalse(cc.closed('AllocationGuard',base));self.assertFalse(cc.closed('CallRelease',base))
-        saved=dict(cc.SITES)
-        try:
-            for k,e in saved.items():
-                if k[0]=='Box' and e['disposition']=='open':cc.SITES[k]=cc.h(*cc.NEW)
-            self.assertFalse(cc.closed('Box',base))
-            for k,e in saved.items():
-                if k[0]=='Box' and e['disposition']=='excluded':cc.SITES[k]=cc.h(*cc.NEW)
-            self.assertTrue(cc.closed('Box',base))
-            into_inner=dict(file='src/boxed/owned.rs',context='Box < T , P >',function='into_inner')
-            self.assertEqual(ps.disposition('transferred_credit',base,None,into_inner),ps.OWNERSHIP_TRUST)
-            self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.H+cc.INTO_INNER[0]},None,into_inner),ps.STATED_NOT_PROVED)
         finally:
             cc.SITES.clear();cc.SITES.update(saved)
 

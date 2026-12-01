@@ -6751,3 +6751,81 @@ the scanner and Kani control lists include the Vec controls.
 **Product files.** `src/vec.rs`: a `#[cfg(kani)]` module declaration
 (`charge_proofs`), appended after the existing proof modules. No other product
 file changed.
+
+**Certificate counts.** From the certificate's own `obligations` and
+`obligation_counts` (local `target/verification/i16/unit2/vec/counts/`, the
+method of "Owner-credit refinement": the marker `charge-closure:checked` after
+`charge_closure.report` and `ledger-refinement:checked` after
+`ledger_refinement.check` pass on this tree). Before: this branch at
+`ec32eae` with the summaries of the `call_with` step. After: this tree with
+fresh `budget-native` (with mutations: 44 harnesses, 16 of them Vec, 10
+controls), fresh `owner-protocol` (with mutations) and fresh all-target
+`direct-verus` summaries; the `string`, `shared`, `btree`, `btree-set`,
+`hash-map`, `hash-set`, `binary-heap`, `vec-deque` and `scratch-slice`
+summaries reused from earlier runs, with the VecDeque and HashMap harness
+names taken as verified (their Kani runs were not repeated in this session),
+as in the earlier count runs.
+
+| Disposition | Before (`ec32eae`) | After |
+| --- | ---: | ---: |
+| solver-and-source-connected | 125 | 125 |
+| instantiated-kani | 38 | 38 |
+| instantiated-kani@method | 4 | 4 |
+| instantiated-kani+local | 39 | 39 |
+| instantiated-kani+trust | 14 | 14 |
+| trust-boundary | 1 | 1 |
+| pinned-drop-model | 8 | 8 |
+| relaxed-projection | 6 | 6 |
+| pinned-ownership-induction | 38 | 42 |
+| premise-stated-not-proved | 923 | 919 |
+| unproved | 0 | 0 |
+| total | 1,196 | 1,196 |
+
+The four moved rows are the `try_from_std_in` rows of `src/vec/ownership.rs`
+(compared row by row; every Box row keeps its disposition). Row bases:
+`allocation_credit` 27, `reallocation_credit` 3, `transferred_credit` 12 under
+`pinned-ownership-induction`. Without the charge-check marker the count is 0
+and 961, as before. VecDeque (`src/deque.rs`) has no row of the four credit
+contracts in the certificate (its storage sites are bound to the `deque_*`
+caller contracts of its own area). The full certificate campaign
+(`scripts/verify_panic_paths.py`) was not run; no certificate was assembled.
+
+**Machine code.** Product file touched: `src/vec.rs` (the `#[cfg(kani)]`
+module declaration). The five benchmark executables against `72c1872`:
+byte-identical by `cmp`; `codegen_diff.py` 691, 834, 706, 645 and 573 bodies
+with 0 differing. `Tracked::assume_new` occurrences in `src`: unchanged.
+
+**First failures** (fixed without weakening, rerun):
+
+- `vec_try_clone_from_local` with both length pairs, then the (1, 2) pair
+  alone, ran CBMC out of memory; it was split into the three harnesses above.
+- The first equal-length run failed an assertion of the harness itself: the
+  base passed to `charged` counted the target's own charge twice; the base is
+  now the start plus the source's charge. No product change.
+- `vec_into_iter_try_clone_from_local` ran out of memory with lengths (1, 2)
+  and (0, 1) (the latter also with `kissat`); only (1, 0) is kept (above).
+- A cover property of `vec_try_push_local` was not satisfiable for
+  `LengthLimit(1)` (three pushes); the cover now names the reachable length
+  `min(max_len, 3)`.
+- The first form of control 4b (`Layout::new::<u8>()` as the old layout) was
+  not detected: `storage::reallocate` refuses a layout of another alignment
+  before touching the ledger, so the harness held. It now passes
+  `Layout::new::<T>()` (same alignment, one element), which the harness
+  detects (`committed(ledger) == base + ..`).
+
+**Checks** (2026-12-01, fresh on the final tree of this step unless marked,
+one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity (five executables vs `72c1872`) | byte-identical, 0 differing bodies | 59 s |
+| Vec charge harnesses one by one (development) | 16 harnesses verified, every cover satisfied (times in the native log) | – |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 44 harnesses (14 Box and 16 Vec charge harnesses), 10 controls detected (the 4 Vec controls among them) | 27 min 37 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 7 scanner controls refused | 10 s |
+| `policy_spec.py`, `ledger_cell_spec.py`, `ledger_atomic_spec.py` | exit 0 | under 1 s each |
+| `python3 scripts/verify_direct_verus.py` (all 35 targets, `--no-cheating`) | PASS; `local-budget` 349, `concurrent-budget` 335, `ledger-refinement` 366 | 7 min 7 s |
+| `python3 scripts/verus_std_specs.py --controls` | 13 controls refused | under 1 s |
+| `python3 tools/verifast/check.py --offline` | ALL PASSED | 53 s |
+| `python3 scripts/check_unsafe_inventory.py` | exit 0; 607 blocks, 117 + 2 signatures, 42 impls routed | 24 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; `source_closure_complete` true, 180 unsafe callers; 64 of 64 mutations detected | 26 min 40 s |
+| certificate counts (above) | 42 / 919 | 9 s |

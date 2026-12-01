@@ -45,7 +45,11 @@ fn charged<T, P: AllocationPolicy, L: LengthPolicy>(
     assert!(owner.policy.budget().same_domain(ledger));
 }
 
-fn new_in<T: kani::Arbitrary, L: LengthPolicy>(limit: L, ledger: Accounting<'_>, policy: Budget<'_>) {
+fn new_in<T: kani::Arbitrary, L: LengthPolicy>(
+    limit: L,
+    ledger: Accounting<'_>,
+    policy: Budget<'_>,
+) {
     let before = committed(ledger);
     let mut owner = Vec::<T, _, _>::empty(policy, limit);
     kani::cover!(true, "constructed");
@@ -57,7 +61,13 @@ fn new_in<T: kani::Arbitrary, L: LengthPolicy>(limit: L, ledger: Accounting<'_>,
     assert!(committed(ledger) == before);
 }
 
-fn try_from_std_in<T: kani::Arbitrary, const N: usize, const C: usize, P: AllocationPolicy, L: LengthPolicy>(
+fn try_from_std_in<
+    T: kani::Arbitrary,
+    const N: usize,
+    const C: usize,
+    P: AllocationPolicy,
+    L: LengthPolicy,
+>(
     policy: P,
     limit: L,
     ledger: Accounting<'_>,
@@ -165,7 +175,12 @@ fn reuse_larger_buffer<T: kani::Arbitrary, P: AllocationPolicy + TryClone>(
 
 // try_clone_from: an equal length copies in place; another length builds a
 // replacement, exchanges it (mem::swap) and drops the old storage.
-fn clone_from<P: AllocationPolicy + TryClone>(policy: P, ledger: Accounting<'_>, first: usize, second: usize) {
+fn clone_from<P: AllocationPolicy + TryClone>(
+    policy: P,
+    ledger: Accounting<'_>,
+    first: usize,
+    second: usize,
+) {
     let before = committed(ledger);
     if let (Ok(a), Ok(b)) = (policy.try_clone(), policy.try_clone()) {
         let mut target = Vec::<u64, P>::new_in(a);
@@ -192,7 +207,12 @@ fn clone_from<P: AllocationPolicy + TryClone>(policy: P, ledger: Accounting<'_>,
 }
 
 // IntoIter::try_clone_from exchanges whole iterators (and their Vec owners).
-fn into_iter_clone_from<P: AllocationPolicy + TryClone>(policy: P, ledger: Accounting<'_>, first: usize, second: usize) {
+fn into_iter_clone_from<P: AllocationPolicy + TryClone>(
+    policy: P,
+    ledger: Accounting<'_>,
+    first: usize,
+    second: usize,
+) {
     let before = committed(ledger);
     if let (Ok(a), Ok(b)) = (policy.try_clone(), policy.try_clone()) {
         let mut target = Vec::<u64, P>::new_in(a);
@@ -279,7 +299,10 @@ fn leak<T: kani::Arbitrary>(ledger: &MemoryBudget) {
 }
 
 // try_into_flattened keeps the allocation and the charge.
-fn flatten<T: kani::Arbitrary, const N: usize, P: AllocationPolicy>(policy: P, ledger: Accounting<'_>) {
+fn flatten<T: kani::Arbitrary, const N: usize, P: AllocationPolicy>(
+    policy: P,
+    ledger: Accounting<'_>,
+) {
     let before = committed(ledger);
     let mut owner = Vec::<[T; N], P>::new_in(policy);
     let _ = owner.try_push(kani::any());
@@ -296,7 +319,11 @@ fn flatten<T: kani::Arbitrary, const N: usize, P: AllocationPolicy>(policy: P, l
 }
 
 // try_into_boxed_slice shrinks to the length and transfers the charge to a Box.
-fn into_boxed_slice<T: kani::Arbitrary, P: AllocationPolicy>(policy: P, ledger: Accounting<'_>, spare: usize) {
+fn into_boxed_slice<T: kani::Arbitrary, P: AllocationPolicy>(
+    policy: P,
+    ledger: Accounting<'_>,
+    spare: usize,
+) {
     let before = committed(ledger);
     let mut owner = Vec::<T, P>::new_in(policy);
     let _ = owner.try_reserve_exact(spare);
@@ -308,7 +335,11 @@ fn into_boxed_slice<T: kani::Arbitrary, P: AllocationPolicy>(policy: P, ledger: 
             let bytes = crate::boxed::Box::allocation_layout(&boxed).size();
             assert!(bytes == boxed.len() * size_of::<T>());
             assert!(committed(ledger) == before + bytes);
-            assert!(crate::boxed::Box::policy(&boxed).budget().same_domain(ledger));
+            assert!(
+                crate::boxed::Box::policy(&boxed)
+                    .budget()
+                    .same_domain(ledger)
+            );
             drop(boxed);
         }
         Err(rejected) => charged(&rejected.value, ledger, before),
@@ -338,22 +369,46 @@ fn vec_new_unmetered() {
 #[kani::unwind(5)]
 fn vec_new_in_local() {
     let ledger = local();
-    new_in::<(), _>(Unlimited, Accounting::Local(&ledger), Budget::Limited(&ledger));
+    new_in::<(), _>(
+        Unlimited,
+        Accounting::Local(&ledger),
+        Budget::Limited(&ledger),
+    );
     let ledger = local();
-    new_in::<u64, _>(Unlimited, Accounting::Local(&ledger), Budget::Limited(&ledger));
+    new_in::<u64, _>(
+        Unlimited,
+        Accounting::Local(&ledger),
+        Budget::Limited(&ledger),
+    );
     let ledger = local();
-    new_in::<u64, _>(LengthLimit::new(kani::any()), Accounting::Local(&ledger), Budget::Limited(&ledger));
+    new_in::<u64, _>(
+        LengthLimit::new(kani::any()),
+        Accounting::Local(&ledger),
+        Budget::Limited(&ledger),
+    );
 }
 
 #[kani::proof]
 #[kani::unwind(5)]
 fn vec_try_from_std_in_local() {
     let ledger = local();
-    try_from_std_in::<(), 3, 3, _, _>(Budget::Limited(&ledger), Unlimited, Accounting::Local(&ledger));
+    try_from_std_in::<(), 3, 3, _, _>(
+        Budget::Limited(&ledger),
+        Unlimited,
+        Accounting::Local(&ledger),
+    );
     let ledger = local();
-    try_from_std_in::<u64, 0, 0, _, _>(Budget::Limited(&ledger), Unlimited, Accounting::Local(&ledger));
+    try_from_std_in::<u64, 0, 0, _, _>(
+        Budget::Limited(&ledger),
+        Unlimited,
+        Accounting::Local(&ledger),
+    );
     let ledger = local();
-    try_from_std_in::<u64, 1, 3, _, _>(Budget::Limited(&ledger), Unlimited, Accounting::Local(&ledger));
+    try_from_std_in::<u64, 1, 3, _, _>(
+        Budget::Limited(&ledger),
+        Unlimited,
+        Accounting::Local(&ledger),
+    );
     let ledger = local();
     try_from_std_in::<u64, 3, 3, _, _>(
         Budget::Limited(&ledger),
@@ -389,20 +444,44 @@ fn vec_reserve_and_shrink_local() {
         kani::any(),
     );
     let ledger = local();
-    reserve_and_shrink::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger), 1, 3, 1);
+    reserve_and_shrink::<u64, _>(
+        Budget::Limited(&ledger),
+        Accounting::Local(&ledger),
+        1,
+        3,
+        1,
+    );
     let ledger = local();
-    reserve_and_shrink::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger), 3, 0, 0);
+    reserve_and_shrink::<u64, _>(
+        Budget::Limited(&ledger),
+        Accounting::Local(&ledger),
+        3,
+        0,
+        0,
+    );
 }
 
 #[kani::proof]
 #[kani::unwind(5)]
 fn vec_try_push_local() {
     let ledger = local();
-    push::<(), _, _>(Budget::Limited(&ledger), Unlimited, Accounting::Local(&ledger));
+    push::<(), _, _>(
+        Budget::Limited(&ledger),
+        Unlimited,
+        Accounting::Local(&ledger),
+    );
     let ledger = local();
-    push::<u64, _, _>(Budget::Limited(&ledger), LengthLimit::new(1), Accounting::Local(&ledger));
+    push::<u64, _, _>(
+        Budget::Limited(&ledger),
+        LengthLimit::new(1),
+        Accounting::Local(&ledger),
+    );
     let ledger = local();
-    push::<u64, _, _>(Budget::Limited(&ledger), Unlimited, Accounting::Local(&ledger));
+    push::<u64, _, _>(
+        Budget::Limited(&ledger),
+        Unlimited,
+        Accounting::Local(&ledger),
+    );
 }
 
 #[kani::proof]

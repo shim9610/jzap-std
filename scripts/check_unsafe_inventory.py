@@ -109,7 +109,11 @@ def main():
     from verify_string import bindings
     assert len(bindings())==14
     from shared_bindings import check as shared_bindings
-    assert len(shared_bindings())==172
+    # 172 at the initial snapshot; +5 LedgerCell forwarding bodies (03819df:
+    # new, get, set and the two Debug bodies); +9 at 5b1e87a: 7 LedgerAtomic
+    # bodies (two new, load, compare_exchange, fetch_sub, two Debug) and the two
+    # concurrent Drop models. The bodies themselves are pinned in PHASES.
+    assert len(shared_bindings())==186
     from btree_bindings import check as btree_bindings
     _,btree_sites=btree_bindings()
     # Canonical borrowed construction adds one unsafe boundary and its two

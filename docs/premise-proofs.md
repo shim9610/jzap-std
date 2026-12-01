@@ -6330,3 +6330,24 @@ with 0 differing (none of them uses `box_call_once!`).
 Not run in this step: the full certificate campaign
 (`scripts/verify_panic_paths.py`), `verify_budget_native.py`,
 `verify_shared.py`, loom and `verify_wrapping_memory.py`.
+
+### Stale shared-binding count in the unsafe inventory, fixed (2026-12-01)
+
+`scripts/check_unsafe_inventory.py` asserted `len(shared_bindings())==172`,
+the count of the initial snapshot `59f729b`. Two issue #16 commits added
+reviewed bindings to `scripts/shared_bindings.py` (each body pinned in
+`PHASES`) without updating that count, so the inventory check failed from
+`03819df` on:
+
+| Commit | Count | Added bindings |
+| --- | ---: | --- |
+| `59f729b` | 172 | – |
+| `03819df` | 177 | 5 `LedgerCell` forwarding bodies (`new`, `get`, `set`, two `Debug`) |
+| `5b1e87a` | 186 | 7 `LedgerAtomic` bodies (two `new`, `load`, `compare_exchange`, `fetch_sub`, two `Debug`) and the two concurrent `Drop` models |
+
+The count was measured with `shared_bindings.check()` on an export of each
+commit; the parent of `03819df` fails earlier in `check()` itself (its
+`PHASES` does not yet pin `LedgerCell`). The assertion is now 186, with this
+breakdown in a comment. Rerun after the fix: `check_unsafe_inventory.py` exit 0
+(607 blocks, 117 + 2 signatures, 42 impls routed), `bash scripts/verify.sh
+--check unsafe` PASS, `scripts/test_verify.py` 96 tests OK.

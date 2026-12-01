@@ -162,7 +162,39 @@ VEC_LEAK = (V + 'vec_leak_local',)
 VEC_FLATTEN = (V + 'vec_try_into_flattened_local',)
 VEC_BOXED = (V + 'vec_try_into_boxed_slice_local',)
 VEC_DROP = (V + 'vec_new_in_local', V + 'vec_reserve_and_shrink_local', V + 'vec_try_push_local')
-OPEN_VEC_FROM_BOX = 'built from an existing Box, whose owner is not closed'
+OPEN_VEC_FROM_BOX = 'built from an existing Box, whose owner is not closed (run by vec_from_boxed_slice_local)'
+# Step 5 (2026-12-01): the consuming Box functions.
+INTO_INNER = ('box_into_inner_local',)
+INTO_SLICE = ('box_into_boxed_slice_and_array_local',)
+TAKE_WRITE = ('box_take_and_write_local',)
+ASSUME = ('box_assume_init_local',)
+LEAK = ('box_leak_local',)
+UNMETERED_STD = ('box_unmetered_raw_and_std',)
+INTO_ITER = ('box_slice_into_iter_local',)
+STR = ('box_str_local',)
+STR_STD = ('box_str_from_std_string_local',)
+STR_CHARS = ('box_str_from_chars_local',)
+STR_TEXTS = ('box_str_from_texts_local',)
+C_STR = ('box_c_str_local',)
+CLONE_FROM = ('box_try_clone_from_local',)
+SLICE_CLONE_FROM = ('box_slice_try_clone_from_local',)
+STR_CLONE_FROM = ('box_str_try_clone_from_local',)
+C_STR_CLONE_FROM = ('box_c_str_try_clone_from_local',)
+CALL = ('box_call_with_local',)
+OS_STR = ('box_os_str_local',)
+OS_STRING = ('box_os_string_and_path_buf_local',)
+OS_CLONE_FROM = ('box_os_str_try_clone_from_local',)
+PATH_CLONE_FROM = ('box_path_try_clone_from_local',)
+VEC_FROM_BOX = (V + 'vec_from_boxed_slice_local',)
+# Harnesses that need the `std` feature (OsStr, Path); scripts/verify_budget_native.py
+# runs them in a second Kani invocation with `--features std`.
+STD_HARNESSES = tuple(H + x for x in OS_STR + OS_STRING + OS_CLONE_FROM + PATH_CLONE_FROM)
+FROM_UTF8 = STR + STR_STD + STR_CHARS + STR_TEXTS
+# Every harness that runs Box::into_raw_parts (its ptr::read of the policy).
+INTO_RAW_PARTS = (INTO_INNER + INTO_SLICE + TAKE_WRITE + ASSUME + LEAK + UNMETERED_STD + INTO_ITER + FROM_UTF8 + C_STR
+                  + CALL + VEC_FROM_BOX + OS_STR + OS_STRING)
+# Harnesses that drop a live Box (Box::drop builds its AllocationGuard).
+BOX_DROP = NEW + INTO_SLICE + TAKE_WRITE + ASSUME + CLONE_FROM + SLICE_CLONE_FROM
 OPEN_DEQUE = 'a VecDeque conversion: the VecDeque owner is not in this step'
 OPEN_STRING = 'the String owner is not in this step'
 
@@ -185,46 +217,63 @@ SITES = {
     ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'try_new_zeroed_slice_in', 'Box::from_raw_parts', 1): h(*UNINIT_SLICE),
     ('Box', 'raw-call', 'src/boxed/slice.rs', 'Box', 'try_from_std_vec_in', 'Self::from_raw_parts', 1): h(*STD_VEC),
     ('Box', 'raw-call', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'Box::from_raw_parts', 1): h(*BUFFER[1:]),
-    **{('Box', 'raw-call', f, 'Box', fn, e, 1): d('open', OPEN_BOX) for f, fn, e in (
-        ('src/boxed/owned.rs', 'into_boxed_slice', 'Box::from_raw_parts'), ('src/boxed/owned.rs', 'take', 'Box::from_raw_parts'),
-        ('src/boxed/owned.rs', 'write', 'Box::from_raw_parts'), ('src/boxed/slice.rs', 'try_into_array', 'Box::from_raw_parts'),
-        ('src/boxed/string.rs', 'into_bytes', 'Box::from_raw_parts'),
-        ('src/boxed/foreign.rs', 'try_into_bytes_with_nul', 'Box::from_raw_parts'),
-        ('src/boxed/foreign.rs', 'try_into_os_str', 'Box::from_raw_parts'),
-        ('src/boxed/foreign.rs', 'try_from_os_str', 'Self::from_raw_parts'),
-        ('src/boxed/foreign.rs', 'try_from_std_path_buf_in', 'Self::from_raw_parts'))},
-    **{('Box', 'raw-call', f, 'Box', fn, e, 1): d('open', OPEN_UNSAFE_VALUE) for f, fn, e in (
-        ('src/boxed/owned.rs', 'assume_init', 'Box::from_raw_parts'), ('src/boxed/slice.rs', 'assume_init', 'Box::from_raw_parts'),
-        ('src/boxed/string.rs', 'from_utf8_unchecked', 'Self::from_raw_parts'))},
+    # Step 5: library calls of Box::from_raw_parts in the consuming functions;
+    # each harness runs the function on a Box built by a harnessed constructor.
+    **{('Box', 'raw-call', f, 'Box', fn, e, 1): h(*hs) for f, fn, e, hs in (
+        ('src/boxed/owned.rs', 'into_boxed_slice', 'Box::from_raw_parts', INTO_SLICE),
+        ('src/boxed/owned.rs', 'take', 'Box::from_raw_parts', TAKE_WRITE),
+        ('src/boxed/owned.rs', 'write', 'Box::from_raw_parts', TAKE_WRITE),
+        ('src/boxed/slice.rs', 'try_into_array', 'Box::from_raw_parts', INTO_SLICE),
+        ('src/boxed/string.rs', 'into_bytes', 'Box::from_raw_parts', STR),
+        ('src/boxed/foreign.rs', 'try_into_bytes_with_nul', 'Box::from_raw_parts', C_STR),
+        ('src/boxed/foreign.rs', 'try_into_os_str', 'Box::from_raw_parts', OS_STR),
+        ('src/boxed/foreign.rs', 'try_from_os_str', 'Self::from_raw_parts', OS_STR),
+        ('src/boxed/foreign.rs', 'try_from_std_path_buf_in', 'Self::from_raw_parts', OS_STRING),
+        # Value-validity unsafe functions: the charge comes from the input Box
+        # through library code, so it is proved here, not trusted.
+        ('src/boxed/owned.rs', 'assume_init', 'Box::from_raw_parts', ASSUME),
+        ('src/boxed/slice.rs', 'assume_init', 'Box::from_raw_parts', ASSUME),
+        ('src/boxed/string.rs', 'from_utf8_unchecked', 'Self::from_raw_parts', FROM_UTF8))},
     ('Box', 'raw-call', 'src/boxed/owned.rs', 'Box', 'from_raw', 'Self::from_raw_parts', 1): trust(('src/boxed/owned.rs', 'from_raw')),
-    **{('Box', 'raw-call', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Self::from_raw_parts', n): d('open', OPEN_PRIVATE_UNSAFE)
-       for n in (1, 2)},
+    # The private from_bytes_unchecked: 1 is Box<CStr>, 2 is Box<OsStr> (std).
+    ('Box', 'raw-call', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Self::from_raw_parts', 1): h(*C_STR),
+    ('Box', 'raw-call', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Self::from_raw_parts', 2): h(*OS_STR, *OS_STRING),
     ('Box', 'raw-call', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', 'crate::boxed::Box::from_raw_parts', 1):
         d('open', 'the charge comes from a Vec, whose owner is not closed (the Vec step: run by '
                   'vec_try_into_boxed_slice_local, but the Vec owner has excluded and open sites)'),
     # Whole-owner replacements (`*self = replacement`): the old owner is dropped.
-    **{('Box', 'write', f, 'Box', 'try_clone_from', '*self', n): d('open', 'drops an existing Box, whose owner is not closed')
-       for f, n in (('src/boxed.rs', 1), ('src/boxed/foreign.rs', 1), ('src/boxed/foreign.rs', 2), ('src/boxed/foreign.rs', 3),
-                    ('src/boxed/slice.rs', 1), ('src/boxed/string.rs', 1))},
+    # foreign.rs: 1 is Box<CStr>, 2 is Box<OsStr>, 3 is Box<Path> (2 and 3 need std).
+    **{('Box', 'write', f, 'Box', 'try_clone_from', '*self', n): h(*hs)
+       for f, n, hs in (('src/boxed.rs', 1, CLONE_FROM), ('src/boxed/foreign.rs', 1, C_STR_CLONE_FROM),
+                        ('src/boxed/foreign.rs', 2, OS_CLONE_FROM), ('src/boxed/foreign.rs', 3, PATH_CLONE_FROM),
+                        ('src/boxed/slice.rs', 1, SLICE_CLONE_FROM), ('src/boxed/string.rs', 1, STR_CLONE_FROM))},
     # Extractions of a Box's charge (into_raw_parts).
-    **{('Box', 'extract', f, c, fn, e, 1): d('open', OPEN_BOX) for f, c, fn, e in (
-        ('src/boxed/owned.rs', 'Box', 'into_inner', 'Self::into_raw_parts'), ('src/boxed/owned.rs', 'Box', 'into_boxed_slice', 'Self::into_raw_parts'),
-        ('src/boxed/owned.rs', 'Box', 'take', 'Self::into_raw_parts'), ('src/boxed/owned.rs', 'Box', 'write', 'Self::into_raw_parts'),
-        ('src/boxed/owned.rs', 'Box', 'into_raw', 'Self::into_raw_parts'), ('src/boxed/owned.rs', 'Box', 'leak', 'Self::into_raw_parts'),
-        ('src/boxed/owned.rs', 'Box', 'assume_init', 'Self::into_raw_parts'), ('src/boxed/slice.rs', 'Box', 'assume_init', 'Self::into_raw_parts'),
-        ('src/boxed/slice.rs', 'Box', 'into_iter', 'Self::into_raw_parts'), ('src/boxed/slice.rs', 'Box', 'into_std_vec', 'Self::into_raw_parts'),
-        ('src/boxed/slice.rs', 'Box', 'try_into_array', 'Self::into_raw_parts'), ('src/boxed/string.rs', 'Box', 'into_bytes', 'Self::into_raw_parts'),
-        ('src/boxed/string.rs', 'Box', 'from_utf8_unchecked', 'Box::into_raw_parts'),
-        ('src/boxed/foreign.rs', 'Box', 'try_into_bytes_with_nul', 'Self::into_raw_parts'),
-        ('src/boxed/foreign.rs', 'Box', 'try_into_os_str', 'Self::into_raw_parts'),
-        ('src/boxed/foreign.rs', 'Box', 'try_from_os_str', 'Box::into_raw_parts'),
-        ('src/boxed/foreign.rs', 'Box', 'try_from_std_path_buf_in', 'Box::into_raw_parts'),
-        ('src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts'),
-        ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts'),
-        ('src/boxed/call.rs', '', 'call_with', 'Box::into_raw_parts'))},
-    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): d('open', OPEN_PRIVATE_UNSAFE),
-    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): d('open', OPEN_PRIVATE_UNSAFE),
-    ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): d('open', OPEN_BOX),
+    **{('Box', 'extract', f, c, fn, e, 1): h(*hs) for f, c, fn, e, hs in (
+        ('src/boxed/owned.rs', 'Box', 'into_inner', 'Self::into_raw_parts', INTO_INNER),
+        ('src/boxed/owned.rs', 'Box', 'into_boxed_slice', 'Self::into_raw_parts', INTO_SLICE),
+        ('src/boxed/owned.rs', 'Box', 'take', 'Self::into_raw_parts', TAKE_WRITE),
+        ('src/boxed/owned.rs', 'Box', 'write', 'Self::into_raw_parts', TAKE_WRITE),
+        ('src/boxed/owned.rs', 'Box', 'into_raw', 'Self::into_raw_parts', UNMETERED_STD),
+        ('src/boxed/owned.rs', 'Box', 'leak', 'Self::into_raw_parts', LEAK),
+        ('src/boxed/owned.rs', 'Box', 'assume_init', 'Self::into_raw_parts', ASSUME),
+        ('src/boxed/slice.rs', 'Box', 'assume_init', 'Self::into_raw_parts', ASSUME),
+        ('src/boxed/slice.rs', 'Box', 'into_iter', 'Self::into_raw_parts', INTO_ITER),
+        ('src/boxed/slice.rs', 'Box', 'into_std_vec', 'Self::into_raw_parts', UNMETERED_STD),
+        ('src/boxed/slice.rs', 'Box', 'try_into_array', 'Self::into_raw_parts', INTO_SLICE),
+        ('src/boxed/string.rs', 'Box', 'into_bytes', 'Self::into_raw_parts', STR),
+        ('src/boxed/string.rs', 'Box', 'from_utf8_unchecked', 'Box::into_raw_parts', FROM_UTF8),
+        ('src/boxed/foreign.rs', 'Box', 'try_into_bytes_with_nul', 'Self::into_raw_parts', C_STR),
+        ('src/boxed/foreign.rs', 'Box', 'try_into_os_str', 'Self::into_raw_parts', OS_STR),
+        ('src/boxed/foreign.rs', 'Box', 'try_from_os_str', 'Box::into_raw_parts', OS_STR),
+        ('src/boxed/foreign.rs', 'Box', 'try_from_std_path_buf_in', 'Box::into_raw_parts', OS_STRING),
+        # The Box's charge moves to the Vec (the Vec literal there stays open).
+        ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts', VEC_FROM_BOX),
+        ('src/boxed/call.rs', '', 'call_with', 'Box::into_raw_parts', CALL))},
+    ('Box', 'extract', 'src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts', 1):
+        d('open', 'the charge moves to a shared Strong owner, which is not in this step'),
+    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): h(*C_STR),
+    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): h(*OS_STR, *OS_STRING),
+    ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): h(*INTO_RAW_PARTS),
     # Buffer.
     ('Buffer', 'constructor', 'src/boxed/buffer.rs', 'Buffer', 'new', 'Self{ptr,len,cap,layout,policy}', 1): h(*BUFFER),
     ('Buffer', 'write', 'src/boxed/buffer.rs', 'Buffer', 'reserve', 'self.ptr', 1): h(*BUFFER),
@@ -233,33 +282,40 @@ SITES = {
     ('Buffer', 'write', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'self.layout', 1): h(*BUFFER[1:]),
     ('Buffer', 'extract', 'src/boxed/buffer.rs', 'Buffer', 'finish', 'ptr::read(&owner.policy)', 1): h(*BUFFER[1:]),
     # IntoIter: built from an existing Box.
-    ('IntoIter', 'constructor', 'src/boxed/slice.rs', 'Box', 'into_iter', 'IntoIter{ptr,span,layout,policy,marker}', 1): d('open', OPEN_BOX),
+    # As the Vec step's Allocation guard: an owner built from an existing owner that
+    # is not closed stays open, even when a harness runs it.
+    ('IntoIter', 'constructor', 'src/boxed/slice.rs', 'Box', 'into_iter', 'IntoIter{ptr,span,layout,policy,marker}', 1):
+        d('open', 'built from an existing Box, whose owner is not closed (run by box_slice_into_iter_local)'),
     # AllocationGuard constructions.
     ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'try_init_in', 'AllocationGuard', 1): h(*INIT),
     ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'Box', 'try_init_slice_in', 'AllocationGuard', 1): h(*INIT_SLICE),
     ('AllocationGuard', 'constructor', 'src/boxed/buffer.rs', 'Buffer', 'drop', 'AllocationGuard', 1): h(BUFFER[0]),
-    ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'drop', 'AllocationGuard', 1): d('open', OPEN_BOX),
-    ('AllocationGuard', 'constructor', 'src/boxed/owned.rs', 'Box', 'into_inner', 'AllocationGuard', 1): d('open', OPEN_BOX),
+    ('AllocationGuard', 'constructor', 'src/boxed.rs', 'Box', 'drop', 'AllocationGuard', 1):
+        d('open', 'built in Box::drop from an existing Box, whose owner is not closed (run by the BOX_DROP harnesses)'),
+    ('AllocationGuard', 'constructor', 'src/boxed/owned.rs', 'Box', 'into_inner', 'AllocationGuard', 1):
+        d('open', 'built from an existing Box, whose owner is not closed (run by box_into_inner_local)'),
     ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'IntoIter', 'drop', 'AllocationGuard', 1):
-        d('open', 'releases an IntoIter, whose owner is not closed'),
+        d('open', 'releases an IntoIter, whose owner is not closed (run by box_slice_into_iter_local)'),
     # CallRelease: built and dropped only inside the safe library function call_with
     # (owner decisions of 2026-12-01: CallRelease::new removed, into_call_parts replaced).
     ('CallRelease', 'constructor', 'src/boxed/call.rs', '', 'call_with', 'CallRelease{policy,bytes}', 1):
-        d('open', 'built from an existing Box, whose owner is not closed'),
+        d('open', 'built from an existing Box, whose owner is not closed (run by box_call_with_local)'),
     # Calls of the other public unsafe Box constructors inside the library.
-    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'empty_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_str_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_utf8', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_std_string_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/text.rs', 'Box', 'try_from_fallible_chars_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/text.rs', 'Box', 'try_from_fallible_texts_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_c_str_in', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_bytes_with_nul', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_os_str_in', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_std_os_string_in', 'Self::from_bytes_unchecked', 1): d('open', OPEN_BOX),
-    ('Box', 'unsafe-call', 'src/boxed/owned.rs', 'Box', 'from_std', 'Self::from_raw', 1): d('open', 'adopts a std Box without a budget (Unmetered); not in this pilot'),
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'empty_in', 'Self::from_utf8_unchecked', 1): h(*STR),
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_str_in', 'Self::from_utf8_unchecked', 1): h(*STR),
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_utf8', 'Self::from_utf8_unchecked', 1): h(*STR),
+    ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'try_from_std_string_in', 'Self::from_utf8_unchecked', 1): h(*STR_STD),
+    ('Box', 'unsafe-call', 'src/boxed/text.rs', 'Box', 'try_from_fallible_chars_in', 'Self::from_utf8_unchecked', 1): h(*STR_CHARS),
+    ('Box', 'unsafe-call', 'src/boxed/text.rs', 'Box', 'try_from_fallible_texts_in', 'Self::from_utf8_unchecked', 1): h(*STR_TEXTS),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_c_str_in', 'Self::from_bytes_unchecked', 1): h(*C_STR),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_bytes_with_nul', 'Self::from_bytes_unchecked', 1): h(*C_STR),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_os_str_in', 'Self::from_bytes_unchecked', 1): h(*OS_STR),
+    ('Box', 'unsafe-call', 'src/boxed/foreign.rs', 'Box', 'try_from_std_os_string_in', 'Self::from_bytes_unchecked', 1): h(*OS_STRING),
+    # The std Box adoption calls from_raw (a trust site) with the std owner's
+    # pointer; the harness checks the unmetered owner names no ledger.
+    ('Box', 'unsafe-call', 'src/boxed/owned.rs', 'Box', 'from_std', 'Self::from_raw', 1): h(*UNMETERED_STD),
     ('Box', 'unsafe-call', 'src/string/convert.rs', 'String', 'try_into_boxed_str', 'crate::boxed::Box::from_utf8_unchecked', 1):
-        d('open', 'the bytes come from a Vec, whose charge invariant is not in this pilot'),
+        d('open', 'the bytes come from a String (a Vec inside), and the String owner is not in this step'),
     # Macros (expanded at user sites or inside the library).
     **{('Box', 'macro', f, '', m, '', 1): d('excluded', 'a macro body: expands at its use site') for f, m in (
         ('src/boxed/owned.rs', 'box_unsize'), ('src/boxed/pinned.rs', 'pin_box_unsize'),
@@ -335,6 +391,45 @@ CHARGE_ROWS = {
     ('src/vec/ownership.rs', 'Vec', 'into_std'): ('consume', 'Vec', VEC_INTO_STD),
     ('src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice'): ('consume', 'Vec', VEC_BOXED),
     ('src/vec/convenience.rs', 'Vec', 'try_into_flattened'): ('consume', 'Vec', VEC_FLATTEN),
+    # Step 5: the consuming Box functions. Each uses the charge of a Box (or of an
+    # IntoIter, guard or CallRelease built from one) that existed before the
+    # call, so each needs its owner closed.
+    ('src/boxed.rs', 'Box', 'drop'): ('consume', 'Box', BOX_DROP),
+    ('src/boxed.rs', 'AllocationGuard', 'drop'): ('consume', 'AllocationGuard', INIT + INTO_INNER + BOX_DROP),
+    ('src/boxed/call.rs', 'CallRelease', 'drop'): ('consume', 'CallRelease', CALL),
+    ('src/boxed/call.rs', '', 'call_with'): ('consume', 'Box', CALL),
+    ('src/boxed/owned.rs', 'Box', 'into_raw_parts'): ('consume', 'Box', INTO_RAW_PARTS),
+    ('src/boxed/owned.rs', 'Box', 'into_inner'): ('consume', 'Box', INTO_INNER),
+    ('src/boxed/owned.rs', 'Box', 'into_boxed_slice'): ('consume', 'Box', INTO_SLICE),
+    ('src/boxed/owned.rs', 'Box', 'take'): ('consume', 'Box', TAKE_WRITE),
+    ('src/boxed/owned.rs', 'Box', 'write'): ('consume', 'Box', TAKE_WRITE),
+    ('src/boxed/owned.rs', 'Box', 'assume_init'): ('consume', 'Box', ASSUME),
+    ('src/boxed/owned.rs', 'Box', 'into_std'): ('consume', 'Box', UNMETERED_STD),
+    ('src/boxed/owned.rs', 'Box', 'from_std'): ('consume', 'Box', UNMETERED_STD),
+    ('src/boxed/slice.rs', 'Box', 'try_into_array'): ('consume', 'Box', INTO_SLICE),
+    ('src/boxed/slice.rs', 'Box', 'into_std_vec'): ('consume', 'Box', UNMETERED_STD),
+    ('src/boxed/slice.rs', 'Box', 'assume_init'): ('consume', 'Box', ASSUME),
+    ('src/boxed/slice.rs', 'IntoIter', 'drop'): ('consume', 'IntoIter', INTO_ITER),
+    ('src/boxed/string.rs', 'Box', 'empty_in'): ('consume', 'Box', STR),
+    ('src/boxed/string.rs', 'Box', 'try_from_str_in'): ('consume', 'Box', STR),
+    ('src/boxed/string.rs', 'Box', 'try_from_utf8'): ('consume', 'Box', STR),
+    ('src/boxed/string.rs', 'Box', 'from_utf8_unchecked'): ('consume', 'Box', FROM_UTF8),
+    ('src/boxed/string.rs', 'Box', 'into_bytes'): ('consume', 'Box', STR),
+    ('src/boxed/string.rs', 'Box', 'into_std_string'): ('consume', 'Box', UNMETERED_STD),
+    ('src/boxed/string.rs', 'Box', 'try_clone_from'): ('consume', 'Box', STR_CLONE_FROM),
+    ('src/boxed/string.rs', 'Box', 'try_from_std_string_in'): ('consume', 'Box', STR_STD),
+    ('src/boxed/text.rs', 'Box', 'try_from_fallible_chars_in'): ('consume', 'Box', STR_CHARS),
+    ('src/boxed/text.rs', 'Box', 'try_from_fallible_texts_in'): ('consume', 'Box', STR_TEXTS),
+    ('src/boxed/foreign.rs', 'Box', 'try_from_c_str_in'): ('consume', 'Box', C_STR),
+    ('src/boxed/foreign.rs', 'Box', 'try_from_bytes_with_nul'): ('consume', 'Box', C_STR),
+    # Two functions share this key (Box<CStr> and Box<OsStr>); both bodies are pinned.
+    ('src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked'): ('consume', 'Box', C_STR + OS_STR + OS_STRING),
+    ('src/boxed/foreign.rs', 'Box', 'try_into_bytes_with_nul'): ('consume', 'Box', C_STR),
+    ('src/boxed/foreign.rs', 'Box', 'try_from_os_str_in'): ('consume', 'Box', OS_STR),
+    ('src/boxed/foreign.rs', 'Box', 'try_from_std_os_string_in'): ('consume', 'Box', OS_STRING),
+    ('src/boxed/foreign.rs', 'Box', 'try_from_os_str'): ('consume', 'Box', OS_STR),
+    ('src/boxed/foreign.rs', 'Box', 'try_into_os_str'): ('consume', 'Box', OS_STR),
+    ('src/boxed/foreign.rs', 'Box', 'try_from_std_path_buf_in'): ('consume', 'Box', OS_STRING),
 }
 # Instantiations of the harnesses, as listed with each row.
 INSTANTIATIONS = {
@@ -356,6 +451,29 @@ INSTANTIATIONS = {
     'vec_leak_local': 'T = () and u64, length 1; P = Budget::Limited',
     'vec_try_into_flattened_local': '[(); 3], [u64; 0], [u64; 2], length 1; P = Budget::Limited',
     'vec_try_into_boxed_slice_local': 'T = () and u64 (exact capacity 3), length 1; P = Budget::Limited',
+    # Step 5.
+    'box_into_inner_local': 'T = () and u64; P = Budget::Limited',
+    'box_into_boxed_slice_and_array_local': 'T = () and u64 (one-element slice, arrays of 1 and 2); P = Budget::Limited',
+    'box_take_and_write_local': 'T = () and u64; P = Budget::Limited',
+    'box_assume_init_local': 'T = () and u64; [()] length 3, [u64] lengths 0 and 3; P = Budget::Limited',
+    'box_leak_local': 'T = () and u64; P = Budget::Limited (charge kept, taken back by from_raw_parts)',
+    'box_unmetered_raw_and_std': 'T = () and u64, one-element slice; P = Unmetered (no ledger)',
+    'box_slice_into_iter_local': '[()] length 3, [u64] lengths 0, 1 and 3; P = Budget::Limited',
+    'box_str_local': '"ab", two arbitrary bytes, the empty str; P = Budget::Limited',
+    'box_str_from_std_string_local': 'String "ab" with capacity 2 and 3; P = Budget::Limited',
+    'box_str_from_chars_local': 'the empty char source only (one char ran CBMC out of memory); P = Budget::Limited',
+    'box_str_from_texts_local': 'one chunk "ab" (two chunks ran CBMC out of memory); P = Budget::Limited',
+    'box_c_str_local': 'c"ab", three arbitrary bytes; P = Budget::Limited',
+    'box_try_clone_from_local': 'a 264-byte TryClone value without a copy witness; P = Budget::Limited',
+    'box_slice_try_clone_from_local': '[u64] lengths (1, 2); P = Budget::Limited',
+    'box_str_try_clone_from_local': '"a" from "bc"; P = Budget::Limited',
+    'box_c_str_try_clone_from_local': 'c"a" from c"bc"; P = Budget::Limited',
+    'box_call_with_local': 'T = () and u64, the call drops or returns the std owner; P = Budget::Limited',
+    'box_os_str_local': 'OsStr "ab" (std); P = Budget::Limited',
+    'box_os_string_and_path_buf_local': 'OsString and PathBuf "ab" (std); P = Budget::Limited',
+    'box_os_str_try_clone_from_local': 'OsStr "a" from "bc" (std); P = Budget::Limited',
+    'box_path_try_clone_from_local': 'Path "a" from "bc" (std); P = Budget::Limited',
+    'vec_from_boxed_slice_local': '[()] length 3, [u64] lengths 0 and 3; P = Budget::Limited',
 }
 DEFAULT_INSTANTIATION = 'T = () and u64 (slices: lengths 0, 1 and 3), P = Budget::Limited'
 # Kani body-mutation controls run by scripts/verify_budget_native.py --mutations
@@ -387,6 +505,20 @@ CONTROLS = {
         old='        let _allocation = Allocation(self.ptr.cast(), self.layout(), self.policy.budget());\n',
         new='        let _allocation = Allocation(self.ptr.cast(), self.layout(), crate::budget::Accounting::Unmetered);\n',
         harness=V + 'vec_new_in_local', proofs=VEC_PROOFS),
+    # Step 5: a consuming function's release of a different byte count or
+    # against another accounting, and a call release of a different count.
+    'box-into-inner-release-other-bytes': dict(file='src/boxed/owned.rs',
+        old='        let _storage = AllocationGuard(ptr.cast(), Layout::new::<T>(), policy.budget());\n',
+        new='        let _storage = AllocationGuard(ptr.cast(), Layout::new::<u8>(), policy.budget());\n',
+        harness='box_into_inner_local'),
+    'box-into-iter-release-other-policy': dict(file='src/boxed/slice.rs',
+        old='        let _allocation = AllocationGuard(self.ptr.cast(), self.layout, self.policy.budget());\n',
+        new='        let _allocation = AllocationGuard(self.ptr.cast(), self.layout, crate::budget::Accounting::Unmetered);\n',
+        harness='box_slice_into_iter_local'),
+    'box-call-release-other-bytes': dict(file='src/boxed/call.rs',
+        old='    let _release = CallRelease { policy, bytes };\n',
+        new='    let _release = CallRelease { policy, bytes: 0 };\n',
+        harness='box_call_with_local'),
     'vec-reallocate-other-bytes': dict(file='src/vec.rs',
         old='                    self.ptr.cast(),\n                    self.layout(),\n                    new_layout,\n',
         new='                    self.ptr.cast(),\n                    Layout::new::<T>(),\n                    new_layout,\n',
@@ -583,7 +715,14 @@ def proof_items(root, file=PROOFS):
     out = {}
     for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)fn\s+(\w+)\s*[<(]', text):
         item = text[m.start():block_end(text, text.index('{', m.end()))]
-        out[m.group(2)] = dict(sha=sha(compact(item)), harness='#[kani::proof]' in m.group(1),
+        # A repeated name (a trait method of a harness-local type) gets the
+        # suffix @2, @3, .. in file order, so every item stays pinned.
+        name, k = m.group(2), 1
+        while name in out:
+            k += 1
+            name = f'{m.group(2)}@{k}'
+        out[name] = dict(sha=sha(compact(item)), harness='#[kani::proof]' in m.group(1),
+                               std='#[cfg(feature="std")]' in compact(m.group(1)),
                                assertions=[l.strip() for l in item.splitlines() if 'assert' in l],
                                covers=item.count('kani::cover!'))
     return text, out
@@ -599,6 +738,9 @@ def check_harnesses(root, pins):
         harnesses = sorted(n for n, i in items.items() if i['harness'])
         listed = sorted(x[len(module):] for x in harness_names() if x.startswith(module))
         assert harnesses == listed, ('charge harness set changed', file, harnesses, listed)
+        # The std-gated harnesses are exactly the ones run with `--features std`.
+        gated = sorted(module + n for n in harnesses if items[n]['std'])
+        assert gated == sorted(x for x in STD_HARNESSES if x.startswith(module)), ('std-gated harness set changed', file, gated)
         current = {n: i['sha'] for n, i in items.items()}
         expected = pins.get(file, {})
         assert current == expected, ('charge harness or helper changed', file,
@@ -633,9 +775,10 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
     found = bodies(rows)
     pinned_functions = {(k[2], k[3], k[4]) for k, e in table.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)
     current = {key: found.get(key) for key in sorted(pinned_functions)}
-    assert all(v and len(v) == 1 for v in current.values()), ('pinned function missing or duplicated',
-                                                               [k for k, v in current.items() if not v or len(v) != 1])
-    current = {'|'.join(k): v[0] for k, v in current.items()}
+    assert all(v for v in current.values()), ('pinned function missing', [k for k, v in current.items() if not v])
+    # Several functions of one file can share a key (impls of Box<CStr>, Box<OsStr>
+    # and Box<Path>); the key then pins the sorted list of all their bodies.
+    current = {'|'.join(k): v[0] if len(v) == 1 else sorted(v) for k, v in current.items()}
     assert current == body_pins, ('pinned function body changed', sorted(k for k in set(current) | set(body_pins)
                                                                          if current.get(k) != body_pins.get(k)))
     safety_docs(root)
@@ -741,6 +884,12 @@ def controls(root=ROOT, out=None):
            '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        let _words = &mut self.cap;\n'
            '        self.try_shrink_to(self.len.get())\n',
            'borrow of a charge field')
+    mutate('shared-key-body-changed', 'src/boxed/foreign.rs',
+           '            let replacement = Self::try_from_path_in(source.as_ref(), self.policy.try_clone()?)?;\n',
+           '            let replacement = Self::try_from_path_in(source.as_ref(), self.policy.try_clone()?).map_err(|e| e)?;\n',
+           'pinned function body changed')
+    mutate('std-harness-ungated', PROOFS, '#[cfg(feature = "std")]\n#[kani::proof]\n#[kani::unwind(5)]\nfn box_os_str_local() {\n',
+           '#[kani::proof]\n#[kani::unwind(5)]\nfn box_os_str_local() {\n', 'std-gated harness set changed')
     mutate('constructor-body-changed', 'src/boxed.rs', '        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
            '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
            'pinned function body changed')
@@ -757,27 +906,72 @@ def controls(root=ROOT, out=None):
 
 # sha256 of each compacted, comment-stripped item of the proof file.
 PIN_HARNESSES = {
+    'assume_init': 'e439eedd528e1691864f3a67f9a1c6d48705f3e7ce07269981cd530861b71198',
+    'assume_init_slice': 'cbce3dadc288e2d620a92c76cb06465423679f0cd1d4f066d96e02eb3ed9c6eb',
+    'box_assume_init_local': '900e0529f720833b9d7c5f2a653e88f7b3da1e706042f8b3c6da896f91190e41',
+    'box_c_str_local': 'd17676d10ca647a0590e987a0bd44e97ac1ada38a01f48a912d6c68d44da7a4a',
+    'box_c_str_try_clone_from_local': 'eae2e6a37df65d054a9d960298d89b4237f8afdd4819fedd2f5106132ed42c00',
+    'box_call_with_local': '244914c509269e8f91d16928555b5e38075e99bf273fb7d218c7ca37dc4cc926',
+    'box_into_boxed_slice_and_array_local': '3f705895a11f4208ce2bec59fbd0872c9efddb22c22722d71208a3a99d80f2f5',
+    'box_into_inner_local': '4ac237b728f2d7c99ceaaab3749c2a62a7697749b02c6f7bf927a03758c82468',
+    'box_leak_local': '0bc5651548d389e32c1bc81f7b0c611860f21db6de3feed9331b594738098712',
+    'box_os_str_local': '317e1cb97a34bc4191f3f6e11004dbeb5a5f8668e4f8407d6605f02ec96fa986',
+    'box_os_str_try_clone_from_local': '99badfb1926b6fdd565d9e44c5dc01441d64d5d227e6ad1bca9b2620583e2820',
+    'box_os_string_and_path_buf_local': '1990430fd5976aab8124593a13d798624db604a954528c1101db9a89c8ed4a00',
+    'box_path_try_clone_from_local': '62cc9b903579a01fa3d2016be14c0d8a0145a067f49f38bcf68aa18ba95ce8be',
     'box_slice_empty_in_local': '8691acbd969974583b1675fde268e5d1c2033ca52b5ecf7b965487570b10ecea',
+    'box_slice_into_iter_local': 'f48cfe1c03106a185201750ceb4666cef4326bd7d47817360e472a23d6ae5fd6',
+    'box_slice_try_clone_from_local': '0402e6e9b4c8be0b88d62d67029b97e0e424a592daae4bc792bccdc6c6d13b2d',
     'box_slice_try_copy_from_slice_in_local': '7aba0c5fa5e8c6b1392c10ce5088e0a429d773a8c1ab8023c2b9ae7806671775',
     'box_slice_try_from_std_vec_in_local': 'a3be76faae01d1ff0ba805ff317bfac3168c486a529ed0d21ec3c22ba217d1e7',
     'box_slice_try_init_slice_in_local': '9218c4f6a2c59330ab2ae784bb73c014aae201944cc8b2e3e065a1528641d25d',
     'box_slice_try_new_uninit_and_zeroed_slice_in_local': '72fb66f0d26c3527a92b3c4ff7044f38b8c2cfcf936c3e6118330e213980596d',
+    'box_str_from_chars_local': '97cbc0838091a12c3533d849e4ff88bc3a8792929bbe1057baefde5529f17a06',
+    'box_str_from_std_string_local': '68811b853fe5f94ada6dcab2ff63d45925daa46993bfb00df08e2f15519c7e15',
+    'box_str_from_texts_local': '4c070b33214b4cf3e44c4254aaa54dcf384d6e6656916643d5d9fbc85e6de3cc',
+    'box_str_local': '665c4486d066edba74ecf3f7859e6e2b33aa9dbabf3096e26570d2a77ed4786a',
+    'box_str_try_clone_from_local': 'de943a1644019f0152256dd4511ce05bf0380ae663be7cf6a6b86d6697c7bc9d',
+    'box_take_and_write_local': 'e7a6a931d195e15083833806b7c5ef9c22bcbbf27763e0d4edc93e70465003ab',
+    'box_try_clone_from_local': '004871f086da5e164b608086c4608b695b1d11a0113133916a5a1a24e9eef8d1',
     'box_try_clone_local': '1a9193d501ba733fc75d4fe1f2e478b49da06317f4849b4bfbc65d6729b1e994',
     'box_try_from_std_in_local': '327f57a3c94e1209171a2e7586d1b6d7ca718f535a7e9c9a2e75c232b2017af7',
     'box_try_init_in_local': '2f17564d5e6eb6f246e450235f646556023dc11d99fd6928233e7fbf00b3dc05',
     'box_try_new_in_local': '00a3c0af43a1e90fc1f7ea35fe49efb2c41d02e88709927539b3db444e462579',
     'box_try_new_in_owned': 'd76bc0421b80a046b03c6e1eeee5ac160e3c7b13d9be534694fa2c0a29b2869c',
     'box_try_new_uninit_and_zeroed_in_local': '0685072d58c62227309bbe32193a3d38c43257b13dca8aa3c2a8a668b691ebab',
+    'box_unmetered_raw_and_std': '86de43627644d349073a86b9986f30ef1ad027ea63d307998528753bb0e3f3fb',
     'buffer_append_and_finish': 'cb570cbc3ab3bb4a2222f7b3ca5926f39867cae64c4a21ba3ce8a924a7b3b4c7',
     'buffer_append_and_finish_local': '642d072212fbec9ad9535c911b7a98f8d9d4d83e35b3e5ec384c165ddce0e32a',
     'buffer_push_and_drop': '9f5c31f8bfdeb7045e5473693a5fa224ed2afe4ca84acecc610ba2c814e3142d',
     'buffer_push_and_drop_local': '390c6ff5bf2665c24ce43dde78320c8893972e00244acfe98e9de5aa7f685978',
     'buffer_push_and_finish': 'be67e55b7376cbdcc63e9aeb9c54890224372316c200bb2a0645a2a31a1f60af',
     'buffer_push_and_finish_local': '69f96566a2b6e34d36d4fcb0e9b791983e61649b6f32ecde0bcb6af57f35e86b',
+    'c_str_conversions': '98c9c5124bb5a71f1e788a24b01c7b51547c9981cadba4520851f67a5eab18fc',
+    'call_with_local': '8b4fc17c434ad6193f356a127fc65ee6c84d5fad8649f0f27883abe54e2ad17d',
+    'charged': '8153db710a80c5feb12a460a451ae77f79ddfd8083d0434bed512f221c12bbf5',
     'committed': '84f7be48d659d2044b12fe02ad8b8275492feaa5899c11873d9f6a1c0f6e453d',
     'empty_in': 'b04b8f36888535a592330a8f4a9098d7d52f1493927106ef09e6b897e29590aa',
+    'into_boxed_slice': '37623604cf016da1c9eb7ea93952fe8a2c5c634ea724494439da9bcff0514256',
+    'into_inner': 'ee8c4b9b714f919e09f0e6db3b4d97501c3fc360e526beaa04c1a054a868523b',
+    'into_iter': 'e64dec72b2d073cab60b85510563d0c22f86d25c8cd9f9c6f17671b038059f6f',
+    'leak': '9341608b5b0d2fa597f3d5653c8fd3c990de39b4567b7cddd1cf763871c039e9',
     'local': 'c0412ba4e36784541c4449deb26ad7418973c88dba1dbb5b7396357f3f454efd',
+    'os_str_conversions': '3653e685e2f662ebda91ac8241f15a0342f11a46a6570cc35e3e23e751d18150',
+    'os_string_and_path_buf': '2ec5f9a2151a186dbe7b880317c7c6e1ee12b442b5df6ce6f20b289e7591a431',
+    'replaced': 'dff2c1f1aa7bb877bb3ec6d1a5cec622b5a059a84bf3c1940e55b62621c7c803',
+    'str_conversions': '8f3dd72543e076fe9e0647a1c75a044942edbb952109037d06359eab23b0dec1',
+    'str_from_chars': 'fd03de5c69726999c1c2154b8448e64ea1ec52a9d534a26e2b854f487ecf1d28',
+    'str_from_std_string': 'e82688e7c2c0365d9e3c7bf1670934932d890e94a9ee0603b6b22fd07486343d',
+    'str_from_texts': '4bf1d84a98e1be46186bc9d6c43e10a43ae01fb359b42f1779d9bbfed774bbb8',
+    'take_and_write': '53e43b565c56042b91e966e0b51a354ad46df0a6c7c532bd8eac7f654e2623b2',
     'try_clone': 'a9945ecf9c55f0a320a7a72ec9ad6543f196326b431b9d0f8102f274933ed545',
+    'try_clone@2': '680f0590e61248db89f762440ea1b53b6dd4c9d70db5ecb74590618ab84169a0',
+    'try_clone_from_c_str': '97f9284d381dd73369baf6caf2cf89981ca8a041e075b1a485df217390c4ad3a',
+    'try_clone_from_os_str': 'e5f65695db3388880f12e3ce940f78d0f681962d59165ebbd6c7e1a6ec70ecb8',
+    'try_clone_from_path': '1867395bc490016f28dce64270e4dda87b40e83f1765992aa913c1906f16cc54',
+    'try_clone_from_sized': 'ebfa56714bb8b63c08c09d419299f48953e1099bc6c5fadd80b30e10890053e8',
+    'try_clone_from_slice': '76e3c149ef6099769875b708b65b238a83e176db9a1a674c9ac26ac244d26daf',
+    'try_clone_from_str': '4793ff41518d514935aff192bc488749891b37acad399e4c4a610a4303b62b9e',
     'try_copy_from_slice_in': 'bd340f1fb50e436fcdd7b4752a16cfab5f7657b89b59c7260326e84f98cd8d19',
     'try_from_std_in': '359fb78a27a337517cd472b3d3256c4027ffdb64bdb027710db9e9a8e5062f61',
     'try_from_std_vec_in': '7b4bde0625226e35217e08e82ec4b896269697cb41d29f4f8b3ae2fae7730e0d',
@@ -786,6 +980,8 @@ PIN_HARNESSES = {
     'try_new_in': '75a2ea932c607628a4be67e1ff048c95345ff0f531ca9ba3907d20cdc8493dd0',
     'try_new_uninit_in': '2293ffdc910187df4329328c55dda4594da38b05e23509a7baded24cc2ba5a30',
     'try_new_uninit_slice_in': 'f6abe9ac724414fa9eb211be07cb765ede63f0837386521209ed0c024924213e',
+    'uncharged': 'e8e0dd2211dd1809b60580157d6af9cd4448f019d4f5d6ba6ed28363158f78f0',
+    'unmetered': 'f1eec77c41aec8cadeba333bbf9f8dafc314d8c9f5e5c467050f5c97237b8a57',
 }
 # sha256 of each compacted, comment-stripped item of the Vec proof file.
 PIN_VEC_HARNESSES = {
@@ -793,6 +989,7 @@ PIN_VEC_HARNESSES = {
     'clone_from': '77e384c153be012a78b8aad6aa86a028f1147aea9a4d18f303bdeae05a69cb87',
     'committed': '84f7be48d659d2044b12fe02ad8b8275492feaa5899c11873d9f6a1c0f6e453d',
     'flatten': '6cd9db3cde04f37442c51575e1724a603511c0b811acbab59979a96a6b537af9',
+    'from_boxed_slice': '57a4eab96b6d5967a1cbfa61272b1cbc3b5fa116791f4a020dfe0b50e6e5db72',
     'into_boxed_slice': 'd85cd12e2016d641b8851cc94aa55df46006ae85f3e8813d8f9ee1f570adec4d',
     'into_iter_clone_from': '443f0a4dbbaea01a83f7c03b9584d0717553ab35537a068a324bfe1bf6f94172',
     'into_std': 'e4738e11f8ab58872cf86153945c4fe760efd30bba129eb99b882e7506638bd1',
@@ -804,6 +1001,7 @@ PIN_VEC_HARNESSES = {
     'reserve_and_shrink': '760815022fbabcd0ad5ceef35d47cf5a29ff0c8ec1013730e8512eb6c74b3ef2',
     'reuse_larger_buffer': 'f0ce352ea11c751150303544ed6e13588c5d9b4b202effa8237359367ffbc218',
     'try_from_std_in': 'f7e82b916ef829ba2ee1d97bcac3ad92fd86859d7696dfdb16263e5963bc1736',
+    'vec_from_boxed_slice_local': '26e28926fd149bdb94e29ddcfaea768ed50e4becc848fc51e056b20234bc2f2f',
     'vec_into_iter_try_clone_from_release_local': 'b2ded9d89e11f7f58f3a0c19f524846e9793eb6e2e83973c50d669392ddc12e4',
     'vec_into_std_local': 'a9ba195a012afa01cc573dfaadf4e5afde2c599af294921e0f53ae24661e9dc3',
     'vec_leak_local': 'c15d1e7a363aba3d32dc74f9200460e962a9494421ce42988aec8eacf241956d',
@@ -824,22 +1022,63 @@ PIN_VEC_HARNESSES = {
 PINS = {PROOFS: PIN_HARNESSES, VEC_PROOFS: PIN_VEC_HARNESSES}
 # sha256 of each compacted body (inventory body rows) of a pinned function.
 PIN_BODIES = {
+    'src/boxed.rs|AllocationGuard|drop': 'f0ae92654386f4a7558f397545137b9bf4f6a948be5152172e7411dd16e3ef54',
+    'src/boxed.rs|Box|drop': '5c7633317dc7c568fe0f4809cd9a8c8ae4aaf2fc1b8c556f7855efe86964b444',
     'src/boxed.rs|Box|try_clone': '4ca930206b310dffd8c912fca9b4da9f6394ed184e5fe2cd9656d149872a6256',
+    'src/boxed.rs|Box|try_clone_from': '8e332494eb37d70ff06458808e62f532dcccc40d3278d2b43f7884a3c82e32be',
     'src/boxed.rs|Box|try_init_in': '8f3a113ccd94048b41757f9c17c30766bd39e1f1946fbda454d0fe70b18a5500',
     'src/boxed.rs|Box|try_new_in': '35dba52da4107d230ff891f1ef254d8a70f19e8478c851d4475236f57e1a1495',
     'src/boxed/buffer.rs|Buffer|drop': '80297191ddef83b40523479b115d2ae497ef70e7b4fd1c95ca549dbf83083200',
     'src/boxed/buffer.rs|Buffer|finish': '0dec96363c8d7f6522a59d65bfc9280dfa2dbe5f3d6dfb8dcad2031481235fc7',
     'src/boxed/buffer.rs|Buffer|new': '182ae783fe5d2d1867154488b4d4da27f841d4120bc43b8ffd9182b23c8a08a2',
     'src/boxed/buffer.rs|Buffer|reserve': '3eee54baa4d9daa18d8136492b39469896cd9a86157856e1f6c4db5659869b5c',
+    'src/boxed/call.rs|CallRelease|drop': 'b0a8f4d3e1fb3c8ab186928f688e58b8477e42a3103f0e1b687367e2e4a27d85',
+    'src/boxed/call.rs||call_with': '5b0baf6ca74600a87935349e7f7e89056a093107340fcb3da789fd7674405423',
+    'src/boxed/foreign.rs|Box|from_bytes_unchecked': ['6aa14a82f0658a6c4002b551a4ea2eb125fdcadca9b6fe6033494a5f11a3f564', 'aebcd930af30ac47626833fece5675dc43258505febb962aec134ff1d6dab169'],
+    'src/boxed/foreign.rs|Box|try_clone_from': ['4ceefe693dcff7bc44524ccf333f8765a78eb3651d6490b9d654de883eb3eb2b', '61799ebc7865a61baaaa18a094595d423e8d053e450e52d60dd7ea4b66fffd16', 'c1516fca21953833b48d0b2a5eed9d8db562435ed676011c89e211f66d7276ee'],
+    'src/boxed/foreign.rs|Box|try_from_bytes_with_nul': '73f94823a1807bd889fbe5050483c5f7f7da65135be3b709a663c25d5e73b848',
+    'src/boxed/foreign.rs|Box|try_from_c_str_in': 'ef61b9e79a72d9a118dce8d7e958b4729fb4f58431ab1943b3fba6de6faa733e',
+    'src/boxed/foreign.rs|Box|try_from_os_str': ['4ec17986b28fb7f220ddfda4678aa49a2eccea6b959f4a235356c8c2fdc716ec', 'e51412ec15863def9dab9043c1c2bd5f22ea1535b5b0184f49f56c70ab23fdbe'],
+    'src/boxed/foreign.rs|Box|try_from_os_str_in': 'e1a8b6d6864833173b567c325fb86b423d2248a0b6864a6c8fd120ea461f5740',
+    'src/boxed/foreign.rs|Box|try_from_std_os_string_in': 'e3a688637fea8ca47d4313654fbcd4395217749696f8c69684d8e8c091a85a28',
+    'src/boxed/foreign.rs|Box|try_from_std_path_buf_in': '364073c94c6d82997c380a322d6781a8a8e61fc0fd40aa1c9b39b3b77ec8952e',
+    'src/boxed/foreign.rs|Box|try_into_bytes_with_nul': 'b53c1e901640300b646a83823a9a0083f51fabfc2e767facd6e9a1052fecf10b',
+    'src/boxed/foreign.rs|Box|try_into_os_str': '3257b7f68d550b06e9ebf6002408fc5896ab0f22fc55dee7fe9b5bed5fc30a1d',
+    'src/boxed/owned.rs|Box|assume_init': 'ba745b35e47aaa1d398a0ec6af447d0d2d48614edab2772d14caa1a7f5688cda',
+    'src/boxed/owned.rs|Box|from_std': 'ce632783a4585665ab56da1b6841359dcb7aabff2143448c18120fc3a92c975b',
+    'src/boxed/owned.rs|Box|into_boxed_slice': 'd728a3debd330e97ccee757e0d1e7e5023255d9ca785154001c89fd50e3f5273',
+    'src/boxed/owned.rs|Box|into_inner': '94d8b7fa683d4b9fe9abb535dadc121b29d2e2ae60e966c3c5616e5cdb441de6',
+    'src/boxed/owned.rs|Box|into_raw': '53de265a0d9ca0abfcec8d02d34edb1b55bb2c6ca2106aeb6453463b556a5796',
+    'src/boxed/owned.rs|Box|into_raw_parts': 'abe0914b876ea0fcb0c7588a2c3842e15ba70b5bc57a614275a8a63547a9c485',
+    'src/boxed/owned.rs|Box|into_std': 'd104d75db8f1a93820d7a1b9b57ef8d63511004e5e88ae66c5b189aa0cb0294b',
+    'src/boxed/owned.rs|Box|leak': '539df54567e8b0caad01acb423149dd33b5f31510f8842f299f4d154b5680f2e',
+    'src/boxed/owned.rs|Box|take': '1eca989e7826cdbe94ae7a1f15ef93f7c892c9426cce45613a3345ad7660c760',
     'src/boxed/owned.rs|Box|try_from_std_in': '722dadfe48a3dbe841504d82e54a0c6c56dafd351e8f5f28bce8766e7644d287',
     'src/boxed/owned.rs|Box|try_new_uninit_in': '2c248c201e8cf583d2563eb6d50d18fa55359205613582f149def8a9a8441509',
     'src/boxed/owned.rs|Box|try_new_zeroed_in': 'b5f7f230bc1fa8188bbae737929c6c3bdf5fdf307bacb5c0e530c5e3c7d9269a',
+    'src/boxed/owned.rs|Box|write': '11172d38ec8b257780ada25216b8acc0429ec31d1de056df24f20bca8216b313',
+    'src/boxed/slice.rs|Box|assume_init': 'a601c9b7fc9332a16dade5ccc4aaff261cc01cfcba16d8dc024957335072321e',
     'src/boxed/slice.rs|Box|empty_in': '18545077390ccb71e6d2a8c8b3a5e060d1180d652e8fe85ce4aa96da47cdfc29',
+    'src/boxed/slice.rs|Box|into_iter': 'a80cb12f8784be24fe10650d48e90307201f76ed6bb678be0d44254a4faf963b',
+    'src/boxed/slice.rs|Box|into_std_vec': 'f05689c03661dca8ba12157be616e1d7ef3e95c10edfafdc2e0e302c0cfd3ba3',
+    'src/boxed/slice.rs|Box|try_clone_from': '65836025a2a86b5cc0263809efc796aca89165f0292ace64ec607e276e9f9b1b',
     'src/boxed/slice.rs|Box|try_copy_from_slice_in': 'a69a562eb4a847b29c444333f6632769fb97ccdbf624252ce93eeb50cf45d07c',
     'src/boxed/slice.rs|Box|try_from_std_vec_in': '7bb91fdc9e6d73e70730a6b2e5a4d994584c50a2fdad95bfc157ed9508cee0aa',
     'src/boxed/slice.rs|Box|try_init_slice_in': 'eb63de5c6ca232a88f1f3a6b3c77f9910a74be29a78a370e00dc95e6fd187c2c',
+    'src/boxed/slice.rs|Box|try_into_array': '22bc10123e3ed458c21a9cdd9b670bb1d958d5d4676b9c33ec4e76b81f9ed9eb',
     'src/boxed/slice.rs|Box|try_new_uninit_slice_in': '4b6680a6023f2a1104a2e8c7a13a6affd51bc4123ec807434609d61574929d16',
     'src/boxed/slice.rs|Box|try_new_zeroed_slice_in': 'fe62d9d2f768f59086161da57a1ee01c33b3a8501aff5545759c32c10da8dee9',
+    'src/boxed/slice.rs|IntoIter|drop': '26a62171415743a73e2d44180cf5b709f84e1fdf6b18cdda89725b7d49b1c09b',
+    'src/boxed/string.rs|Box|empty_in': '0cd2d7bed56b80935604e0c4b6d2495c179de0c6432db2ff82a410cdaf4c95ab',
+    'src/boxed/string.rs|Box|from_utf8_unchecked': 'fd1e92c33c1b367f08b163d5b423191b2a5f7acc60ee8b8f4cfe24285dfbe45d',
+    'src/boxed/string.rs|Box|into_bytes': '706030839298e605723ab8278cb7d909145546c4632e6c2514a570a997a65cc6',
+    'src/boxed/string.rs|Box|into_std_string': 'efb7834803d5a7777d7a8145e3339a29e78a023c9dcf6591c1b89fd24a824145',
+    'src/boxed/string.rs|Box|try_clone_from': '9e24accf6a8221d11f18bb8b3e34ff4eb1b06851fcd87907a56e74a87ae37cd5',
+    'src/boxed/string.rs|Box|try_from_std_string_in': 'ef9de83ffbe2fdcde478114157708043a724aa835c9a57d4833126375b8f5cb8',
+    'src/boxed/string.rs|Box|try_from_str_in': '6c80dbfa425e068a050933ef768be9c89c7a5e223be5b7d580e9872d0e8961a3',
+    'src/boxed/string.rs|Box|try_from_utf8': '54d6df07ea3ed24d6a2d8087b4320d9f8c27a5a2c96862a06655be29d9cc0fe3',
+    'src/boxed/text.rs|Box|try_from_fallible_chars_in': 'a8e47add41d64299cae6fbc21fd8ec985076870dbddf45c94272883101f6d481',
+    'src/boxed/text.rs|Box|try_from_fallible_texts_in': 'e1a83292b4589ef0205d461511dfab2c43ab696b5f58cfa9ac02a59282103715',
     'src/vec.rs|Vec|drop': '272a6ca3ffed32b034f07a9d287945d8f36cec3d73cace39fafd956fc317876a',
     'src/vec.rs|Vec|empty': '661f54110e8184cdacb7ca786b4568bfee65a093f39cfc7e906c5eb78c2836cd',
     'src/vec.rs|Vec|new': '14eb62cd7806440734c363ed9e129f026441aeb4216b1586174d18c06e493869',
@@ -851,6 +1090,7 @@ PIN_BODIES = {
     'src/vec/convenience.rs|Vec|leak': '2d1eab5b7014423334b5c2bfbfea0e1982136be40f52f6dce2483002dfa39af0',
     'src/vec/convenience.rs|Vec|try_into_flattened': '331f939d034d33adb75cc8a34c3ec831b48ed05d58e292092a0c0d88520e674c',
     'src/vec/ownership.rs|IntoIter|try_clone_from': 'dcd5a7ea56fb3cb7266139d6a0ae4d30a961cd965e0bc0504bb740472061fffb',
+    'src/vec/ownership.rs|Vec|from_boxed_slice': 'faf39c6701907440df330eb885fa576a0e9c79c708f6dc36b128e0ad7556a1c6',
     'src/vec/ownership.rs|Vec|into_raw_parts': '79500ad0aacf278e9ec7ddefb8a885c560cc9596d372aef53bbb2f286f4753d5',
     'src/vec/ownership.rs|Vec|into_std': '0361ad625d2c53329ea953ac611ce16f1a77585bb8a0e65c7aad65c925a006f5',
     'src/vec/ownership.rs|Vec|try_from_std_in': '105b7ffa271fe60a0138e4edb4a6ac566d863090e72297fbaa48f964e48aea70',
@@ -867,7 +1107,7 @@ def main():
         from caller_bindings import inventory
         rows = inventory(ROOT, ROOT / 'target/verification/charge-closure')
         print(json.dumps(dict(harnesses={f: {n: i['sha'] for n, i in proof_items(ROOT, f)[1].items()} for f in PROOF_FILES},
-                              bodies={'|'.join(k): v[0] for k, v in sorted(bodies(rows).items())
+                              bodies={'|'.join(k): v[0] if len(v) == 1 else sorted(v) for k, v in sorted(bodies(rows).items())
                                       if k in {(x[2], x[3], x[4]) for x, e in SITES.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)}),
                          indent=1))
         return

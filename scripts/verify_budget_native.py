@@ -63,14 +63,23 @@ def main():
     before = digest()
     env = dict(os.environ, RUSTFLAGS='--cfg jzap_loop_contracts')
     env.pop('CARGO_ENCODED_RUSTFLAGS', None)
-    command = ['cargo', 'kani', '--lib', '-Z', 'loop-contracts', '--exact']
-    for harness in HARNESSES:
-        command += ['--harness', harness]
-    with (out / 'native.log').open('w') as log:
-        result = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=log)
-    text = (out / 'native.log').read_text()
+    # The OsStr and Path charge harnesses need the `std` feature: they run in a
+    # second invocation with `--features std`; every other harness runs without it.
+    std_only = set(charge_closure.STD_HARNESSES)
+    text = ''
+    for log_name, features, group in (('native.log', [], [h for h in HARNESSES if h not in std_only]),
+                                      ('native-std.log', ['--features', 'std'], [h for h in HARNESSES if h in std_only])):
+        command = ['cargo', 'kani', '--lib', *features, '-Z', 'loop-contracts', '--exact']
+        for harness in group:
+            command += ['--harness', harness]
+        with (out / log_name).open('w') as log:
+            result = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=log)
+        part = (out / log_name).read_text()
+        group_count = len(group)
+        assert result.returncode == 0 and f'Complete - {group_count} successfully verified harnesses, 0 failures, {group_count} total.' in part, \
+            f'actual budget verification failed; see {log_name}'
+        text += part
     count = len(HARNESSES)
-    assert result.returncode == 0 and f'Complete - {count} successfully verified harnesses, 0 failures, {count} total.' in text, 'actual budget verification failed; see native.log'
     import sys
     sys.path.insert(0, str(ROOT / 'scripts'))
     import ledger_cell_spec

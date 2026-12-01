@@ -8,11 +8,15 @@
 //! anything; the assertions and bodies are pinned by scripts/charge_closure.py.
 //! Instantiations: T = () and T = u64; slice lengths 0, 1 and 3; the policy
 //! Budget::Limited over an arbitrary local ledger (an arbitrary limit after an
-//! arbitrary prior retained charge), and OwnedBudget for try_new_in.
+//! arbitrary prior retained charge), and OwnedBudget for try_new_in. The
+//! consuming functions (step 5) use the same instantiations, fixed short
+//! strings, and a 264-byte `Big` value for the sized `try_clone_from`
+//! replacement; the OS-string and path harnesses need the `std` feature.
 use super::*;
 use crate::TryClone;
 use crate::budget::{MemoryBudget, OwnedBudget};
 use crate::init::InitSlot;
+use core::ffi::CStr;
 use core::mem::{MaybeUninit, size_of};
 
 fn local() -> MemoryBudget {
@@ -231,6 +235,519 @@ fn try_from_std_vec_in<T: kani::Arbitrary, const L: usize, const C: usize, P: Al
     assert!(committed(ledger) == before);
 }
 
+// The charge invariant of one live Box whose charge is the only one above
+// `base`: exactly its allocation bytes are committed on the ledger, and its
+// policy names that ledger.
+fn charged<T: ?Sized, P: AllocationPolicy>(owner: &Box<T, P>, ledger: Accounting<'_>, base: usize) {
+    assert!(committed(ledger) == base + Box::allocation_layout(owner).size());
+    assert!(Box::policy(owner).budget().same_domain(ledger));
+}
+
+// An unmetered owner names no ledger, so it holds no charge.
+fn uncharged<T: ?Sized>(owner: &Box<T>) {
+    assert!(
+        Box::policy(owner)
+            .budget()
+            .same_domain(Accounting::Unmetered)
+    );
+}
+
+// into_inner: the value leaves; the guard releases exactly the allocation.
+fn into_inner<T: kani::Arbitrary, P: AllocationPolicy>(policy: P, ledger: Accounting<'_>) {
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), policy) {
+        charged(&owner, ledger, before);
+        let _value: T = Box::into_inner(owner);
+        kani::cover!(true, "taken out");
+        assert!(committed(ledger) == before);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// into_boxed_slice and try_into_array: the charge moves between owners of the
+// same allocation; a refused conversion returns the owner with its charge.
+fn into_boxed_slice<T: kani::Arbitrary, P: AllocationPolicy>(policy: P, ledger: Accounting<'_>) {
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), policy) {
+        let slice = Box::into_boxed_slice(owner);
+        assert!(slice.len() == 1);
+        assert!(Box::allocation_layout(&slice).size() == size_of::<T>());
+        charged(&slice, ledger, before);
+        let refused = slice.try_into_array::<2>();
+        assert!(refused.is_err());
+        if let Err(slice) = refused {
+            charged(&slice, ledger, before);
+            let array = slice.try_into_array::<1>();
+            assert!(array.is_ok());
+            if let Ok(array) = array {
+                kani::cover!(true, "converted");
+                charged(&array, ledger, before);
+                drop(array);
+            }
+        }
+    }
+    assert!(committed(ledger) == before);
+}
+
+// take and write: the allocation and its charge stay with the uninitialized
+// owner, then with the written one.
+fn take_and_write<T: kani::Arbitrary, P: AllocationPolicy>(policy: P, ledger: Accounting<'_>) {
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), policy) {
+        let (value, storage) = Box::take(owner);
+        charged(&storage, ledger, before);
+        let owner = Box::write(storage, value);
+        kani::cover!(true, "written");
+        charged(&owner, ledger, before);
+        drop(owner);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// assume_init (sized and slice): every value is written first, then the
+// charge moves to the initialized owner.
+fn assume_init<T: kani::Arbitrary, P: AllocationPolicy>(policy: P, ledger: Accounting<'_>) {
+    let before = committed(ledger);
+    if let Ok(mut storage) = Box::<T, P>::try_new_uninit_in(policy) {
+        storage.write(kani::any::<T>());
+        // SAFETY: the value was written just above.
+        let owner = unsafe { Box::<MaybeUninit<T>, P>::assume_init(storage) };
+        kani::cover!(true, "initialized");
+        charged(&owner, ledger, before);
+        drop(owner);
+    }
+    assert!(committed(ledger) == before);
+}
+
+fn assume_init_slice<T: kani::Arbitrary, const N: usize, P: AllocationPolicy>(
+    policy: P,
+    ledger: Accounting<'_>,
+) {
+    let before = committed(ledger);
+    if let Ok(mut storage) = Box::<[T], P>::try_new_uninit_slice_in(N, policy) {
+        for slot in storage.as_mut_slice() {
+            slot.write(kani::any::<T>());
+        }
+        // SAFETY: every element was written just above.
+        let owner = unsafe { Box::<[MaybeUninit<T>], P>::assume_init(storage) };
+        kani::cover!(true, "initialized");
+        assert!(owner.len() == N);
+        charged(&owner, ledger, before);
+        drop(owner);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// leak keeps the charge with the leaked allocation, as documented; the
+// harness takes it back with the same ledger and releases it.
+fn leak<T: kani::Arbitrary>(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), Budget::Limited(budget)) {
+        let value: &mut T = Box::leak(owner);
+        kani::cover!(true, "leaked");
+        assert!(committed(ledger) == before + size_of::<T>());
+        // SAFETY: the leaked allocation is uniquely owned and its charge is on this ledger.
+        let owner = unsafe { Box::from_raw_parts(NonNull::from(value), Budget::Limited(budget)) };
+        charged(&owner, ledger, before);
+        drop(owner);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// The unmetered conversions (into_raw, from_raw, into_std, from_std,
+// into_std_vec): no ledger is named before or after.
+fn unmetered<T: kani::Arbitrary>() {
+    if let Ok(owner) = Box::try_new(kani::any::<T>()) {
+        let raw = Box::into_raw(owner);
+        // SAFETY: the pointer came from into_raw of an unmetered Box, used once.
+        let owner = unsafe { Box::<T>::from_raw(raw) };
+        uncharged(&owner);
+        let owner = Box::from_std(Box::into_std(owner));
+        uncharged(&owner);
+        let slice = Box::into_boxed_slice(owner);
+        uncharged(&slice);
+        let std = slice.into_std_vec();
+        kani::cover!(std.len() == 1, "converted");
+    }
+}
+
+// The owned slice iterator holds the charge until its Drop releases it.
+fn into_iter<T: kani::Arbitrary + Copy, const N: usize, P: AllocationPolicy>(
+    policy: P,
+    ledger: Accounting<'_>,
+) {
+    let before = committed(ledger);
+    let source: [T; N] = kani::any();
+    if let Ok(owner) = Box::<[T], P>::try_copy_from_slice_in(&source, policy) {
+        let mut iter = owner.into_iter();
+        assert!(committed(ledger) == before + N * size_of::<T>());
+        let first = iter.next();
+        assert!(first.is_some() == (N > 0));
+        kani::cover!(true, "iterated");
+        assert!(committed(ledger) == before + N * size_of::<T>());
+        drop(iter);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// Box<str>: empty_in, try_from_str_in, into_bytes, try_from_utf8 (valid and
+// arbitrary bytes), all through from_utf8_unchecked.
+fn str_conversions(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let empty = Box::<str, _>::empty_in(Budget::Limited(budget));
+    charged(&empty, ledger, before);
+    drop(empty);
+    if let Ok(text) = Box::<str, _>::try_from_str_in("ab", Budget::Limited(budget)) {
+        assert!(text.len() == 2);
+        charged(&text, ledger, before);
+        let bytes = text.into_bytes();
+        charged(&bytes, ledger, before);
+        let text = Box::<str, _>::try_from_utf8(bytes);
+        assert!(text.is_ok());
+        if let Ok(text) = text {
+            kani::cover!(true, "valid");
+            charged(&text, ledger, before);
+            drop(text);
+        }
+    }
+    let raw: [u8; 2] = kani::any();
+    if let Ok(bytes) = Box::<[u8], _>::try_copy_from_slice_in(&raw, Budget::Limited(budget)) {
+        match Box::<str, _>::try_from_utf8(bytes) {
+            Ok(text) => {
+                kani::cover!(true, "checked");
+                charged(&text, ledger, before);
+                drop(text);
+            }
+            Err(rejected) => {
+                kani::cover!(true, "refused");
+                charged(&rejected.value, ledger, before);
+                drop(rejected);
+            }
+        }
+    }
+    assert!(committed(ledger) == before);
+}
+
+// try_from_std_string_in: the adopted bytes (shrunk from capacity `C`) move to
+// the Box<str>; a refusal returns the String and leaves the ledger.
+fn str_from_std_string<const C: usize>(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let mut source = alloc::string::String::with_capacity(C);
+    source.push_str("ab");
+    match Box::<str, _>::try_from_std_string_in(source, Budget::Limited(budget)) {
+        Ok(text) => {
+            kani::cover!(true, "adopted");
+            assert!(text.len() == 2);
+            charged(&text, ledger, before);
+            drop(text);
+        }
+        Err(rejected) => {
+            assert!(committed(ledger) == before);
+            assert!(rejected.value.len() == 2);
+        }
+    }
+    assert!(committed(ledger) == before);
+}
+
+// try_from_fallible_chars_in and try_from_fallible_texts_in (Buffer, then
+// from_utf8_unchecked).
+fn str_from_chars(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    // One char ran CBMC out of memory; the empty source is the case kept.
+    let source = crate::iter::from_std(core::iter::empty::<char>());
+    match Box::<str, _>::try_from_fallible_chars_in(source, Budget::Limited(budget)) {
+        Ok(text) => {
+            kani::cover!(true, "collected");
+            assert!(text.len() == 0);
+            charged(&text, ledger, before);
+            drop(text);
+        }
+        Err(_) => assert!(committed(ledger) == before),
+    }
+    assert!(committed(ledger) == before);
+}
+
+fn str_from_texts(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let source = crate::iter::from_std(["ab"]);
+    match Box::<str, _>::try_from_fallible_texts_in(source, Budget::Limited(budget)) {
+        Ok(text) => {
+            kani::cover!(true, "collected");
+            assert!(text.len() == 2);
+            charged(&text, ledger, before);
+            drop(text);
+        }
+        Err(_) => assert!(committed(ledger) == before),
+    }
+    assert!(committed(ledger) == before);
+}
+
+// Box<CStr>: try_from_c_str_in, try_into_bytes_with_nul, try_from_bytes_with_nul
+// (valid and arbitrary bytes), through from_bytes_unchecked.
+fn c_str_conversions(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let source = CStr::from_bytes_with_nul(b"ab\0");
+    assert!(source.is_ok());
+    let Ok(source) = source else { return };
+    if let Ok(text) = Box::<CStr, _>::try_from_c_str_in(source, Budget::Limited(budget)) {
+        charged(&text, ledger, before);
+        assert!(Box::allocation_layout(&text).size() == 3);
+        let bytes = text.try_into_bytes_with_nul();
+        assert!(bytes.is_ok());
+        if let Ok(bytes) = bytes {
+            charged(&bytes, ledger, before);
+            let text = Box::<CStr, _>::try_from_bytes_with_nul(bytes);
+            assert!(text.is_ok());
+            if let Ok(text) = text {
+                kani::cover!(true, "valid");
+                charged(&text, ledger, before);
+                drop(text);
+            }
+        }
+    }
+    let raw: [u8; 3] = kani::any();
+    if let Ok(bytes) = Box::<[u8], _>::try_copy_from_slice_in(&raw, Budget::Limited(budget)) {
+        match Box::<CStr, _>::try_from_bytes_with_nul(bytes) {
+            Ok(text) => {
+                kani::cover!(true, "checked");
+                charged(&text, ledger, before);
+                drop(text);
+            }
+            Err(rejected) => {
+                kani::cover!(true, "refused");
+                charged(&rejected.value, ledger, before);
+                drop(rejected);
+            }
+        }
+    }
+    assert!(committed(ledger) == before);
+}
+
+// try_clone_from with a replacement (`*self = replacement`): the new owner is
+// charged before the old one is released; on refusal both are unchanged.
+// `target` and `source` are live owners on the same ledger above `before`.
+fn replaced<T: ?Sized, P: AllocationPolicy>(
+    target: &mut Box<T, P>,
+    source: &Box<T, P>,
+    ledger: Accounting<'_>,
+    before: usize,
+) where
+    Box<T, P>: TryClone,
+{
+    let source_bytes = Box::allocation_layout(source).size();
+    charged(target, ledger, before + source_bytes);
+    let result = target.try_clone_from(source);
+    kani::cover!(result.is_ok(), "replaced");
+    charged(target, ledger, before + source_bytes);
+    if result.is_ok() {
+        assert!(Box::allocation_layout(target).size() == source_bytes);
+    }
+}
+
+// A value above the 256-byte staging bound without a copy witness, so the
+// sized try_clone_from takes the replacement path.
+struct Big([u8; 264]);
+impl TryClone for Big {
+    fn try_clone(&self) -> Result<Self, crate::Error> {
+        Ok(Big(self.0))
+    }
+}
+
+fn try_clone_from_sized(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(mut target) = Box::try_new_in(Big([0; 264]), Budget::Limited(budget)) {
+        if let Ok(source) = Box::try_new_in(Big([1; 264]), Budget::Limited(budget)) {
+            replaced(&mut target, &source, ledger, before);
+            drop(source);
+        }
+        charged(&target, ledger, before);
+        drop(target);
+    }
+    assert!(committed(ledger) == before);
+}
+
+fn try_clone_from_slice<const M: usize, const N: usize>(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let (old, new): ([u64; M], [u64; N]) = (kani::any(), kani::any());
+    if let Ok(mut target) = Box::<[u64], _>::try_copy_from_slice_in(&old, Budget::Limited(budget)) {
+        if let Ok(source) = Box::<[u64], _>::try_copy_from_slice_in(&new, Budget::Limited(budget)) {
+            replaced(&mut target, &source, ledger, before);
+            drop(source);
+        }
+        charged(&target, ledger, before);
+        drop(target);
+    }
+    assert!(committed(ledger) == before);
+}
+
+fn try_clone_from_str(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(mut target) = Box::<str, _>::try_from_str_in("a", Budget::Limited(budget)) {
+        if let Ok(source) = Box::<str, _>::try_from_str_in("bc", Budget::Limited(budget)) {
+            replaced(&mut target, &source, ledger, before);
+            drop(source);
+        }
+        charged(&target, ledger, before);
+        drop(target);
+    }
+    assert!(committed(ledger) == before);
+}
+
+fn try_clone_from_c_str(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let (old, new) = (
+        CStr::from_bytes_with_nul(b"a\0"),
+        CStr::from_bytes_with_nul(b"bc\0"),
+    );
+    assert!(old.is_ok() && new.is_ok());
+    let (Ok(old), Ok(new)) = (old, new) else {
+        return;
+    };
+    if let Ok(mut target) = Box::<CStr, _>::try_from_c_str_in(old, Budget::Limited(budget)) {
+        if let Ok(source) = Box::<CStr, _>::try_from_c_str_in(new, Budget::Limited(budget)) {
+            replaced(&mut target, &source, ledger, before);
+            drop(source);
+        }
+        charged(&target, ledger, before);
+        drop(target);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// call_with: the charge stays while the call runs and is released after it,
+// whether the call drops the standard owner or returns it (accounting ends).
+fn call_with_local<T: kani::Arbitrary>(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), Budget::Limited(budget)) {
+        let result = super::call_with(owner, |standard| {
+            assert!(committed(ledger) == before + size_of::<T>());
+            drop(standard);
+            1u8
+        });
+        kani::cover!(result == 1, "called");
+        assert!(committed(ledger) == before);
+    }
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), Budget::Limited(budget)) {
+        let kept = super::call_with(owner, |standard| standard);
+        kani::cover!(true, "returned");
+        assert!(committed(ledger) == before);
+        drop(kept);
+    }
+    assert!(committed(ledger) == before);
+}
+
+#[cfg(feature = "std")]
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
+
+// Box<OsStr> and Box<Path>: try_from_os_str_in, Box<Path>::try_from_os_str,
+// try_into_os_str (through the OsStr from_bytes_unchecked).
+#[cfg(feature = "std")]
+fn os_str_conversions(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(text) = Box::<OsStr, _>::try_from_os_str_in(OsStr::new("ab"), Budget::Limited(budget))
+    {
+        charged(&text, ledger, before);
+        assert!(Box::allocation_layout(&text).size() == 2);
+        let path = Box::<Path, _>::try_from_os_str(text);
+        assert!(path.is_ok());
+        if let Ok(path) = path {
+            charged(&path, ledger, before);
+            let text = path.try_into_os_str();
+            assert!(text.is_ok());
+            if let Ok(text) = text {
+                kani::cover!(true, "converted");
+                charged(&text, ledger, before);
+                drop(text);
+            }
+        }
+    }
+    assert!(committed(ledger) == before);
+}
+
+// try_from_std_os_string_in and try_from_std_path_buf_in (adoption through
+// try_from_std_vec_in, then from_bytes_unchecked and the Path conversion).
+#[cfg(feature = "std")]
+fn os_string_and_path_buf(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    match Box::<OsStr, _>::try_from_std_os_string_in(OsString::from("ab"), Budget::Limited(budget))
+    {
+        Ok(text) => {
+            kani::cover!(true, "adopted");
+            charged(&text, ledger, before);
+            assert!(Box::allocation_layout(&text).size() == 2);
+            drop(text);
+        }
+        Err(rejected) => {
+            assert!(committed(ledger) == before);
+            assert!(rejected.value.len() == 2);
+        }
+    }
+    match Box::<Path, _>::try_from_std_path_buf_in(PathBuf::from("ab"), Budget::Limited(budget)) {
+        Ok(path) => {
+            kani::cover!(true, "adopted path");
+            charged(&path, ledger, before);
+            assert!(Box::allocation_layout(&path).size() == 2);
+            drop(path);
+        }
+        Err(_) => assert!(committed(ledger) == before),
+    }
+    assert!(committed(ledger) == before);
+}
+
+#[cfg(feature = "std")]
+fn try_clone_from_os_str(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(mut target) =
+        Box::<OsStr, _>::try_from_os_str_in(OsStr::new("a"), Budget::Limited(budget))
+    {
+        if let Ok(source) =
+            Box::<OsStr, _>::try_from_os_str_in(OsStr::new("bc"), Budget::Limited(budget))
+        {
+            replaced(&mut target, &source, ledger, before);
+            drop(source);
+        }
+        charged(&target, ledger, before);
+        drop(target);
+    }
+    assert!(committed(ledger) == before);
+}
+
+#[cfg(feature = "std")]
+fn try_clone_from_path(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(mut target) =
+        Box::<Path, _>::try_from_path_in(Path::new("a"), Budget::Limited(budget))
+    {
+        if let Ok(source) =
+            Box::<Path, _>::try_from_path_in(Path::new("bc"), Budget::Limited(budget))
+        {
+            replaced(&mut target, &source, ledger, before);
+            drop(source);
+        }
+        charged(&target, ledger, before);
+        drop(target);
+    }
+    assert!(committed(ledger) == before);
+}
+
 // Buffer: the charge follows the capacity layout through reserve (by push) and
 // finish, and the Drop body returns it.
 fn buffer_push_and_drop<T: kani::Arbitrary, P: AllocationPolicy>(
@@ -445,4 +962,187 @@ fn buffer_append_and_finish_local() {
     buffer_append_and_finish::<(), _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
     let ledger = local();
     buffer_append_and_finish::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+}
+
+// Step 5: the consuming Box functions.
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_into_inner_local() {
+    let ledger = local();
+    into_inner::<(), _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    into_inner::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_into_boxed_slice_and_array_local() {
+    let ledger = local();
+    into_boxed_slice::<(), _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    into_boxed_slice::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_take_and_write_local() {
+    let ledger = local();
+    take_and_write::<(), _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    take_and_write::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_assume_init_local() {
+    let ledger = local();
+    assume_init::<(), _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    assume_init::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    assume_init_slice::<(), 3, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    assume_init_slice::<u64, 0, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    assume_init_slice::<u64, 3, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_leak_local() {
+    let ledger = local();
+    leak::<()>(&ledger);
+    let ledger = local();
+    leak::<u64>(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_unmetered_raw_and_std() {
+    unmetered::<()>();
+    unmetered::<u64>();
+    if let Ok(text) = Box::<str>::try_from_str("ab") {
+        uncharged(&text);
+        let std = text.into_std_string();
+        kani::cover!(std.len() == 2, "into std string");
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_slice_into_iter_local() {
+    let ledger = local();
+    into_iter::<(), 3, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    into_iter::<u64, 0, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    into_iter::<u64, 1, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    into_iter::<u64, 3, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_str_local() {
+    let ledger = local();
+    str_conversions(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_str_from_std_string_local() {
+    let ledger = local();
+    str_from_std_string::<2>(&ledger);
+    let ledger = local();
+    str_from_std_string::<3>(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_str_from_chars_local() {
+    let ledger = local();
+    str_from_chars(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_str_from_texts_local() {
+    let ledger = local();
+    str_from_texts(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_c_str_local() {
+    let ledger = local();
+    c_str_conversions(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_try_clone_from_local() {
+    let ledger = local();
+    try_clone_from_sized(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_slice_try_clone_from_local() {
+    let ledger = local();
+    try_clone_from_slice::<1, 2>(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_str_try_clone_from_local() {
+    let ledger = local();
+    try_clone_from_str(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_c_str_try_clone_from_local() {
+    let ledger = local();
+    try_clone_from_c_str(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_call_with_local() {
+    let ledger = local();
+    call_with_local::<()>(&ledger);
+    let ledger = local();
+    call_with_local::<u64>(&ledger);
+}
+
+#[cfg(feature = "std")]
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_os_str_local() {
+    let ledger = local();
+    os_str_conversions(&ledger);
+}
+
+#[cfg(feature = "std")]
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_os_string_and_path_buf_local() {
+    let ledger = local();
+    os_string_and_path_buf(&ledger);
+}
+
+#[cfg(feature = "std")]
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_os_str_try_clone_from_local() {
+    let ledger = local();
+    try_clone_from_os_str(&ledger);
+}
+
+#[cfg(feature = "std")]
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_path_try_clone_from_local() {
+    let ledger = local();
+    try_clone_from_path(&ledger);
 }

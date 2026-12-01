@@ -347,6 +347,27 @@ fn into_boxed_slice<T: kani::Arbitrary, P: AllocationPolicy>(
     assert!(committed(ledger) == before);
 }
 
+// from_boxed_slice (the Box step): the Box's charge moves to the Vec with the
+// same bytes and ledger, and the Vec's Drop releases it.
+fn from_boxed_slice<T: kani::Arbitrary + Copy, const N: usize, P: AllocationPolicy>(
+    policy: P,
+    ledger: Accounting<'_>,
+) {
+    let before = committed(ledger);
+    let source: [T; N] = kani::any();
+    if let Ok(boxed) = crate::boxed::Box::<[T], P>::try_copy_from_slice_in(&source, policy) {
+        let bytes = crate::boxed::Box::allocation_layout(&boxed).size();
+        assert!(committed(ledger) == before + bytes);
+        let owner = Vec::from_boxed_slice(boxed);
+        kani::cover!(true, "converted");
+        assert!(owner.len() == N);
+        assert!(owner.layout().size() == bytes);
+        charged(&owner, ledger, before);
+        drop(owner);
+    }
+    assert!(committed(ledger) == before);
+}
+
 #[kani::proof]
 #[kani::unwind(5)]
 fn vec_new_unmetered() {
@@ -572,4 +593,15 @@ fn vec_try_into_boxed_slice_local() {
     into_boxed_slice::<(), _>(Budget::Limited(&ledger), Accounting::Local(&ledger), 0);
     let ledger = local();
     into_boxed_slice::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger), 3);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn vec_from_boxed_slice_local() {
+    let ledger = local();
+    from_boxed_slice::<(), 3, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    from_boxed_slice::<u64, 0, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    from_boxed_slice::<u64, 3, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
 }

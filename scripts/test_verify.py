@@ -1795,6 +1795,27 @@ class LedgerBasisTests(unittest.TestCase):
             self.assertFalse(cc.closed('Vec',base))
         finally:
             cc.SITES.clear();cc.SITES.update(saved)
+        # Step 5: the consuming Box functions have harnesses, but Box stays open (three
+        # cross-owner sites and the four excluded macro bodies), so their rows stay stated.
+        for function in ('into_inner','take','into_raw_parts'):
+            self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)),ps.STATED_NOT_PROVED,function)
+        self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0]=='Box' and e['disposition'] in ('open','excluded')),
+                         ['box_unsize','downcast','error_downcast','pin_box_unsize','try_from_box_with','try_into_boxed_slice','try_into_boxed_str'])
+        self.assertFalse(cc.closed('Box',base))
+        self.assertFalse(cc.closed('IntoIter',base));self.assertFalse(cc.closed('AllocationGuard',base));self.assertFalse(cc.closed('CallRelease',base))
+        saved=dict(cc.SITES)
+        try:
+            for k,e in saved.items():
+                if k[0]=='Box' and e['disposition']=='open':cc.SITES[k]=cc.h(*cc.NEW)
+            self.assertFalse(cc.closed('Box',base))
+            for k,e in saved.items():
+                if k[0]=='Box' and e['disposition']=='excluded':cc.SITES[k]=cc.h(*cc.NEW)
+            self.assertTrue(cc.closed('Box',base))
+            into_inner=dict(file='src/boxed/owned.rs',context='Box < T , P >',function='into_inner')
+            self.assertEqual(ps.disposition('transferred_credit',base,None,into_inner),ps.OWNERSHIP_TRUST)
+            self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.H+cc.INTO_INNER[0]},None,into_inner),ps.STATED_NOT_PROVED)
+        finally:
+            cc.SITES.clear();cc.SITES.update(saved)
 
     def test_ledger_refinement_pin_refuses_each_defect(self):
         """The owner-credit refinement predicates are the projection's clauses; each defect is refused."""
@@ -1828,11 +1849,12 @@ class LedgerBasisTests(unittest.TestCase):
             done=cc.controls(ROOT,Path(tmp))
         self.assertEqual(sorted(r['name'] for r in done if r['refused']),
                          ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified','new-charge-field-writer',
-                          'safety-doc-without-charge','trust-site-not-public-unsafe',
+                          'safety-doc-without-charge','shared-key-body-changed','std-harness-ungated','trust-site-not-public-unsafe',
                           'vec-harness-assumes','vec-new-charge-field-writer','vec-storage-word-borrowed'])
         text=(ROOT/'scripts/verify_budget_native.py').read_text()
         self.assertIn('for name, control in sorted(charge_closure.CONTROLS.items()):',text)
-        self.assertEqual(sorted(cc.CONTROLS),['charge-construct-other-accounting','charge-release-other-bytes','charge-release-other-policy',
+        self.assertEqual(sorted(cc.CONTROLS),['box-call-release-other-bytes','box-into-inner-release-other-bytes','box-into-iter-release-other-policy',
+                                              'charge-construct-other-accounting','charge-release-other-bytes','charge-release-other-policy',
                                               'vec-construct-other-accounting','vec-reallocate-other-bytes','vec-release-other-bytes','vec-release-other-policy'])
 
     def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):

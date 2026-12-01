@@ -6861,7 +6861,9 @@ charge invariant of an existing `Vec`, which needs the `Vec` owner closed.
    trust item "the caller of a public `unsafe fn` meets its documented
    contract", applied at site level in the owner closure, not only at row
    level), or the owner stays open and its consume rows stay stated. This is
-   decision 2 of step 3, now affecting both owners.
+   decision 2 of step 3, now affecting both owners. (Resolved by the owner
+   rule restated on 2026-12-01; see "Trust sites of the public unsafe
+   constructors" below.)
 2. Cross-owner sites (`from_boxed_slice`, `try_into_boxed_slice`, the String
    and VecDeque conversions) inherit the other owner's closure. A joint
    closure of `Box` and `Vec` would need harnesses on the 49 `open` Box sites
@@ -6879,3 +6881,77 @@ splitting as `try_clone_from`). It would turn the three VecDeque `open` Vec
 sites into harnessed ones, but no row would move: the certificate binds no
 row of the four credit contracts in `src/deque.rs` (its storage sites use the
 `deque_*` caller contracts), and `Vec` would stay open for decision 1.
+
+### Trust sites of the public unsafe constructors (owner rule restated 2026-12-01)
+
+The owner restated the rule already approved on 2026-11-26 (item 3) and on
+2026-12-01 for `CallRelease::new`. If a public `unsafe fn` states a
+requirement in its `# Safety` section, meeting it is the caller's
+obligation. If the requirement is one the library made up, it does not go
+into the manual; the library proves it instead. Decision 1 of step 4 is
+therefore not a new decision, and `scripts/charge_closure.py` now applies
+the rule at site level.
+
+**New disposition `trust`.** A charge site whose words are the arguments of
+a public `unsafe fn` is a `trust` site (fixed item `public-unsafe-caller`).
+It holds only while the checker finds two things in the source:
+
+- the function is declared `pub unsafe fn`;
+- its `# Safety` section states the pinned charge clause (`TRUST_DOCS`).
+
+A `trust` site does not block closure. `excluded` and `open` sites still
+block it.
+
+| Site | Function's `# Safety` clause (checked) | Disposition |
+|---|---|---|
+| `Box` literal in `Box::from_raw_parts` | "`policy` must own the existing charge for the full allocation" | `trust` |
+| `Box::from_raw` calling `from_raw_parts` | "without a budget charge" (policy `Unmetered`) | `trust` |
+| `Vec` literal in `Vec::from_raw_parts` | "correct existing budget charge" | `trust` |
+| `Vec::from_raw_parts` in `String::from_raw_parts` | "All Vec::from_raw_parts allocation, initialized-prefix, limit and budget requirements apply" | `trust` |
+
+**Sites moved from `excluded` to `open`.** The functions below are public
+`unsafe` (or private `unsafe`), but their `# Safety` sections cover only
+value validity: an initialized `T`, UTF-8, or the checked C-string or
+OS-string encoding. The charge they carry comes from an input `Box` through
+library code. It is the library's own requirement, so it has to be proved,
+and the sites are `open` until the `Box` owner closes.
+
+| Site | Disposition |
+|---|---|
+| `Box::assume_init` (owned and slice), the `from_raw_parts` calls | `open` |
+| `Box<str>::from_utf8_unchecked`, the `from_raw_parts` call | `open` |
+| private `from_bytes_unchecked` (CStr, OsStr), the 2 `into_raw_parts` and 2 `from_raw_parts` sites | `open` |
+
+The macro bodies (`box_unsize`, `pin_box_unsize`, the two downcast macros)
+stay `excluded`, and `excluded` blocks closure. They are library code that
+expands at the user's site, not a caller promise.
+
+**Row label.** A consume row whose owner closes only through `trust` sites
+is reported as `pinned-ownership-induction+trust`
+(`premise_status.OWNERSHIP_TRUST`). This keeps it apart from rows that rest
+on proofs alone, the same way `instantiated-kani+trust` is kept apart. A
+create row does not depend on the owner, so its label does not change.
+
+**Effect now: none.** No owner closes through the change:
+
+- `Vec` still has 5 `open` sites: `from_boxed_slice`, `String::into_raw_parts`
+  and three VecDeque conversions.
+- `Box` has 56 `open` sites (49 before, plus the 7 above).
+
+No row changes disposition, so the counts stay 42 `pinned-ownership-induction`
+and 919 `premise-stated-not-proved`.
+
+The `Vec` wording "correct existing budget charge" states the requirement,
+but less precisely than the `Box` wording, which names the full allocation.
+The product docs were not changed.
+
+**Checks.**
+
+- `charge_closure.py --controls`: 9 controls refused, the 7 before plus 2 new
+  ones. The new ones remove the charge clause from the `Vec::from_raw_parts`
+  `# Safety` section, and make `Box::from_raw_parts` `pub(crate)`; both are
+  refused.
+- `test_verify.LedgerBasisTests`: 14 tests OK. They include a what-if run in
+  which the open `Vec` sites are taken as harnessed. In that run `Vec` closes,
+  the `Vec::drop` row is `pinned-ownership-induction+trust`, and `Vec` no
+  longer closes once its trust sites are withdrawn.

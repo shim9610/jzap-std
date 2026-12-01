@@ -116,7 +116,25 @@ def d(disposition, reason):
 
 
 OPEN_BOX = 'consumes an existing Box, whose owner is not closed'
-EXCLUDED_UNSAFE = 'inside a public unsafe entry point: the premise is the caller\'s documented contract'
+# Owner rule (2026-11-26 item (3), restated 2026-12-01): a site whose words
+# come from the arguments of a public `unsafe fn` is the caller's promise, and
+# it counts as trust only while that function's `# Safety` section states the
+# charge requirement (TRUST_DOCS, checked on the source). A requirement the
+# library made up is not put in the manual; it has to be proved instead.
+def trust(doc):
+    return dict(disposition='trust', doc=doc, reason='public unsafe caller promise, stated in the # Safety section')
+
+
+# (file, public unsafe fn) -> the charge clause its `# Safety` section must state.
+TRUST_DOCS = {
+    ('src/boxed/owned.rs', 'from_raw_parts'): '`policy` must own the existing charge for the full allocation',
+    ('src/boxed/owned.rs', 'from_raw'): 'without a budget charge',
+    ('src/vec/ownership.rs', 'from_raw_parts'): 'correct existing budget charge',
+    ('src/string/convert.rs', 'from_raw_parts'): 'All Vec::from_raw_parts allocation, initialized-prefix, limit and budget',
+}
+OPEN_UNSAFE_VALUE = ('the # Safety section covers value validity only; the charge comes from an input Box through '
+                     'library code, so it is ours to prove and the Box owner is not closed')
+OPEN_PRIVATE_UNSAFE = 'a private unsafe fn: library code moves the charge of an input Box, and the Box owner is not closed'
 NEW = ('box_try_new_in_local', 'box_try_new_in_owned')
 INIT = ('box_try_init_in_local',)
 CLONE = ('box_try_clone_local',)
@@ -154,8 +172,7 @@ SITES = {
     ('Box', 'constructor', 'src/boxed.rs', 'Box', 'try_init_in', 'Self{ptr,policy,marker}', 1): h(*INIT),
     ('Box', 'constructor', 'src/boxed.rs', 'Box', 'try_clone', 'Self{ptr,policy,marker}', 1): h(*CLONE),
     ('Box', 'constructor', 'src/boxed/owned.rs', 'Box', 'from_raw_parts', 'Self{ptr,policy,marker}', 1):
-        d('excluded', 'the public unsafe constructor; its words are the caller\'s (trust item public-unsafe-caller, '
-                      'not applied at row level)'),
+        trust(('src/boxed/owned.rs', 'from_raw_parts')),
     # Library calls of Box::from_raw_parts.
     ('Box', 'raw-call', 'src/boxed/owned.rs', 'Box', 'try_new_uninit_in', 'Box::from_raw_parts', 1): h(*UNINIT),
     ('Box', 'raw-call', 'src/boxed/owned.rs', 'Box', 'try_new_zeroed_in', 'Box::from_raw_parts', 1): h(*UNINIT),
@@ -175,11 +192,12 @@ SITES = {
         ('src/boxed/foreign.rs', 'try_into_os_str', 'Box::from_raw_parts'),
         ('src/boxed/foreign.rs', 'try_from_os_str', 'Self::from_raw_parts'),
         ('src/boxed/foreign.rs', 'try_from_std_path_buf_in', 'Self::from_raw_parts'))},
-    **{('Box', 'raw-call', f, 'Box', fn, e, n): d('excluded', EXCLUDED_UNSAFE) for f, fn, e, n in (
-        ('src/boxed/owned.rs', 'assume_init', 'Box::from_raw_parts', 1), ('src/boxed/slice.rs', 'assume_init', 'Box::from_raw_parts', 1),
-        ('src/boxed/owned.rs', 'from_raw', 'Self::from_raw_parts', 1), ('src/boxed/string.rs', 'from_utf8_unchecked', 'Self::from_raw_parts', 1),
-        ('src/boxed/foreign.rs', 'from_bytes_unchecked', 'Self::from_raw_parts', 1),
-        ('src/boxed/foreign.rs', 'from_bytes_unchecked', 'Self::from_raw_parts', 2))},
+    **{('Box', 'raw-call', f, 'Box', fn, e, 1): d('open', OPEN_UNSAFE_VALUE) for f, fn, e in (
+        ('src/boxed/owned.rs', 'assume_init', 'Box::from_raw_parts'), ('src/boxed/slice.rs', 'assume_init', 'Box::from_raw_parts'),
+        ('src/boxed/string.rs', 'from_utf8_unchecked', 'Self::from_raw_parts'))},
+    ('Box', 'raw-call', 'src/boxed/owned.rs', 'Box', 'from_raw', 'Self::from_raw_parts', 1): trust(('src/boxed/owned.rs', 'from_raw')),
+    **{('Box', 'raw-call', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Self::from_raw_parts', n): d('open', OPEN_PRIVATE_UNSAFE)
+       for n in (1, 2)},
     ('Box', 'raw-call', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', 'crate::boxed::Box::from_raw_parts', 1):
         d('open', 'the charge comes from a Vec, whose owner is not closed (the Vec step: run by '
                   'vec_try_into_boxed_slice_local, but the Vec owner has excluded and open sites)'),
@@ -203,8 +221,8 @@ SITES = {
         ('src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts'),
         ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts'),
         ('src/boxed/call.rs', '', 'call_with', 'Box::into_raw_parts'))},
-    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): d('excluded', EXCLUDED_UNSAFE),
-    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): d('excluded', EXCLUDED_UNSAFE),
+    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): d('open', OPEN_PRIVATE_UNSAFE),
+    ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): d('open', OPEN_PRIVATE_UNSAFE),
     ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): d('open', OPEN_BOX),
     # Buffer.
     ('Buffer', 'constructor', 'src/boxed/buffer.rs', 'Buffer', 'new', 'Self{ptr,len,cap,layout,policy}', 1): h(*BUFFER),
@@ -250,8 +268,7 @@ SITES = {
     ('Vec', 'constructor', 'src/vec.rs', 'Vec', 'empty', 'Self{ptr,len,cap,policy,limit,marker}', 1): h(*VEC_EMPTY),
     ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'try_from_std_in', 'Self{ptr,len,cap,policy,limit,marker}', 1): h(*VEC_STD),
     ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'from_raw_parts', 'Self{ptr,len,cap,policy,limit,marker}', 1):
-        d('excluded', 'the public unsafe constructor; its words are the caller\'s (trust item public-unsafe-caller, '
-                      'not applied at row level)'),
+        trust(('src/vec/ownership.rs', 'from_raw_parts')),
     ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'Self{ptr,len,cap,policy,limit,marker}', 1):
         d('open', OPEN_VEC_FROM_BOX),
     # Writes of the storage words (resize_storage; try_push after grow_for_push,
@@ -280,7 +297,7 @@ SITES = {
     ('Vec', 'extract', 'src/deque.rs', 'VecDeque', 'from_vec', '.into_raw_parts()', 1): d('open', OPEN_DEQUE),
     # Library calls of Vec::from_raw_parts.
     ('Vec', 'raw-call', 'src/vec/convenience.rs', 'Vec', 'try_into_flattened', 'Vec::from_raw_parts', 1): h(*VEC_FLATTEN),
-    ('Vec', 'raw-call', 'src/string/convert.rs', 'String', 'from_raw_parts', 'Vec::from_raw_parts', 1): d('excluded', EXCLUDED_UNSAFE),
+    ('Vec', 'raw-call', 'src/string/convert.rs', 'String', 'from_raw_parts', 'Vec::from_raw_parts', 1): trust(('src/string/convert.rs', 'from_raw_parts')),
     ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1): d('open', OPEN_DEQUE),
     ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'try_from_std_in', 'Vec::from_raw_parts', 1): d('open', OPEN_DEQUE),
     # The release guard of Vec::drop.
@@ -620,14 +637,16 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
     current = {'|'.join(k): v[0] for k, v in current.items()}
     assert current == body_pins, ('pinned function body changed', sorted(k for k in set(current) | set(body_pins)
                                                                          if current.get(k) != body_pins.get(k)))
+    safety_docs(root)
     owners = {}
     for owner in OWNERS:
         mine = [(k, table[k]) for k in keys if k[0] == owner]
         owners[owner] = dict(sites=len(mine), harness=sum(e['disposition'] == 'harness' for _, e in mine),
                              open=[dict(key=list(k), reason=e['reason']) for k, e in mine if e['disposition'] == 'open'],
                              excluded=[dict(key=list(k), reason=e['reason']) for k, e in mine if e['disposition'] == 'excluded'],
+                             trust=[dict(key=list(k), doc=list(e['doc'])) for k, e in mine if e['disposition'] == 'trust'],
                              harnesses=sorted({x for _, e in mine if e['disposition'] == 'harness' for x in e['harnesses']}),
-                             statically_closed=all(e['disposition'] == 'harness' for _, e in mine))
+                             statically_closed=all(e['disposition'] in ('harness', 'trust') for _, e in mine))
     result = dict(status='pass', ledger=ledger, sites=len(sites), owners=owners, harnesses=harness['harnesses'],
                   rows={'|'.join(k): dict(kind=v[0], owner=v[1], harnesses=[qualify(x) for x in v[2]],
                                           instantiation='; '.join(INSTANTIATIONS.get(x.rsplit('::', 1)[-1], DEFAULT_INSTANTIATION)
@@ -646,10 +665,36 @@ def harness_names():
 
 
 def closed(owner, verified):
-    """The owner is closed: every site mapped to harnesses that all verified."""
+    """The owner is closed: every site is mapped to harnesses that all verified, or is a
+    public unsafe caller promise stated in its # Safety section (checked by safety_docs)."""
     entries = [e for k, e in SITES.items() if k[0] == owner]
-    return bool(entries) and all(e['disposition'] == 'harness' and all('kani:' + x in verified for x in e['harnesses'])
-                                 for e in entries)
+    return bool(entries) and all(e['disposition'] == 'trust' or (e['disposition'] == 'harness' and
+                                 all('kani:' + x in verified for x in e['harnesses'])) for e in entries)
+
+
+def trusted(owner):
+    """The public unsafe functions whose caller promise the owner's closure relies on."""
+    return sorted({e['doc'] for k, e in SITES.items() if k[0] == owner and e['disposition'] == 'trust'})
+
+
+def safety_docs(root):
+    """Each trust site's function is a `pub unsafe fn` whose `# Safety` section states its pinned clause."""
+    used = {e['doc'] for e in SITES.values() if e['disposition'] == 'trust'}
+    assert used == set(TRUST_DOCS), ('trust document set changed', sorted(used ^ set(TRUST_DOCS)))
+    for (file, name), clause in TRUST_DOCS.items():
+        lines = (Path(root) / file).read_text().splitlines()
+        heads = [i for i, line in enumerate(lines) if re.match(r'\s*pub unsafe fn ' + re.escape(name) + r'\s*[(<]', line)]
+        assert len(heads) == 1, ('public unsafe fn of a trust site missing or duplicated', file, name)
+        i = heads[0] - 1
+        while i >= 0 and lines[i].strip().startswith('#['):
+            i -= 1
+        doc = []
+        while i >= 0 and lines[i].strip().startswith('///'):
+            doc.insert(0, lines[i].strip()[3:].strip())
+            i -= 1
+        assert '# Safety' in doc, ('trust site without a # Safety section', file, name)
+        text = ' '.join(doc[doc.index('# Safety') + 1:])
+        assert clause in text, ('the # Safety section does not state the charge requirement', file, name)
 
 
 def controls(root=ROOT, out=None):
@@ -698,6 +743,14 @@ def controls(root=ROOT, out=None):
     mutate('constructor-body-changed', 'src/boxed.rs', '        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
            '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
            'pinned function body changed')
+    mutate('safety-doc-without-charge', 'src/vec/ownership.rs',
+           '    /// valid array layout, len <= capacity <= limit, correct existing budget charge.\n',
+           '    /// valid array layout, len <= capacity <= limit.\n',
+           'does not state the charge requirement')
+    mutate('trust-site-not-public-unsafe', 'src/boxed/owned.rs',
+           '    pub unsafe fn from_raw_parts(ptr: NonNull<T>, policy: P) -> Self {\n',
+           '    pub(crate) unsafe fn from_raw_parts(ptr: NonNull<T>, policy: P) -> Self {\n',
+           'public unsafe fn of a trust site missing')
     return results
 
 

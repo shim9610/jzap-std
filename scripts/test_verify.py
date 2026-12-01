@@ -721,7 +721,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -1769,13 +1769,32 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertFalse(cc.closed('Box',base));self.assertTrue(cc.closed('Buffer',base))
         # The Vec step: the std adoption creates its charge and gets the basis; every
         # other Vec row consumes an existing Vec, whose owner is not closed
-        # (excluded from_raw_parts, open from_boxed_slice and String/VecDeque sites).
+        # (open from_boxed_slice and String/VecDeque sites; from_raw_parts is a trust site).
         adopt=dict(file='src/vec/ownership.rs',context='Vec < T , P , L >',function='try_from_std_in')
         self.assertEqual(ps.disposition('allocation_credit',base,None,adopt),ps.OWNERSHIP)
         self.assertEqual(ps.disposition('allocation_credit',base-{'kani:'+cc.VEC_STD[1]},None,adopt),ps.STATED_NOT_PROVED)
         for function in ('resize_storage','drop','into_std','into_raw_parts','try_into_boxed_slice'):
             self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/vec.rs' if function in ('resize_storage','drop') else 'src/vec/ownership.rs',context='Vec < T , P , L >',function=function)),ps.STATED_NOT_PROVED,function)
         self.assertFalse(cc.closed('Vec',base));self.assertFalse(cc.closed('Allocation',base))
+        # Trust sites (owner rule of 2026-12-01): the public unsafe constructors count as the
+        # caller's promise and do not block closure; a consume row of such an owner is
+        # reported as pinned-ownership-induction+trust. Shown on a table whose open Vec
+        # sites are taken as harnessed (a what-if; the real table keeps them open).
+        self.assertIn(ps.OWNERSHIP_TRUST,ps.DISPOSITIONS);self.assertIn(ps.OWNERSHIP_TRUST,ps.NAMED_BASES)
+        self.assertEqual(cc.trusted('Vec'),[('src/string/convert.rs','from_raw_parts'),('src/vec/ownership.rs','from_raw_parts')])
+        self.assertEqual(cc.trusted('Buffer'),[])
+        saved=dict(cc.SITES)
+        try:
+            for k,e in saved.items():
+                if k[0]=='Vec' and e['disposition']=='open':cc.SITES[k]=cc.h(*cc.VEC_STD)
+            self.assertTrue(cc.closed('Vec',base))
+            vec_drop=dict(file='src/vec.rs',context='Vec < T , P , L >',function='drop')
+            self.assertEqual(ps.disposition('transferred_credit',base,None,vec_drop),ps.OWNERSHIP_TRUST)
+            for k,e in saved.items():
+                if e['disposition']=='trust':cc.SITES[k]=cc.d('open','what-if: trust withdrawn')
+            self.assertFalse(cc.closed('Vec',base))
+        finally:
+            cc.SITES.clear();cc.SITES.update(saved)
 
     def test_ledger_refinement_pin_refuses_each_defect(self):
         """The owner-credit refinement predicates are the projection's clauses; each defect is refused."""
@@ -1803,12 +1822,13 @@ class LedgerBasisTests(unittest.TestCase):
                 with self.assertRaises(AssertionError,msg=name):lr.check(root)
 
     def test_charge_closure_refuses_each_scanner_control(self):
-        """Rule controls 1, 2, 6 and a changed constructor body are refused by the checker."""
+        """Rule controls 1, 2, 6, a changed constructor body and the two trust-site checks are refused by the checker."""
         import charge_closure as cc
         with tempfile.TemporaryDirectory() as tmp:
             done=cc.controls(ROOT,Path(tmp))
         self.assertEqual(sorted(r['name'] for r in done if r['refused']),
                          ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified','new-charge-field-writer',
+                          'safety-doc-without-charge','trust-site-not-public-unsafe',
                           'vec-harness-assumes','vec-new-charge-field-writer','vec-storage-word-borrowed'])
         text=(ROOT/'scripts/verify_budget_native.py').read_text()
         self.assertIn('for name, control in sorted(charge_closure.CONTROLS.items()):',text)

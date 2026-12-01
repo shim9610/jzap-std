@@ -352,6 +352,11 @@ def method_admits(spec, report, owner, name):
 # 2026-11-30, fourth set: a row relying on anything unproved does not get the
 # basis and stays stated).
 OWNERSHIP = 'pinned-ownership-induction'
+# A consume row whose owner closes only with a public unsafe caller promise
+# (trust item public-unsafe-caller, the charge clause stated in the function's
+# # Safety section, scripts/charge_closure.TRUST_DOCS). Its own name, as
+# instantiated-kani+trust; the owner rule of 2026-12-01.
+OWNERSHIP_TRUST = 'pinned-ownership-induction+trust'
 CHARGE_CHECKED = 'charge-closure:checked'
 OWNERSHIP_TARGETS = ('direct:local-budget', 'direct:concurrent-budget')
 REFINEMENT_FACTS = ('direct:ledger-refinement', 'ledger-refinement:checked')
@@ -375,7 +380,7 @@ def charge_basis(contract, site, verified):
         return None
     if kind == 'consume' and not cc.closed(owner, verified):
         return None
-    return OWNERSHIP
+    return OWNERSHIP_TRUST if kind == 'consume' and cc.trusted(owner) else OWNERSHIP
 
 
 def check_method_kani(root):
@@ -953,9 +958,9 @@ STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP)
+NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST)
 
 
 def premise(contract):
@@ -989,8 +994,9 @@ def disposition(contract, verified, closure=None, site=None):
         return METHOD_KANI
     if basis == RELAXED:
         return RELAXED
-    if basis is None and charge_basis(contract, site, verified):
-        return OWNERSHIP
+    owned = charge_basis(contract, site, verified) if basis is None else None
+    if owned:
+        return owned
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

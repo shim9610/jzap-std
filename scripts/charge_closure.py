@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Checker of the basis pinned-ownership-induction for the Box owners.
+"""Checker of the basis pinned-ownership-induction for the Box and Vec owners.
 
 Issue #16, unit 2 (docs/premise-proofs.md, rule "Pinned ownership induction",
 revised by the owner on 2026-11-30, third and fourth sets). It uses the
 mechanism of the instantiated-kani owner closure (scripts/owner_closure.py):
 the scanner inventory of scripts/caller_bindings.py gives every product site
 that writes a ledger word (condition (a)) or a charge field of a Box owner
-(condition (b)); each charge site is mapped in the pinned table SITES to the
+or of the Vec owner (condition (b); the Vec step of 2026-12-01); each charge site is mapped in the pinned table SITES to the
 actual-Rust Kani harnesses that run it, or to `open`/`excluded` with a
 reason. An owner is closed only when every one of its sites is mapped to
 harnesses. It fails (AssertionError) when a site has no entry, an entry
@@ -43,6 +43,9 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 PROOFS = 'src/boxed/charge_proofs.rs'
 HARNESS_MODULE = 'boxed::charge_proofs'
+# The Vec step (2026-12-01): its harnesses are in a cfg(kani) module of src/vec.rs.
+VEC_PROOFS = 'src/vec/charge_proofs.rs'
+VEC_MODULE = 'vec::charge_proofs'
 CONTRACTS = ('allocation_credit', 'reallocation_credit', 'released_credit', 'transferred_credit')
 # The owners and the fields that name their charge.
 OWNERS = {
@@ -51,13 +54,23 @@ OWNERS = {
     'IntoIter': ('ptr', 'layout', 'policy'),
     'AllocationGuard': ('0', '1', '2'),
     'CallRelease': ('policy', 'bytes'),
+    # The Vec step: the Vec owner and the release guard local to its Drop body.
+    'Vec': ('ptr', 'cap', 'policy'),
+    'Allocation': ('0', '1', '2'),
 }
+VEC_OWNERS = ('Vec', 'Allocation')
 # Private fields: only the boxed module (src/boxed.rs, src/boxed/**) can name
-# them (compiler item: private-field visibility).
+# the Box owners' fields, only the vec module (src/vec.rs, src/vec/**) the Vec
+# fields, and the Drop-local `Allocation` struct is visible only inside
+# `Vec::drop` (compiler item: private-field and item visibility).
 
 
 def boxed_file(file):
     return file == 'src/boxed.rs' or file.startswith('src/boxed/')
+
+
+def vec_file(file):
+    return file == 'src/vec.rs' or file.startswith('src/vec/')
 
 
 # Public unsafe constructors of a Box other than from_raw_parts; a library call
@@ -84,10 +97,18 @@ LEDGER_CREATION = [('src/budget.rs', 'MemoryBudget', 'new', 'occupied'), ('src/b
 LEDGER_WORDS = ('occupied', 'available', 'used')
 
 H = HARNESS_MODULE + '::'
+V = VEC_MODULE + '::'
+# Each proof file and the module path of its harnesses.
+PROOF_FILES = {PROOFS: H, VEC_PROOFS: V}
+
+
+def qualify(name):
+    """A harness name of CHARGE_ROWS with its module path (Box names are bare)."""
+    return name if '::' in name else H + name
 
 
 def h(*names):
-    return dict(disposition='harness', harnesses=[H + n for n in names])
+    return dict(disposition='harness', harnesses=[qualify(n) for n in names])
 
 
 def d(disposition, reason):
@@ -107,6 +128,24 @@ COPY_SLICE = ('box_slice_try_copy_from_slice_in_local',)
 UNINIT_SLICE = ('box_slice_try_new_uninit_and_zeroed_slice_in_local',)
 STD_VEC = ('box_slice_try_from_std_vec_in_local',)
 BUFFER = ('buffer_push_and_drop_local', 'buffer_push_and_finish_local', 'buffer_append_and_finish_local')
+# The Vec harnesses (src/vec/charge_proofs.rs), fully qualified.
+VEC_NEW = (V + 'vec_new_unmetered',)
+VEC_EMPTY = (V + 'vec_new_in_local', V + 'vec_try_push_local')
+VEC_STD = (V + 'vec_try_from_std_in_local', V + 'vec_try_from_std_in_owned')
+VEC_RESIZE = (V + 'vec_reserve_and_shrink_local', V + 'vec_try_into_boxed_slice_local')
+VEC_PUSH = (V + 'vec_try_push_local',)
+VEC_REUSE = (V + 'vec_try_reuse_larger_buffer_local',)
+VEC_CLONE_FROM = (V + 'vec_try_clone_from_equal_local', V + 'vec_try_clone_from_release_local', V + 'vec_try_clone_from_charge_local')
+VEC_ITER_CLONE_FROM = (V + 'vec_into_iter_try_clone_from_release_local',)
+VEC_RAW = (V + 'vec_raw_parts_local',)
+VEC_INTO_STD = (V + 'vec_into_std_local',)
+VEC_LEAK = (V + 'vec_leak_local',)
+VEC_FLATTEN = (V + 'vec_try_into_flattened_local',)
+VEC_BOXED = (V + 'vec_try_into_boxed_slice_local',)
+VEC_DROP = (V + 'vec_new_in_local', V + 'vec_reserve_and_shrink_local', V + 'vec_try_push_local')
+OPEN_VEC_FROM_BOX = 'built from an existing Box, whose owner is not closed'
+OPEN_DEQUE = 'a VecDeque conversion: the VecDeque owner is not in this step'
+OPEN_STRING = 'the String owner is not in this step'
 
 # (owner, kind, file, context, function, expression, occurrence) -> entry.
 SITES = {
@@ -142,7 +181,8 @@ SITES = {
         ('src/boxed/foreign.rs', 'from_bytes_unchecked', 'Self::from_raw_parts', 1),
         ('src/boxed/foreign.rs', 'from_bytes_unchecked', 'Self::from_raw_parts', 2))},
     ('Box', 'raw-call', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', 'crate::boxed::Box::from_raw_parts', 1):
-        d('open', 'the charge comes from a Vec, whose charge invariant is not in this pilot'),
+        d('open', 'the charge comes from a Vec, whose owner is not closed (the Vec step: run by '
+                  'vec_try_into_boxed_slice_local, but the Vec owner has excluded and open sites)'),
     # Whole-owner replacements (`*self = replacement`): the old owner is dropped.
     **{('Box', 'write', f, 'Box', 'try_clone_from', '*self', n): d('open', 'drops an existing Box, whose owner is not closed')
        for f, n in (('src/boxed.rs', 1), ('src/boxed/foreign.rs', 1), ('src/boxed/foreign.rs', 2), ('src/boxed/foreign.rs', 3),
@@ -205,6 +245,47 @@ SITES = {
     **{('Box', 'macro', f, '', m, '', 1): d('excluded', 'a macro body: expands at its use site') for f, m in (
         ('src/boxed/owned.rs', 'box_unsize'), ('src/boxed/pinned.rs', 'pin_box_unsize'),
         ('src/boxed/traits.rs', 'downcast'), ('src/boxed/traits.rs', 'error_downcast'))},
+    # The Vec owner (the Vec step of 2026-12-01). Constructors.
+    ('Vec', 'constructor', 'src/vec.rs', 'Vec', 'new', 'Self{ptr,len,cap,policy,limit,marker}', 1): h(*VEC_NEW),
+    ('Vec', 'constructor', 'src/vec.rs', 'Vec', 'empty', 'Self{ptr,len,cap,policy,limit,marker}', 1): h(*VEC_EMPTY),
+    ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'try_from_std_in', 'Self{ptr,len,cap,policy,limit,marker}', 1): h(*VEC_STD),
+    ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'from_raw_parts', 'Self{ptr,len,cap,policy,limit,marker}', 1):
+        d('excluded', 'the public unsafe constructor; its words are the caller\'s (trust item public-unsafe-caller, '
+                      'not applied at row level)'),
+    ('Vec', 'constructor', 'src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'Self{ptr,len,cap,policy,limit,marker}', 1):
+        d('open', OPEN_VEC_FROM_BOX),
+    # Writes of the storage words (resize_storage; try_push after grow_for_push,
+    # which writes the caller's words through its &mut parameters).
+    ('Vec', 'write', 'src/vec.rs', 'Vec', 'resize_storage', 'self.ptr', 1): h(*VEC_RESIZE),
+    ('Vec', 'write', 'src/vec.rs', 'Vec', 'resize_storage', 'self.cap', 1): h(*VEC_RESIZE),
+    ('Vec', 'write', 'src/vec.rs', 'Vec', 'try_push', 'self.ptr', 1): h(*VEC_PUSH),
+    ('Vec', 'write', 'src/vec.rs', 'Vec', 'try_push', 'self.cap', 1): h(*VEC_PUSH),
+    ('Vec', 'write', 'src/vec.rs', '', 'grow_for_push', '*ptr', 1): h(*VEC_PUSH),
+    ('Vec', 'write', 'src/vec.rs', '', 'grow_for_push', '*cap', 1): h(*VEC_PUSH),
+    # Exchanges (mem::swap) of storage words or of whole owners.
+    ('Vec', 'swap', 'src/vec.rs', 'Vec', 'try_reuse_larger_buffer', 'mem::swap(&mutself.ptr,&mutother.ptr)', 1): h(*VEC_REUSE),
+    ('Vec', 'swap', 'src/vec.rs', 'Vec', 'try_reuse_larger_buffer', 'mem::swap(&mutself.len,&mutother.len)', 1): h(*VEC_REUSE),
+    ('Vec', 'swap', 'src/vec.rs', 'Vec', 'try_reuse_larger_buffer', 'mem::swap(&mutself.cap,&mutother.cap)', 1): h(*VEC_REUSE),
+    ('Vec', 'swap', 'src/vec.rs', 'Vec', 'try_clone_from', 'mem::swap(self,&mutreplacement)', 1): h(*VEC_CLONE_FROM),
+    ('Vec', 'swap', 'src/vec/ownership.rs', 'IntoIter', 'try_clone_from', 'mem::swap(self,&mutreplacement)', 1): h(*VEC_ITER_CLONE_FROM),
+    # Extractions: into_raw_parts reads the policy out of the disarmed owner;
+    # every method call of into_raw_parts takes a Vec's charge out.
+    ('Vec', 'extract', 'src/vec/ownership.rs', 'Vec', 'into_raw_parts', 'ptr::read(&owner.policy)', 1):
+        h(*VEC_RAW, *VEC_INTO_STD, *VEC_LEAK, *VEC_FLATTEN, *VEC_BOXED),
+    ('Vec', 'extract', 'src/vec/convenience.rs', 'Vec', 'leak', '.into_raw_parts()', 1): h(*VEC_LEAK),
+    ('Vec', 'extract', 'src/vec/convenience.rs', 'Vec', 'try_into_flattened', '.into_raw_parts()', 1): h(*VEC_FLATTEN),
+    ('Vec', 'extract', 'src/vec/ownership.rs', 'Vec', 'into_std', '.into_raw_parts()', 1): h(*VEC_INTO_STD),
+    ('Vec', 'extract', 'src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice', '.into_raw_parts()', 1): h(*VEC_BOXED),
+    ('Vec', 'extract', 'src/string/convert.rs', 'String', 'into_raw_parts', '.into_raw_parts()', 1): d('open', OPEN_STRING),
+    ('Vec', 'extract', 'src/deque.rs', 'VecDeque', 'from_vec', '.into_raw_parts()', 1): d('open', OPEN_DEQUE),
+    # Library calls of Vec::from_raw_parts.
+    ('Vec', 'raw-call', 'src/vec/convenience.rs', 'Vec', 'try_into_flattened', 'Vec::from_raw_parts', 1): h(*VEC_FLATTEN),
+    ('Vec', 'raw-call', 'src/string/convert.rs', 'String', 'from_raw_parts', 'Vec::from_raw_parts', 1): d('excluded', EXCLUDED_UNSAFE),
+    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1): d('open', OPEN_DEQUE),
+    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'try_from_std_in', 'Vec::from_raw_parts', 1): d('open', OPEN_DEQUE),
+    # The release guard of Vec::drop.
+    ('Allocation', 'constructor', 'src/vec.rs', 'Vec', 'drop', 'Allocation', 1):
+        d('open', 'built in Vec::drop from an existing Vec, whose owner is not closed (run by the VEC_DROP harnesses)'),
 }
 
 # Functions whose credit rows get the basis: (file, context, function) ->
@@ -225,11 +306,38 @@ CHARGE_ROWS = {
     ('src/boxed/buffer.rs', 'Buffer', 'reserve'): ('consume', 'Buffer', BUFFER),
     ('src/boxed/buffer.rs', 'Buffer', 'finish'): ('consume', 'Buffer', BUFFER[1:]),
     ('src/boxed/buffer.rs', 'Buffer', 'drop'): ('consume', 'Buffer', BUFFER[:1]),
+    # The Vec step. The std adoption charges and sets the owner in one function;
+    # every other Vec row uses the charge of an existing Vec and needs the Vec
+    # owner closed.
+    ('src/vec/ownership.rs', 'Vec', 'try_from_std_in'): ('create', None, VEC_STD),
+    ('src/vec.rs', 'Vec', 'resize_storage'): ('consume', 'Vec', VEC_RESIZE),
+    ('src/vec.rs', '', 'grow_for_push'): ('consume', 'Vec', VEC_PUSH),
+    ('src/vec.rs', 'Vec', 'drop'): ('consume', 'Vec', VEC_DROP),
+    ('src/vec/ownership.rs', 'Vec', 'into_raw_parts'): ('consume', 'Vec', VEC_RAW),
+    ('src/vec/ownership.rs', 'Vec', 'into_std'): ('consume', 'Vec', VEC_INTO_STD),
+    ('src/vec/ownership.rs', 'Vec', 'try_into_boxed_slice'): ('consume', 'Vec', VEC_BOXED),
+    ('src/vec/convenience.rs', 'Vec', 'try_into_flattened'): ('consume', 'Vec', VEC_FLATTEN),
 }
 # Instantiations of the harnesses, as listed with each row.
 INSTANTIATIONS = {
     'box_try_new_in_local': 'T = () and u64, P = Budget::Limited',
     'box_try_new_in_owned': 'T = () and u64, P = OwnedBudget',
+    'vec_new_unmetered': 'T = () and u64, P = Unmetered (Vec::new)',
+    'vec_new_in_local': 'T = () and u64, L = Unlimited and LengthLimit(any), P = Budget::Limited',
+    'vec_try_from_std_in_local': 'std Vec<()> (len, cap) = (3, 3); Vec<u64> (0, 0), (1, 3), (3, 3) with LengthLimit(any); P = Budget::Limited',
+    'vec_try_from_std_in_owned': 'std Vec<()> (3, 3), Vec<u64> (1, 3); P = OwnedBudget',
+    'vec_reserve_and_shrink_local': 'T = () (arbitrary amounts); T = u64 (reserve_exact, reserve, shrink_to) = (1, 3, 1) and (3, 0, 0); P = Budget::Limited',
+    'vec_try_push_local': 'T = () three pushes; T = u64 three pushes, Unlimited and LengthLimit(1); P = Budget::Limited',
+    'vec_try_reuse_larger_buffer_local': 'T = () and u64, lengths 1 and 2; P = Budget::Limited (one ledger)',
+    'vec_try_clone_from_equal_local': 'T = u64, lengths (1, 1); P = Budget::Limited',
+    'vec_try_clone_from_release_local': 'T = u64, lengths (1, 0); P = Budget::Limited',
+    'vec_try_clone_from_charge_local': 'T = u64, lengths (0, 1); P = Budget::Limited',
+    'vec_into_iter_try_clone_from_release_local': 'T = u64, lengths (1, 0); P = Budget::Limited',
+    'vec_raw_parts_local': 'T = () and u64, length 1; P = Budget::Limited',
+    'vec_into_std_local': 'T = () and u64, length 1; P = Budget::Limited',
+    'vec_leak_local': 'T = () and u64, length 1; P = Budget::Limited',
+    'vec_try_into_flattened_local': '[(); 3], [u64; 0], [u64; 2], length 1; P = Budget::Limited',
+    'vec_try_into_boxed_slice_local': 'T = () and u64 (exact capacity 3), length 1; P = Budget::Limited',
 }
 DEFAULT_INSTANTIATION = 'T = () and u64 (slices: lengths 0, 1 and 3), P = Budget::Limited'
 # Kani body-mutation controls run by scripts/verify_budget_native.py --mutations
@@ -247,6 +355,24 @@ CONTROLS = {
         old='        let _allocation = AllocationGuard(self.ptr.cast(), layout, self.policy.budget());\n',
         new='        let _allocation = AllocationGuard(self.ptr.cast(), layout, crate::budget::Accounting::Unmetered);\n',
         harness='box_try_new_in_local'),
+    # The Vec step: construction, release and reallocation against another
+    # accounting or of another byte count.
+    'vec-construct-other-accounting': dict(file='src/vec/ownership.rs',
+        old='            let reservation = match policy.budget().reserve(layout.size()) {\n',
+        new='            let reservation = match crate::budget::Accounting::Unmetered.reserve(layout.size()) {\n',
+        harness=V + 'vec_try_from_std_in_local', proofs=VEC_PROOFS),
+    'vec-release-other-bytes': dict(file='src/vec.rs',
+        old='        let _allocation = Allocation(self.ptr.cast(), self.layout(), self.policy.budget());\n',
+        new='        let _allocation = Allocation(self.ptr.cast(), Layout::new::<u8>(), self.policy.budget());\n',
+        harness=V + 'vec_new_in_local', proofs=VEC_PROOFS),
+    'vec-release-other-policy': dict(file='src/vec.rs',
+        old='        let _allocation = Allocation(self.ptr.cast(), self.layout(), self.policy.budget());\n',
+        new='        let _allocation = Allocation(self.ptr.cast(), self.layout(), crate::budget::Accounting::Unmetered);\n',
+        harness=V + 'vec_new_in_local', proofs=VEC_PROOFS),
+    'vec-reallocate-other-bytes': dict(file='src/vec.rs',
+        old='                    self.ptr.cast(),\n                    self.layout(),\n                    new_layout,\n',
+        new='                    self.ptr.cast(),\n                    Layout::new::<u8>(),\n                    new_layout,\n',
+        harness=V + 'vec_reserve_and_shrink_local', proofs=VEC_PROOFS),
 }
 
 
@@ -314,18 +440,30 @@ def text_ledger_checks(root):
 
 
 def charge_sites(root, rows):
-    """Every product site that writes a charge field of a Box owner."""
+    """Every product site that writes a charge field of a Box owner or of the Vec owner."""
     found = []
     literals = {}
+    vec_borrows = []
     for r in rows:
         ctx = compact(r['context']).split('<')[0]
         d = r.get('detail', {})
         file = r['file']
-        if r['kind'] == 'field' and boxed_file(file):
+        if r['kind'] == 'field' and (boxed_file(file) or vec_file(file)):
             ctor = compact(d['constructor'])
-            owner = ctor if ctor in OWNERS else (ctx if ctor == 'Self' and ctx in OWNERS else None)
+            # The owners of each module (the vec module's IntoIter is not the Box slice IntoIter).
+            mine = [o for o in OWNERS if (o in VEC_OWNERS) == vec_file(file)]
+            owner = ctor if ctor in mine else (ctx if ctor == 'Self' and ctx in mine else None)
             if owner:
                 literals.setdefault((owner, file, ctx, r['function'], ctor), []).append(r)
+        if r['kind'] == 'write' and vec_file(file):
+            target = compact(d['target'])
+            if ('.' in target and target.split('.')[-1] in OWNERS['Vec']) or target in ('*self', '*ptr', '*cap', '*policy'):
+                found.append(dict(owner='Vec', kind='write', file=file, context=ctx, function=r['function'],
+                                  expression=target, line=r['line']))
+        if r['kind'] in ('field_borrow', 'field_pattern') and vec_file(file):
+            members = d.get('members', [d.get('member')])
+            if set(members) & set(OWNERS['Vec']):
+                vec_borrows.append((file, r['line'], r['kind']))
         if r['kind'] == 'write' and boxed_file(file):
             target = compact(d['target'])
             if ('.' in target and target.split('.')[-1] in OWNERS.get(ctx, ())) or (target == '*self' and ctx in OWNERS):
@@ -339,6 +477,16 @@ def charge_sites(root, rows):
             if callee == 'AllocationGuard':
                 found.append(dict(owner='AllocationGuard', kind='constructor', file=file, context=ctx, function=r['function'],
                                   expression='AllocationGuard', line=r['line']))
+            elif callee == 'Allocation' and vec_file(file):
+                found.append(dict(owner='Allocation', kind='constructor', file=file, context=ctx, function=r['function'],
+                                  expression='Allocation', line=r['line']))
+            elif callee.endswith('Vec::from_raw_parts') and not re.match(r'(::)?(alloc|std)::', callee) or (
+                    callee == 'Self::from_raw_parts' and ctx == 'Vec'):
+                found.append(dict(owner='Vec', kind='raw-call', file=file, context=ctx, function=r['function'],
+                                  expression=callee, line=r['line']))
+            elif re.search(r'(^|::)(swap|replace|take)$', callee) and vec_file(file):
+                found.append(dict(owner='Vec', kind='swap', file=file, context=ctx, function=r['function'],
+                                  expression=callee + '(' + compact(d.get('arguments', '')) + ')', line=r['line']))
             elif callee.endswith('::from_raw_parts') and ('boxed::Box' in callee or callee == 'Box::from_raw_parts'
                                                          or (callee == 'Self::from_raw_parts' and ctx == 'Box')):
                 found.append(dict(owner='Box', kind='raw-call', file=file, context=ctx, function=r['function'],
@@ -351,8 +499,10 @@ def charge_sites(root, rows):
                 raise AssertionError(('swap or replace in a Box owner file', file, r['line'], callee))
         if r['kind'] == 'body' and not file.endswith('proofs.rs'):
             body = compact(r['expression'])
-            for m in re.finditer(r'ptr::read\(&(\w+)\.(\w+)\)', body):
+            for m in re.finditer(r'ptr::read\(&([\w.]+)\.(\w+)\)', body):
                 owner = 'Buffer' if ctx == 'Buffer' else ('Box' if ctx == 'Box' else None)
+                if vec_file(file):
+                    owner = 'Vec'
                 if owner and m.group(2) in OWNERS[owner]:
                     found.append(dict(owner=owner, kind='extract', file=file, context=ctx, function=r['function'],
                                       expression='ptr::read(&' + m.group(1) + '.' + m.group(2) + ')', line=r['line']))
@@ -363,6 +513,16 @@ def charge_sites(root, rows):
                     continue
                 found.append(dict(owner='Box', kind='unsafe-call', file=file, context=ctx, function=r['function'],
                                   expression=m.group(1) + '::' + m.group(2), line=r['line']))
+            # A method call of into_raw_parts takes a Vec's charge out (the Box
+            # form is the associated function, matched above as a protocol call).
+            for _ in re.finditer(r'\.into_raw_parts\(\)', body):
+                found.append(dict(owner='Vec', kind='extract', file=file, context=ctx, function=r['function'],
+                                  expression='.into_raw_parts()', line=r['line']))
+    # A borrow or pattern binding of a Vec storage word only as an argument of a
+    # recorded exchange on the same line.
+    exchanged = {(s['file'], s['line']) for s in found if s['kind'] == 'swap'}
+    for file, line, kind in vec_borrows:
+        assert (file, line) in exchanged and kind == 'field_borrow', ('borrow of a charge field', file, line)
     for (owner, file, ctx, function, ctor), items in literals.items():
         found.append(dict(owner=owner, kind='constructor', file=file, context=ctx, function=function,
                           expression=ctor + '{' + ','.join(compact(x['detail']['field']) for x in items) + '}',
@@ -376,6 +536,10 @@ def charge_sites(root, rows):
             inner = text[m.end():block_end(text, text.index('{', m.end()))]
             if re.search(r'from_raw_parts|CallRelease|into_inner_unchecked|into_raw_parts', inner) and 'boxed' in inner + rel:
                 found.append(dict(owner='Box', kind='macro', file=rel, context='', function=m.group(1), expression='',
+                                  line=text[:m.start()].count('\n') + 1))
+            elif re.search(r'(?<!alloc::vec::)Vec::from_raw_parts|\.into_raw_parts\(\)', inner) or (
+                    vec_file(rel) and re.search(r'from_raw_parts|into_raw_parts|ptr::read', inner)):
+                found.append(dict(owner='Vec', kind='macro', file=rel, context='', function=m.group(1), expression='',
                                   line=text[:m.start()].count('\n') + 1))
     count = {}
     for s in sorted(found, key=lambda s: (s['file'], s['line'], s['kind'], s['expression'])):
@@ -395,9 +559,9 @@ def bodies(rows):
     return out
 
 
-def proof_items(root):
-    """Every fn of the proof file: name -> (compacted item, assertion lines, cover count, is harness)."""
-    text = strip_comments((Path(root) / PROOFS).read_text())
+def proof_items(root, file=PROOFS):
+    """Every fn of a proof file: name -> (compacted item, assertion lines, cover count, is harness)."""
+    text = strip_comments((Path(root) / file).read_text())
     out = {}
     for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)fn\s+(\w+)\s*[<(]', text):
         item = text[m.start():block_end(text, text.index('{', m.end()))]
@@ -408,18 +572,24 @@ def proof_items(root):
 
 
 def check_harnesses(root, pins):
-    text, items = proof_items(root)
-    assert 'kani::assume' not in text and 'any_where' not in text, 'a charge harness restricts its inputs'
-    assert not re.search(r'\bstub\b|kani::stub', text), 'a charge harness stubs a product function'
-    harnesses = sorted(n for n, i in items.items() if i['harness'])
-    listed = sorted({x.rsplit('::', 1)[1] for e in SITES.values() if e['disposition'] == 'harness' for x in e['harnesses']}
-                    | {n for _, _, hs in CHARGE_ROWS.values() for n in hs})
-    assert harnesses == listed, ('charge harness set changed', harnesses, listed)
-    current = {n: i['sha'] for n, i in items.items()}
-    assert current == pins, ('charge harness or helper changed', {n for n in set(current) | set(pins) if current.get(n) != pins.get(n)})
-    for n in harnesses:
-        assert items[n]['covers'] >= 1 or any(items[c]['covers'] for c in items if not items[c]['harness']), ('harness without cover', n)
-    return dict(harnesses=[H + n for n in harnesses], proof_sha=sha(compact(text)))
+    """Each proof file: no assumption or stub, its harness set is the listed one, every item pinned."""
+    out = dict(harnesses=[], proof_sha={})
+    for file, module in PROOF_FILES.items():
+        text, items = proof_items(root, file)
+        assert 'kani::assume' not in text and 'any_where' not in text, 'a charge harness restricts its inputs'
+        assert not re.search(r'\bstub\b|kani::stub', text), 'a charge harness stubs a product function'
+        harnesses = sorted(n for n, i in items.items() if i['harness'])
+        listed = sorted(x[len(module):] for x in harness_names() if x.startswith(module))
+        assert harnesses == listed, ('charge harness set changed', file, harnesses, listed)
+        current = {n: i['sha'] for n, i in items.items()}
+        expected = pins.get(file, {})
+        assert current == expected, ('charge harness or helper changed', file,
+                                     {n for n in set(current) | set(expected) if current.get(n) != expected.get(n)})
+        for n in harnesses:
+            assert items[n]['covers'] >= 1 or any(items[c]['covers'] for c in items if not items[c]['harness']), ('harness without cover', n)
+        out['harnesses'] += [module + n for n in harnesses]
+        out['proof_sha'][file] = sha(compact(text))
+    return out
 
 
 def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
@@ -429,7 +599,7 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
     out.mkdir(parents=True, exist_ok=True)
     rows = inventory(root, out)
     table = SITES if table is None else table
-    pins = PIN_HARNESSES if pins is None else pins
+    pins = PINS if pins is None else pins
     body_pins = PIN_BODIES if body_pins is None else body_pins
     ledger = ledger_writers(rows)
     text_ledger_checks(root)
@@ -459,8 +629,9 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
                              harnesses=sorted({x for _, e in mine if e['disposition'] == 'harness' for x in e['harnesses']}),
                              statically_closed=all(e['disposition'] == 'harness' for _, e in mine))
     result = dict(status='pass', ledger=ledger, sites=len(sites), owners=owners, harnesses=harness['harnesses'],
-                  rows={'|'.join(k): dict(kind=v[0], owner=v[1], harnesses=[H + x for x in v[2]],
-                                          instantiation='; '.join(INSTANTIATIONS.get(x, DEFAULT_INSTANTIATION) for x in v[2]))
+                  rows={'|'.join(k): dict(kind=v[0], owner=v[1], harnesses=[qualify(x) for x in v[2]],
+                                          instantiation='; '.join(INSTANTIATIONS.get(x.rsplit('::', 1)[-1], DEFAULT_INSTANTIATION)
+                                                                  for x in v[2]))
                         for k, v in CHARGE_ROWS.items()},
                   controls=sorted(CONTROLS), note='Writer sets from the scanner inventory (the instantiated-kani owner-closure '
                   'mechanism), Kani harnesses on the real functions for the listed instantiations; the owner-credit projection is not used.')
@@ -471,7 +642,7 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
 def harness_names():
     """Every charge harness named by SITES or CHARGE_ROWS, with its module path."""
     return sorted({x for e in SITES.values() if e['disposition'] == 'harness' for x in e['harnesses']}
-                  | {H + n for _, _, hs in CHARGE_ROWS.values() for n in hs})
+                  | {qualify(n) for _, _, hs in CHARGE_ROWS.values() for n in hs})
 
 
 def closed(owner, verified):
@@ -511,6 +682,19 @@ def controls(root=ROOT, out=None):
     mutate('harness-assumes', PROOFS, '    let ledger = MemoryBudget::new(kani::any());\n',
            '    let ledger = MemoryBudget::new(kani::any());\n    kani::assume(ledger.limit() < 64);\n',
            'restricts its inputs')
+    mutate('vec-new-charge-field-writer', 'src/vec.rs',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.try_shrink_to(self.len.get())\n',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.cap = self.cap;\n'
+           '        self.try_shrink_to(self.len.get())\n',
+           'charge site without an entry')
+    mutate('vec-harness-assumes', VEC_PROOFS, '    let ledger = MemoryBudget::new(kani::any());\n',
+           '    let ledger = MemoryBudget::new(kani::any());\n    kani::assume(ledger.limit() < 64);\n',
+           'restricts its inputs')
+    mutate('vec-storage-word-borrowed', 'src/vec.rs',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.try_shrink_to(self.len.get())\n',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        let _words = &mut self.cap;\n'
+           '        self.try_shrink_to(self.len.get())\n',
+           'borrow of a charge field')
     mutate('constructor-body-changed', 'src/boxed.rs', '        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
            '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
            'pinned function body changed')
@@ -549,6 +733,41 @@ PIN_HARNESSES = {
     'try_new_uninit_in': '2293ffdc910187df4329328c55dda4594da38b05e23509a7baded24cc2ba5a30',
     'try_new_uninit_slice_in': 'f6abe9ac724414fa9eb211be07cb765ede63f0837386521209ed0c024924213e',
 }
+# sha256 of each compacted, comment-stripped item of the Vec proof file.
+PIN_VEC_HARNESSES = {
+    'charged': 'f710ec06d2cf27811e013c75da1d1bfb956289f6fbd9cae57e6ca2b0f3708458',
+    'clone_from': '1702d314b65bfa9af6305fabf428a32015b4976191194d14c6cac5abcf7ae923',
+    'committed': '84f7be48d659d2044b12fe02ad8b8275492feaa5899c11873d9f6a1c0f6e453d',
+    'flatten': '58d674e8cfd4fb707beedf4158b9a7d5785c69d6b8e4e0084947c24f75fd5d96',
+    'into_boxed_slice': '1e6d74182ac39bb61a0feefac61a2bc974a8ec86a88bced2795df5fcaf833dcb',
+    'into_iter_clone_from': '4192f95d5a2130545f275354fada969bcd82753ce2e767174aa15d2e0555e494',
+    'into_std': 'e4738e11f8ab58872cf86153945c4fe760efd30bba129eb99b882e7506638bd1',
+    'leak': '0797259bb106053bd39ff4a421ffb09c8327cdd0cd108b345060c4a2b9e955db',
+    'local': 'c0412ba4e36784541c4449deb26ad7418973c88dba1dbb5b7396357f3f454efd',
+    'new_in': 'd86a2c0be9be314a84bf2d7f916c930f0c214fc7fcb9ae40ed0140851b348107',
+    'push': 'a818a5fcf4bdfec7f8c767e75a4b85a3c8c4a017b6630bf2495a80640761d37a',
+    'raw_parts': '51a644deb55adba26f3673f39a9c0fc33751317c8c35c37b8fc866e209294b5e',
+    'reserve_and_shrink': '760815022fbabcd0ad5ceef35d47cf5a29ff0c8ec1013730e8512eb6c74b3ef2',
+    'reuse_larger_buffer': 'f0ce352ea11c751150303544ed6e13588c5d9b4b202effa8237359367ffbc218',
+    'try_from_std_in': '8a520883cd01fa7ed4411579e7ceeb46cd810d1d9c211bd2f92a58e3156e59b7',
+    'vec_into_iter_try_clone_from_release_local': 'b2ded9d89e11f7f58f3a0c19f524846e9793eb6e2e83973c50d669392ddc12e4',
+    'vec_into_std_local': 'a9ba195a012afa01cc573dfaadf4e5afde2c599af294921e0f53ae24661e9dc3',
+    'vec_leak_local': 'c15d1e7a363aba3d32dc74f9200460e962a9494421ce42988aec8eacf241956d',
+    'vec_new_in_local': 'b898c985a4f79c2d9f3309ee006ea8ea2097f6df80fdcf817921e26702b09e4f',
+    'vec_new_unmetered': '90f5cbe1db883a818bc22621770e49f9da8231fe0bccf79b1dc6767a2a91699a',
+    'vec_raw_parts_local': 'beb32d2af7a68100720a1ec3c8445890872209764bf81f9b9b7993dab147cb57',
+    'vec_reserve_and_shrink_local': 'dd188ce6ece5ef0c4677b9ff3f26f4b08ddd7f2683bd28acb70c06aa85fee776',
+    'vec_try_clone_from_charge_local': 'c9f3dacbe01345a00d9758b64a33e808f990762923424924586bc03f5af375b7',
+    'vec_try_clone_from_equal_local': '32291eccdc0c4d56719d12e270b2e0838a4ccbc56a6d18c076a4715a29795a12',
+    'vec_try_clone_from_release_local': '207ba1df8fca7b97fde9e09b624c3abf1f5eb21584bec7c10e58558e2ce99b91',
+    'vec_try_from_std_in_local': 'ccadeb0eb2fbc7a48c2851d3fb9e93255ebde56b854d0b9c3ed77eccec4b0b69',
+    'vec_try_from_std_in_owned': '3a9e25c0b57f58a3815fc29474ddb6d9af5ca5420aa0fa05b99949bbc64e83f0',
+    'vec_try_into_boxed_slice_local': '4f6604e97483f07306b83c91915fde6b3803722f31a878d282c06d9256d038c8',
+    'vec_try_into_flattened_local': '836e1b937b94000f00802cf5bedb1f47c375347ca34c92f646fb8ae2fd38b810',
+    'vec_try_push_local': '3f94cf2bad7700aabbb4ec6dd05cd736c93fcc9532910b205c75974ba76babfd',
+    'vec_try_reuse_larger_buffer_local': '175689fa86d72be0e4aec146a8764ce539db7f8c58c087fc1d51c946aa697395',
+}
+PINS = {PROOFS: PIN_HARNESSES, VEC_PROOFS: PIN_VEC_HARNESSES}
 # sha256 of each compacted body (inventory body rows) of a pinned function.
 PIN_BODIES = {
     'src/boxed.rs|Box|try_clone': '4ca930206b310dffd8c912fca9b4da9f6394ed184e5fe2cd9656d149872a6256',
@@ -567,6 +786,21 @@ PIN_BODIES = {
     'src/boxed/slice.rs|Box|try_init_slice_in': 'eb63de5c6ca232a88f1f3a6b3c77f9910a74be29a78a370e00dc95e6fd187c2c',
     'src/boxed/slice.rs|Box|try_new_uninit_slice_in': '4b6680a6023f2a1104a2e8c7a13a6affd51bc4123ec807434609d61574929d16',
     'src/boxed/slice.rs|Box|try_new_zeroed_slice_in': 'fe62d9d2f768f59086161da57a1ee01c33b3a8501aff5545759c32c10da8dee9',
+    'src/vec.rs|Vec|drop': '272a6ca3ffed32b034f07a9d287945d8f36cec3d73cace39fafd956fc317876a',
+    'src/vec.rs|Vec|empty': '661f54110e8184cdacb7ca786b4568bfee65a093f39cfc7e906c5eb78c2836cd',
+    'src/vec.rs|Vec|new': '14eb62cd7806440734c363ed9e129f026441aeb4216b1586174d18c06e493869',
+    'src/vec.rs|Vec|resize_storage': 'c74f2929b42b69a86f743db162ff311bc825b6a8ff9e5677944ff5ddfe2fdb43',
+    'src/vec.rs|Vec|try_clone_from': '721c7d121de9313d2e791d836ab1aea2d8f430e0b87295846a5e835c397c46c0',
+    'src/vec.rs|Vec|try_push': '263622016e49a2d52e2e7f3b8ec3b0aee9c7c0db89f4f4d79a87d7828b04e8b7',
+    'src/vec.rs|Vec|try_reuse_larger_buffer': '0c134fbf22191f856074cea05dd69fed57a41b6f734112cb981cee77a89421f0',
+    'src/vec.rs||grow_for_push': 'cd48942b7a3650bd1f6b649e099f272a4f202734aa908811738b570ead69049a',
+    'src/vec/convenience.rs|Vec|leak': '2d1eab5b7014423334b5c2bfbfea0e1982136be40f52f6dce2483002dfa39af0',
+    'src/vec/convenience.rs|Vec|try_into_flattened': '331f939d034d33adb75cc8a34c3ec831b48ed05d58e292092a0c0d88520e674c',
+    'src/vec/ownership.rs|IntoIter|try_clone_from': 'dcd5a7ea56fb3cb7266139d6a0ae4d30a961cd965e0bc0504bb740472061fffb',
+    'src/vec/ownership.rs|Vec|into_raw_parts': '79500ad0aacf278e9ec7ddefb8a885c560cc9596d372aef53bbb2f286f4753d5',
+    'src/vec/ownership.rs|Vec|into_std': '0361ad625d2c53329ea953ac611ce16f1a77585bb8a0e65c7aad65c925a006f5',
+    'src/vec/ownership.rs|Vec|try_from_std_in': '105b7ffa271fe60a0138e4edb4a6ac566d863090e72297fbaa48f964e48aea70',
+    'src/vec/ownership.rs|Vec|try_into_boxed_slice': 'b0ef5c6ee84a7742048c6d4aa28385a404451f1ae48130978076fc531c76644d',
 }
 
 
@@ -578,8 +812,7 @@ def main():
     if args.print_pins:
         from caller_bindings import inventory
         rows = inventory(ROOT, ROOT / 'target/verification/charge-closure')
-        _, items = proof_items(ROOT)
-        print(json.dumps(dict(harnesses={n: i['sha'] for n, i in items.items()},
+        print(json.dumps(dict(harnesses={f: {n: i['sha'] for n, i in proof_items(ROOT, f)[1].items()} for f in PROOF_FILES},
                               bodies={'|'.join(k): v[0] for k, v in sorted(bodies(rows).items())
                                       if k in {(x[2], x[3], x[4]) for x, e in SITES.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)}),
                          indent=1))

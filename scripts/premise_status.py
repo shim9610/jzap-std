@@ -369,7 +369,7 @@ def charge_basis(contract, site, verified):
     kind, owner, harnesses = row
     cell = ROW_KANI['src/budget/ledger_cell.rs']
     needed = [*OWNERSHIP_TARGETS, *REFINEMENT_FACTS,
-              *('kani:' + cc.H + h for h in harnesses), *('kani-control:' + c for c in cc.CONTROLS),
+              *('kani:' + cc.qualify(h) for h in harnesses), *('kani-control:' + c for c in cc.CONTROLS),
               *('kani:' + h for h in cell['harnesses']), 'kani-control:' + cell['control']]
     if not all(x in verified for x in needed) or not policy_determinism(verified):
         return None

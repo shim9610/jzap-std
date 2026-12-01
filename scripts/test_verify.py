@@ -1767,6 +1767,15 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(ps.disposition('reallocation_credit',base-{'kani:'+cc.H+cc.BUFFER[0]},None,consume),ps.STATED_NOT_PROVED)
         # The Box owner is not closed (open and excluded sites).
         self.assertFalse(cc.closed('Box',base));self.assertTrue(cc.closed('Buffer',base))
+        # The Vec step: the std adoption creates its charge and gets the basis; every
+        # other Vec row consumes an existing Vec, whose owner is not closed
+        # (excluded from_raw_parts, open from_boxed_slice and String/VecDeque sites).
+        adopt=dict(file='src/vec/ownership.rs',context='Vec < T , P , L >',function='try_from_std_in')
+        self.assertEqual(ps.disposition('allocation_credit',base,None,adopt),ps.OWNERSHIP)
+        self.assertEqual(ps.disposition('allocation_credit',base-{'kani:'+cc.VEC_STD[1]},None,adopt),ps.STATED_NOT_PROVED)
+        for function in ('resize_storage','drop','into_std','into_raw_parts','try_into_boxed_slice'):
+            self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/vec.rs' if function in ('resize_storage','drop') else 'src/vec/ownership.rs',context='Vec < T , P , L >',function=function)),ps.STATED_NOT_PROVED,function)
+        self.assertFalse(cc.closed('Vec',base));self.assertFalse(cc.closed('Allocation',base))
 
     def test_ledger_refinement_pin_refuses_each_defect(self):
         """The owner-credit refinement predicates are the projection's clauses; each defect is refused."""
@@ -1799,10 +1808,12 @@ class LedgerBasisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             done=cc.controls(ROOT,Path(tmp))
         self.assertEqual(sorted(r['name'] for r in done if r['refused']),
-                         ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified','new-charge-field-writer'])
+                         ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified','new-charge-field-writer',
+                          'vec-harness-assumes','vec-new-charge-field-writer','vec-storage-word-borrowed'])
         text=(ROOT/'scripts/verify_budget_native.py').read_text()
         self.assertIn('for name, control in sorted(charge_closure.CONTROLS.items()):',text)
-        self.assertEqual(sorted(cc.CONTROLS),['charge-construct-other-accounting','charge-release-other-bytes','charge-release-other-policy'])
+        self.assertEqual(sorted(cc.CONTROLS),['charge-construct-other-accounting','charge-release-other-bytes','charge-release-other-policy',
+                                              'vec-construct-other-accounting','vec-reallocate-other-bytes','vec-release-other-bytes','vec-release-other-policy'])
 
     def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):
         """storage::deallocate callers pass cfg(verus_keep_ghost) ghost tokens inside unsafe blocks."""

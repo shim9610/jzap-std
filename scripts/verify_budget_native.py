@@ -28,7 +28,7 @@ HARNESSES = [
     'budget::owned::proofs::reference_policies_name_one_ledger_on_every_call',
     'budget::owned::proofs::reference_concurrent_policies_name_one_ledger_on_every_call',
 ]
-# The charge harnesses of the Box owners (pinned-ownership-induction (b));
+# The charge harnesses of the Box and Vec owners (pinned-ownership-induction (b));
 # pinned by scripts/charge_closure.py.
 sys.path.insert(0, str(ROOT / 'scripts'))
 import charge_closure
@@ -146,7 +146,7 @@ def main():
                 original = (ROOT / control['file']).read_text()
                 assert original.count(control['old']) == 1, ('charge control anchor requires review', name)
                 target.write_text(original.replace(control['old'], control['new']))
-                harness = charge_closure.H + control['harness']
+                harness = charge_closure.qualify(control['harness'])
                 mutation = ['cargo', 'kani', '--manifest-path', str(work / 'Cargo.toml'), '--lib', '-Z', 'loop-contracts', '--exact', '--harness', harness]
                 with (out / f'mutation-{name}.log').open('w') as log:
                     result = subprocess.run(mutation, cwd=ROOT, env=mutant_env, stdout=log, stderr=log)
@@ -154,7 +154,7 @@ def main():
                 target.write_text(original)
                 assert result.returncode != 0 and 'Complete - 0 successfully verified harnesses, 1 failures, 1 total.' in text, ('charge control not detected', name)
                 failures = re.findall(r'Status: FAILURE\s+- Description: "([^"]*)"\s+- Location: (\S+)', text)
-                assert any(d.startswith('assertion failed: committed(ledger) ==') and loc.startswith(charge_closure.PROOFS + ':')
+                assert any(d.startswith('assertion failed: committed(ledger) ==') and loc.startswith(control.get('proofs', charge_closure.PROOFS) + ':')
                            for d, loc in failures), ('charge control failed elsewhere', name, failures)
                 controls.append(dict(name=name, detected=True, harness=harness))
     assert digest() == before, 'budget verification inputs changed'

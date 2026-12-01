@@ -122,9 +122,8 @@ fn push<T: kani::Arbitrary, P: AllocationPolicy, L: LengthPolicy>(
     charged(&owner, ledger, before);
     let _ = owner.try_push(kani::any());
     charged(&owner, ledger, before);
-    if owner.try_push(kani::any()).is_ok() {
-        kani::cover!(owner.len() == 3, "pushed");
-    }
+    let _ = owner.try_push(kani::any());
+    kani::cover!(owner.len() == owner.max_len().min(3), "pushed");
     charged(&owner, ledger, before);
     drop(owner);
     assert!(committed(ledger) == before);
@@ -177,12 +176,13 @@ fn clone_from<P: AllocationPolicy + TryClone>(policy: P, ledger: Accounting<'_>,
         for _ in 0..second {
             let _ = source.try_push(kani::any());
         }
-        let middle = committed(ledger) - source.layout().size();
-        charged(&target, ledger, middle);
+        // The source's charge stays beside the target's.
+        let others = before + source.layout().size();
+        charged(&target, ledger, others);
         if target.try_clone_from(&source).is_ok() {
             kani::cover!(target.len() == source.len(), "cloned");
         }
-        charged(&target, ledger, middle);
+        charged(&target, ledger, others);
         drop(target);
         charged(&source, ledger, before);
         drop(source);
@@ -192,14 +192,20 @@ fn clone_from<P: AllocationPolicy + TryClone>(policy: P, ledger: Accounting<'_>,
 }
 
 // IntoIter::try_clone_from exchanges whole iterators (and their Vec owners).
-fn into_iter_clone_from<P: AllocationPolicy + TryClone>(policy: P, ledger: Accounting<'_>) {
+fn into_iter_clone_from<P: AllocationPolicy + TryClone>(policy: P, ledger: Accounting<'_>, first: usize, second: usize) {
     let before = committed(ledger);
     if let (Ok(a), Ok(b)) = (policy.try_clone(), policy.try_clone()) {
-        let mut first = Vec::<u64, P>::new_in(a);
-        let mut second = Vec::<u64, P>::new_in(b);
-        let _ = first.try_push(kani::any());
-        let _ = second.try_push(kani::any());
-        let _ = second.try_push(kani::any());
+        let mut target = Vec::<u64, P>::new_in(a);
+        let mut source = Vec::<u64, P>::new_in(b);
+        for _ in 0..first {
+            let _ = target.try_push(kani::any());
+        }
+        for _ in 0..second {
+            let _ = source.try_push(kani::any());
+        }
+        let total = target.layout().size() + source.layout().size();
+        assert!(committed(ledger) == before + total);
+        let (first, second) = (target, source);
         let mut target = first.into_iter();
         let source = second.into_iter();
         if target.try_clone_from(&source).is_ok() {
@@ -408,20 +414,38 @@ fn vec_try_reuse_larger_buffer_local() {
     reuse_larger_buffer::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger), 1, 2);
 }
 
+// One harness per path: lengths (1, 1) and (1, 2) in one harness, and (1, 2)
+// alone, ran CBMC out of memory. The replacement path is split into its two
+// halves: the old storage released (1, 0) and the new storage charged (0, 1).
 #[kani::proof]
 #[kani::unwind(5)]
-fn vec_try_clone_from_local() {
+fn vec_try_clone_from_equal_local() {
     let ledger = local();
     clone_from(Budget::Limited(&ledger), Accounting::Local(&ledger), 1, 1);
-    let ledger = local();
-    clone_from(Budget::Limited(&ledger), Accounting::Local(&ledger), 1, 2);
 }
 
 #[kani::proof]
-#[kani::unwind(5)]
-fn vec_into_iter_try_clone_from_local() {
+#[kani::unwind(6)]
+fn vec_try_clone_from_release_local() {
     let ledger = local();
-    into_iter_clone_from(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    clone_from(Budget::Limited(&ledger), Accounting::Local(&ledger), 1, 0);
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn vec_try_clone_from_charge_local() {
+    let ledger = local();
+    clone_from(Budget::Limited(&ledger), Accounting::Local(&ledger), 0, 1);
+}
+
+// Lengths (1, 2) and (0, 1) ran CBMC out of memory (the latter also with
+// kissat); only (1, 0) is covered: an empty replacement, the exchange and the
+// release of the old storage.
+#[kani::proof]
+#[kani::unwind(8)]
+fn vec_into_iter_try_clone_from_release_local() {
+    let ledger = local();
+    into_iter_clone_from(Budget::Limited(&ledger), Accounting::Local(&ledger), 1, 0);
 }
 
 #[kani::proof]

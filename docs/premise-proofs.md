@@ -6212,6 +6212,9 @@ used by the counts is reused from step 3).
 
 ### Owner decision of 2026-12-01: `CallRelease::new` removed
 
+(`into_call_parts` below was later replaced by `call_with`; see "Owner decision
+of 2026-12-01: `into_call_parts` replaced by `call_with`".)
+
 `CallRelease::new` (`src/boxed/call.rs`) was a `#[doc(hidden)] pub unsafe fn`
 whose safety promise (the guard owns exactly the charge of an allocation moved
 into a std `Box`, and that allocation is freed before the guard drops) was not
@@ -6351,3 +6354,211 @@ commit; the parent of `03819df` fails earlier in `check()` itself (its
 breakdown in a comment. Rerun after the fix: `check_unsafe_inventory.py` exit 0
 (607 blocks, 117 + 2 signatures, 42 impls routed), `bash scripts/verify.sh
 --check unsafe` PASS, `scripts/test_verify.py` 96 tests OK.
+
+### Owner decision of 2026-12-01: `into_call_parts` replaced by `call_with`
+
+`into_call_parts` (previous section) was safe and public, so safe code could
+drop the returned `CallRelease` before the std `Box` and end jzap's accounting
+while the allocation lived on. The owner chose the closure design (option B)
+on 2026-12-01 to narrow this, then approved the documented differences below
+(temporaries: option 1; argument count: binding eight arguments per recursion
+step, option B-2). This is an approved product API change, separate from the
+proof work.
+
+**Change.** `into_call_parts` is removed; no public function returns a
+`CallRelease`. A safe library function lends the std owner to a closure:
+
+```rust
+#[doc(hidden)]
+pub fn call_with<T: ?Sized, P: AllocationPolicy, R>(
+    this: Box<T, P>,
+    call: impl FnOnce(StandardCallOwner<T>) -> R,
+) -> R
+```
+
+Its body is the old split with the release kept as a named local:
+`let bytes = Box::allocation_layout(&this).size();`, `Box::into_raw_parts`,
+`let _release = CallRelease { policy, bytes };`, the same
+`alloc::boxed::Box::from_raw` block, then `call(owner)`. `_release` is declared
+before the call, so it drops after `call` returns or unwinds, after the std
+owning call (or the drop of the owner during unwinding) has freed the storage.
+`CallRelease` is now created and dropped inside this one function. The
+`CallRelease` type stays exported (`#[doc(hidden)]`) with private fields and no
+constructor; no other API changed.
+
+`box_call_once!(value; args...)` now expands to `let __value = value;`, then a
+recursive `@bind` step that binds the arguments eight at a time (`__a0` ..
+`__a7`) and one at a time for the remainder (`__argument`); names introduced by
+different expansion steps are distinct by macro hygiene. The last step is
+
+```rust
+match (arg0, arg1, ..) {
+    (name0, name1, ..) => $crate::boxed::call_with(__value, move |__owner| {
+        let __callable: StandardCallOwner<dyn FnOnce(_, ..) -> _ + '_> = __owner;
+        __callable(name0, name1, ..)
+    }),
+}
+```
+
+The argument expressions stay in the caller's scope (the match scrutinee), so
+`?`, `return`, `break`, `.await`, borrows and coercions keep their meaning; the
+closure only moves the bound values. The expansion has no `unsafe` block, the
+`dyn FnOnce` selection workaround is kept, and nothing is allocated.
+
+**Observable differences** (measured with Rust 1.95.0, scratch probes outside
+the repository against `8eacd7b`, `4b1c994` and this tree):
+
+| Behaviour | Before (`8eacd7b`, also `4b1c994`) | After |
+| --- | --- | --- |
+| Evaluation order | `value`, split, then arguments left to right | `value`, arguments left to right, then split inside `call_with` |
+| Charge during argument evaluation | held (by the release guard) | held (by the jzap `Box`) |
+| Argument panics | std owner dropped (frees storage), then the release | the jzap `Box` drops normally: value, storage, then the charge (`AllocationGuard` -> `storage::deallocate`) |
+| Callable panics, normal return | storage freed, then the charge released | the same |
+| Drop of an argument temporary (`Temporary(&budget).value()`, 24-byte metered callable) | sees `occupied` 24: the jzap tail temporaries (edition 2024) drop before the block's locals, so before `__release` | sees `occupied` 0: after the release |
+| `box_call_once!(f; String::from("ab").as_str(), 3)` as a function's tail expression | E0716 (temporary dropped while borrowed) in edition 2021 and 2024 consumers | compiles, returns 5, in both editions |
+| Argument count | unbounded by the macro (200 checked) | bounded by the calling crate's `recursion_limit`: 942 compile and 943 fail under the default 128; 2000 compile with `#![recursion_limit = "512"]` |
+
+The temporaries difference is structural: argument temporaries must live
+through the call, the call happens inside `call_with`, and the release is a
+local of `call_with`, so the temporaries outlive the release. Evaluating the
+arguments inside the closure (changes `?`/`return`/`.await`), binding them with
+`let` (drops temporaries before the call and rejects the `.as_str()` case) or
+returning the guard to the macro (hands it back to user code) would each undo a
+requirement of this decision. The argument-count limit comes from
+`macro_rules!`: distinct local names for a variable number of arguments need
+recursion; eight arguments per step keep the depth at one eighth.
+
+**Remaining limit.** `call_with` is public and safe. A closure that returns
+the std owner (`call_with(b, |owner| owner)`) gets the allocation out while
+`call_with` releases its charge, which ends jzap's accounting for a live
+allocation. This is the capability class of the existing safe
+`Vec::into_std` ("Explicitly end jzap's accounting"); it does not affect
+memory safety and keeps `occupied + available <= limit`. User code can no
+longer hold or drop the release itself; returning the owner from the closure
+is the remaining way out.
+
+**Proof impact.** None of the proved facts mentions the timing of user
+destructors: the ledger invariant (`occupied + available <= limit`), the
+release-after-free order (the release is a local of the function that frees
+or lends the owner), and the `transferred_credit` / `released_credit`
+premises concern the charge and the allocation, not argument temporaries.
+`CallRelease` is now created and dropped inside `call_with`, but it is built
+from an existing `Box`, so it does not close while the `Box` owner is open.
+
+`scripts/charge_closure.py --controls` (fresh): 89 sites, 22 harness, 54
+`open`, 13 `excluded`; 4 scanner controls refused. The same totals as before.
+
+| Owner | Sites | Harness | Open | Excluded | Closed |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `Box` | 75 | 13 | 49 | 13 | no |
+| `CallRelease` | 1 | 0 | 1 | 0 | no (built from an existing `Box`) |
+
+The two `call.rs` sites moved from `into_call_parts` to `call_with` (the
+`CallRelease{policy,bytes}` constructor and the `Box::into_raw_parts`
+extraction, both `open`). The macro body names no charge constructor, so the
+macro is not a site, as before.
+
+Certificate rows (the same method and summaries as the previous section, the
+owner-protocol and direct-Verus summaries fresh; local
+`target/verification/i16/unit2/callwith/counts/`):
+
+| `src/boxed/call.rs` rows | Before (`8eacd7b`) | After | Disposition |
+| --- | --- | --- | --- |
+| `released_credit` | `CallRelease::drop` 1 | `CallRelease::drop` 1 | `premise-stated-not-proved` |
+| `transferred_credit` | `into_call_parts` 3 | `call_with` 3 | `premise-stated-not-proved` |
+
+Rows moved: 0. Totals unchanged: 1,196 rows, `pinned-ownership-induction` 38,
+`premise-stated-not-proved` 923, `unproved` 0; `Box` rows of the four credit
+contracts 93. Every other row line of the count output is identical.
+
+**Scanners and pins.**
+
+| File | Change |
+| --- | --- |
+| `scripts/caller_bindings.py` | the `CallRelease` literal is accepted only in `call_with`; the body pin now requires `let _release = CallRelease { policy, bytes };` after the two computations, the body to end with `call(owner)` and `_release` to appear once (not dropped early); the macro pin requires `let __value = $value;` and the match-bound `call_with(__value, move \|__owner\| ..)` |
+| `scripts/charge_closure.py` | the `CallRelease` constructor site and the `Box` extraction site name `call_with` |
+| `scripts/check_unsafe_inventory.py` | expansion marker `::jzap::boxed::call_with`; counts unchanged (607 blocks, 117 + 2 signatures, 42 impls, 5 routed macro blocks) |
+| `scripts/source_certificate.py` | comment only; owner unsafe callers stay 180 (fresh owner-protocol summary: 180) |
+
+**Test.** `tests/box_complete.rs`
+`box_call_once_releases_the_charge_after_the_storage_is_freed` records, from a
+`FaultAllocator` hook on the free of the callable's address
+(`tests/common/mod.rs` `FREE_PROBE`), the ledger's `occupied` at the moment the
+storage is freed: the callable's bytes are still charged at the free and 0
+afterwards, on a normal return, a panicking argument and a panicking callable,
+with exactly one free. It also pins the temporaries difference (0 after a normal
+return or a panicking callable, still charged when an argument panics before the
+split). Control: with `drop(_release)` moved before `call(owner)` the test
+fails (`Some(0)` at the free instead of `Some(32)`).
+
+**Machine code.** Product files touched: `src/boxed/call.rs`, `src/boxed.rs`
+(the re-export). The five benchmark executables against `72c1872`:
+byte-identical by `cmp`; `codegen_diff.py` 691, 834, 706, 645 and 573 bodies
+with 0 differing. None of them instantiates `box_call_once!`: no benchmark
+source names it and neither build has a symbol containing `call_with`,
+`CallRelease` or `into_call_parts`.
+
+The macro's own code was measured with a release probe outside the
+repository (Rust 1.95.0, `-C symbol-mangling-version=v0`, the same flags for
+each build, jzap by path from exports of `4b1c994` and `8eacd7b` and from this
+tree): `#[inline(never)]` functions calling `box_call_once!` on a concrete
+closure with captures (unmetered, and `Budget::Limited` with construction
+inside the function), `dyn FnOnce` with 0, 1 (`Budget::Limited`), 2 and 9
+arguments. (A separate `Unmetered` `dyn FnOnce` with 2 arguments is the same
+type as the default, so it shares the 2-argument body.) `codegen_diff.py`
+over the whole executables:
+
+| Function | Instructions | vs `8eacd7b` | vs `4b1c994` |
+| --- | ---: | --- | --- |
+| concrete, unmetered | 15 | identical | identical |
+| concrete, `Budget::Limited` | 21 | same instructions, two reordered | same instructions, two reordered |
+| `dyn FnOnce()` | 27 | identical | identical |
+| `dyn FnOnce(u64)`, `Budget::Limited` | 46 | same instructions, two loads swapped | identical |
+| `dyn FnOnce(u64, u64)` | 29 | identical | identical |
+| `dyn FnOnce` with 9 arguments | 47 | identical | identical |
+| all other bodies | – | 529 identical | 530 identical |
+
+The two differences, exactly:
+
+- concrete, `Budget::Limited`: LLVM removed the allocation in all three
+  builds (the only call is `__rust_no_alloc_shim_is_unstable_v2`); the
+  reservation is `sub 24` from the ledger word at `0x10(%rdi)` and the release
+  is `addq $0x18,0x10(%r15)`. Before, the release follows the result
+  arithmetic `lea (%r14,%rbx,1),%rax; inc %rax`; now it precedes it. The same
+  three instructions, the same memory access and no branch change.
+- `dyn FnOnce(u64)`, `Budget::Limited`: the loads `mov 0x10(%rdi),%r12`
+  (policy reference of the `Box`) and `mov 0x8(%r13),%rbx` (vtable size) are
+  issued in the other order before the call. This tree's body is the same as
+  `4b1c994`'s; `8eacd7b` had the other order. The deallocation call, the
+  ledger updates (`sub %rbx,0x8(%r12)`, `add %rbx,0x10(%r12)`) and the unwind
+  path are the same.
+
+Which LLVM pass chooses these orders was not identified.
+
+**Checks** (2026-12-01, fresh on this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity (five executables vs `72c1872`) | byte-identical, 0 differing bodies | 32 s |
+| probe machine code (above) | 4 functions identical to both earlier trees; 2 reordered | – |
+| `cargo test --test box_complete --test unsafe_paths` (default; `--features std`) | 31 and 11 passed; 32 and 11 passed | 2 s each |
+| Miri, strict provenance, Tree Borrows and i686 (`verify.sh --area box --check miri --check miri-tree --check miri-32 --test-target box_complete`) | PASS, 32 tests in each mode | 44 s |
+| Miri, the same three modes (`--area foundation --test-target unsafe_paths`) | PASS, 11 tests in each mode | 7 s |
+| `panic=abort` release run of `examples/abort_failure.rs` (does not use the macro) | exit 0 | 2 s |
+| `python3 scripts/check_box_compatibility.py` | 14 expected compiler outcomes confirmed | 1 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 4 scanner controls refused | 4 s |
+| `python3 scripts/check_unsafe_inventory.py` | exit 0; 607 blocks, 117 + 2 signatures, 42 impls routed | 2 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; `source_closure_complete` true, 180 unsafe callers; 64 of 64 mutations detected | 17 min 51 s |
+| `python3 scripts/verify_direct_verus.py` (all 35 targets) | PASS; `local-budget` 349, `concurrent-budget` 335, `ledger-refinement` 366 | 4 min 59 s |
+| `python3 tools/verifast/check.py --offline` | ALL PASSED | 22 s |
+| `python3 scripts/check_link_exits.py` (four profiles) | exit 1 (product status `retained-exit-edge` in every profile, the same statuses as the reference run): retained panic call sites release 6, release-lto 9, release-checked 6, debug 81, the same functions, targets and locations as `target/verification/i16/final/link` (commit `a1af8a5`); all 8 controls detected | 5 min 10 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 451 passed, 0 failed; 463 passed, 0 failed | under 30 s each |
+| `bash scripts/verify.sh` (quick: runner, format, tests, clippy) | PASS (`test_verify.py` 96 tests OK) | 2 min 24 s |
+| `bash scripts/verify.sh --check docs` | PASS | 3 s |
+
+The first runs of the box tests, Miri, the inventory, the charge closure and
+the compatibility check were made before a comment-only edit of the
+`box_call_once!` rustdoc and were run again afterwards; the table gives the
+second runs (the same results). Not run in this step: the full certificate
+campaign (`scripts/verify_panic_paths.py`), `verify_budget_native.py`,
+`verify_shared.py`, loom and `verify_wrapping_memory.py`.

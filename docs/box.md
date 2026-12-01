@@ -128,6 +128,19 @@ allocation hints, never trusted as memory-safety bounds.
 | Transfer a standard global Box | `from_std`, `try_from_std_in`, `into_std` |
 | Raw ownership with accounting | `into_raw_parts` / unsafe `from_raw_parts` |
 
+`box_call_once!` evaluates the owner, then the arguments from left to right in
+the caller's scope, so `?`, `return`, `break` and `.await` in an argument act
+there. It performs no allocation. The hidden helper `boxed::call_with` keeps the
+budget charge until the standard owning call has freed the callable's storage,
+also when an argument or the callable panics. Temporaries created inside
+argument expressions (for example the `String` in `String::from("ab").as_str()`)
+are dropped after that release, at the end of the macro's value. Arguments are
+bound eight per macro recursion step, so the calling crate's `recursion_limit`
+bounds the argument count: 942 arguments compile under the default limit of 128
+(Rust 1.95.0), and `#![recursion_limit = "..."]` raises it. `call_with` is
+public for the macro; a closure passed to it that returns the standard owner
+ends jzap's accounting for that allocation while it lives on, as `into_std` does.
+
 Unsizing uses compiler-checked pointer coercion without reallocating. Raw recovery
 requires unique initialized storage with the correct global allocation layout and
 existing budget charge. `leak` deliberately retains both storage and its charge.

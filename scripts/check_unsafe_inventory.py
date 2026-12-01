@@ -98,14 +98,14 @@ def main():
     (OUT/'expanded-paths.rs').write_text(result.stdout)
     expanded=block(result.stdout,'fn macro_expansions_preserve_field_pin_and_call_ownership(')
     tokens=re.sub(r'\s+','',expanded)
-    markers=['::jzap::boxed::into_call_parts',
+    markers=['::jzap::boxed::call_with',
              '::jzap::boxed::Box::from_raw_parts','::jzap::boxed::Pinned::into_inner_unchecked',
              '::jzap::init::InitSlot::from_raw','__parent.mark_initialized()','.disarm_field()']
     for marker in markers:assert marker in tokens,('missing actual macro expansion',marker)
     # These definitions map to a single dedicated positive test executed by both
     # Miri modes; its passing receipt is recorded by the maintained main driver.
     gaps=[row for row in rows if row['kind']=='macro_unsafe_block' and row['function'] in ('box_call_once','box_unsize','pin_box_unsize','try_init_struct')]
-    assert len(gaps)==5 # all five blocks; box_call_once has none since 2026-12-01 (safe into_call_parts)
+    assert len(gaps)==5 # all five blocks; box_call_once has none since 2026-12-01 (safe call_with)
     from verify_string import bindings
     assert len(bindings())==14
     from shared_bindings import check as shared_bindings

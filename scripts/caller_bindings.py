@@ -606,9 +606,9 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
             assert set(actual)=={'inner'},items
             contract='transferred_credit'
         elif ctor=='CallRelease':
-            # Built only by the safe library split (owner decision of 2026-12-01: the
-            # public unsafe constructor CallRelease::new was removed).
-            assert (f,ctx,fn)==('src/boxed/call.rs','','into_call_parts') and actual==dict(policy='policy',bytes='bytes'),items
+            # Built only inside the safe library function call_with (owner decisions of
+            # 2026-12-01: CallRelease::new removed, then into_call_parts replaced).
+            assert (f,ctx,fn)==('src/boxed/call.rs','','call_with') and actual==dict(policy='policy',bytes='bytes'),items
             contract='transferred_credit'
         else:raise AssertionError(('unbound state constructor',items))
         for row in items:bindings.append(dict(site=row,contract=proof(contract),role='state-construction'))
@@ -662,11 +662,13 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
     assert 'letnew=matchcrate::layout::array::<T>(len)' in adopt_slice
     exported=body('src/vec/ownership.rs','pub fn into_std(')
     assert 'letbytes=self.layout().size();' in exported and exported.count('letbytes=')==1
-    split=body('src/boxed/call.rs','pub fn into_call_parts<')
-    assert split.startswith('letbytes=Box::allocation_layout(&this).size();let(ptr,policy)=Box::into_raw_parts(this);letrelease=CallRelease{policy,bytes};'),'unbound call release bytes'
-    assert split.count('letbytes=')==1 and split.count('CallRelease{')==1,'shadowed call release bytes'
+    lend=body('src/boxed/call.rs','pub fn call_with<')
+    assert lend.startswith('letbytes=Box::allocation_layout(&this).size();let(ptr,policy)=Box::into_raw_parts(this);let_release=CallRelease{policy,bytes};'),'unbound call release bytes'
+    assert lend.count('letbytes=')==1 and lend.count('CallRelease{')==1,'shadowed call release bytes'
+    # The release is a named local declared before the call: it drops after call(owner).
+    assert lend.endswith('call(owner)') and lend.count('_release')==1,'call release order changed'
     call=compact((root/'src/boxed/call.rs').read_text())
-    assert 'let(__release,__owner)=$crate::boxed::into_call_parts($value);' in call,'call release order changed'
+    assert 'let__value=$value;' in call and 'match($($done,)*){($($name,)*)=>$crate::boxed::call_with($value,move|__owner|{' in call,'call release order changed'
     # The sealed built-in policies and scoped references retain their identity. A new policy implementation
     # must establish its own fixed-limit/accounting-identity contract.
     budget=(root/'src/budget.rs').read_text()

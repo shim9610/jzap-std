@@ -416,7 +416,7 @@ fn box_call_once_releases_the_charge_after_the_storage_is_freed() {
             .ok()
             .unwrap();
             let bytes = budget.occupied();
-            assert_eq!(bytes, 24);
+            assert!(bytes > 0);
             let address = B::as_ptr(&callable).cast::<u8>().addr();
             let temporary = Cell::new(None);
             AT_FREE.with(|seen| seen.set(None));

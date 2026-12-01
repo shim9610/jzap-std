@@ -162,7 +162,7 @@ SITES = {
         ('src/boxed/foreign.rs', 'Box', 'try_from_std_path_buf_in', 'Box::into_raw_parts'),
         ('src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts'),
         ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts'),
-        ('src/boxed/call.rs', '', 'into_call_parts', 'Box::into_raw_parts'))},
+        ('src/boxed/call.rs', '', 'call_with', 'Box::into_raw_parts'))},
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): d('excluded', EXCLUDED_UNSAFE),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): d('excluded', EXCLUDED_UNSAFE),
     ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): d('open', OPEN_BOX),
@@ -183,9 +183,9 @@ SITES = {
     ('AllocationGuard', 'constructor', 'src/boxed/owned.rs', 'Box', 'into_inner', 'AllocationGuard', 1): d('open', OPEN_BOX),
     ('AllocationGuard', 'constructor', 'src/boxed/slice.rs', 'IntoIter', 'drop', 'AllocationGuard', 1):
         d('open', 'releases an IntoIter, whose owner is not closed'),
-    # CallRelease: built only by the safe library function into_call_parts (the public
-    # unsafe constructor CallRelease::new was removed by the owner's decision of 2026-12-01).
-    ('CallRelease', 'constructor', 'src/boxed/call.rs', '', 'into_call_parts', 'CallRelease{policy,bytes}', 1):
+    # CallRelease: built and dropped only inside the safe library function call_with
+    # (owner decisions of 2026-12-01: CallRelease::new removed, into_call_parts replaced).
+    ('CallRelease', 'constructor', 'src/boxed/call.rs', '', 'call_with', 'CallRelease{policy,bytes}', 1):
         d('open', 'built from an existing Box, whose owner is not closed'),
     # Calls of the other public unsafe Box constructors inside the library.
     ('Box', 'unsafe-call', 'src/boxed/string.rs', 'Box', 'empty_in', 'Self::from_utf8_unchecked', 1): d('open', OPEN_BOX),

@@ -495,7 +495,7 @@ def main():
     # and the six swap operands of Vec::try_reuse_larger_buffer.
     assert owner['source_bindings']['state_lends']==10
     assert owner['source_bindings']['constructor_fields']==132
-    # 180 since 2026-12-01: the two box_call_once macro blocks became one library block (into_call_parts).
+    # 180 since 2026-12-01: the two box_call_once macro blocks became one library block (into_call_parts, now call_with).
     assert owner['source_bindings']['unsafe_callers']==180
     assert len(owner['owner_expressions']['caller_bindings'])==180
     generated=evidence(ROOT/'target/verification/owner-protocol/owner-protocol.generated.rs').read_text()

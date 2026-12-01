@@ -6813,19 +6813,69 @@ with 0 differing. `Tracked::assume_new` occurrences in `src`: unchanged.
   `Layout::new::<T>()` (same alignment, one element), which the harness
   detects (`committed(ledger) == base + ..`).
 
-**Checks** (2026-12-01, fresh on the final tree of this step unless marked,
-one at a time):
+**Checks** (2026-12-01, one at a time). The proof file was reformatted by
+rustfmt after a first round of checks (signature line breaks and trailing
+commas; the pins were updated); every check below was run again on the final
+tree, and the table gives those runs.
 
 | Check | Result | Time |
 | --- | --- | ---: |
-| byte identity (five executables vs `72c1872`) | byte-identical, 0 differing bodies | 59 s |
-| Vec charge harnesses one by one (development) | 16 harnesses verified, every cover satisfied (times in the native log) | – |
-| `python3 scripts/verify_budget_native.py --mutations` | PASS, 44 harnesses (14 Box and 16 Vec charge harnesses), 10 controls detected (the 4 Vec controls among them) | 27 min 37 s |
-| `python3 scripts/charge_closure.py --controls` | pass; 7 scanner controls refused | 10 s |
+| byte identity (five executables vs `72c1872`) | byte-identical, 0 differing bodies (also before the reformatting) | 45 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS, 44 harnesses (14 Box and 16 Vec charge harnesses; Vec verification times 0.9 s to 280 s, 818 s in all), every cover satisfied, 10 controls detected (the 4 Vec controls among them) | 26 min 3 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; `source_closure_complete` true, 180 unsafe callers; 64 of 64 mutations detected | 27 min 40 s |
+| `python3 scripts/verify_direct_verus.py` (all 35 targets, `--no-cheating`) | PASS; `local-budget` 349, `concurrent-budget` 335, `ledger-refinement` 366 | 6 min 56 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 7 scanner controls refused | 11 s |
 | `policy_spec.py`, `ledger_cell_spec.py`, `ledger_atomic_spec.py` | exit 0 | under 1 s each |
-| `python3 scripts/verify_direct_verus.py` (all 35 targets, `--no-cheating`) | PASS; `local-budget` 349, `concurrent-budget` 335, `ledger-refinement` 366 | 7 min 7 s |
 | `python3 scripts/verus_std_specs.py --controls` | 13 controls refused | under 1 s |
-| `python3 tools/verifast/check.py --offline` | ALL PASSED | 53 s |
-| `python3 scripts/check_unsafe_inventory.py` | exit 0; 607 blocks, 117 + 2 signatures, 42 impls routed | 24 s |
-| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; `source_closure_complete` true, 180 unsafe callers; 64 of 64 mutations detected | 26 min 40 s |
-| certificate counts (above) | 42 / 919 | 9 s |
+| `python3 tools/verifast/check.py --offline` | ALL PASSED | 36 s |
+| `python3 scripts/check_unsafe_inventory.py` | exit 0; 607 blocks, 117 + 2 signatures, 42 impls routed | 3 s |
+| certificate counts (above) | 42 / 919; the same Vec rows as on the pre-format tree | 9 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 451 passed, 0 failed; 463 passed, 0 failed | 70 s; 20 s |
+| `bash scripts/verify.sh` (quick: runner with `test_verify.py`, format, tests, clippy) | PASS (`test_verify.py` 96 tests OK) | 3 min 41 s |
+| `bash scripts/verify.sh --check docs` | PASS (run after the last edit of this section) | under 10 s |
+
+Not run in this step: the full certificate campaign
+(`scripts/verify_panic_paths.py`), `scripts/check_link_exits.py`,
+`verify_shared.py`, loom and `verify_wrapping_memory.py` (no file they read
+changed except through the `#[cfg(kani)]` module).
+
+**What it establishes, and its limits.** For the four `try_from_std_in` rows:
+the premise of `allocation_credit` and `transferred_credit` at the std
+adoption holds for the listed instantiations (local ledgers only: an
+arbitrary `Budget::Limited` ledger and `OwnedBudget`), from the ledger sum
+(direct targets), the refinement of the contracts over the local ledger, the
+Kani harnesses of the function (constructor: committed bytes grow by exactly
+the capacity layout, the policy names that ledger; refusal: unchanged), the
+pinned writer set of the Vec charge fields and policy determinism. It is not
+a solver proof for every `T` or policy value. The other twelve Vec rows have
+harnesses on their functions but stay stated, because their premise is the
+charge invariant of an existing `Vec`, which needs the `Vec` owner closed.
+
+**Decisions for the owner.**
+
+1. `Vec` cannot close while the public `unsafe fn Vec::from_raw_parts` (and
+   its call inside the public `unsafe fn String::from_raw_parts`) is an
+   `excluded` writer, whatever else is harnessed; the same holds for `Box`
+   and `Box::from_raw_parts`. Closing either needs a rule for these sites
+   (for example: the words a public `unsafe` constructor receives are the
+   trust item "the caller of a public `unsafe fn` meets its documented
+   contract", applied at site level in the owner closure, not only at row
+   level), or the owner stays open and its consume rows stay stated. This is
+   decision 2 of step 3, now affecting both owners.
+2. Cross-owner sites (`from_boxed_slice`, `try_into_boxed_slice`, the String
+   and VecDeque conversions) inherit the other owner's closure. A joint
+   closure of `Box` and `Vec` would need harnesses on the 49 `open` Box sites
+   (the consuming Box functions) besides decision 1.
+3. The concurrent policies and the `IntoIter::try_clone_from` charge of a
+   non-empty replacement remain uncovered (memory of the machine).
+
+**Next owner (VecDeque), rough estimate.** `VecDeque` (`src/deque.rs`) has the
+same shape as `Vec` (`ptr`, `cap`, `policy`, plus `head`; a Drop-local
+`Allocation`; growth, shrink and contiguous rearrangement; `from_vec`,
+`into_vec`, `try_from_std_in`; whole-value exchanges in `try_clone_from`).
+About a dozen writer sites and a similar number of harnesses, at a similar
+cost per harness (the rearranging reallocations are likely to need the same
+splitting as `try_clone_from`). It would turn the three VecDeque `open` Vec
+sites into harnessed ones, but no row would move: the certificate binds no
+row of the four credit contracts in `src/deque.rs` (its storage sites use the
+`deque_*` caller contracts), and `Vec` would stay open for decision 1.

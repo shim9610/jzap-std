@@ -12,6 +12,8 @@ pub struct State {
 }
 thread_local! { pub(crate) static STATE:Cell<State>=const { Cell::new(State { active:false,calls:0,fail:usize::MAX,live:0,peak:0 }) }; }
 thread_local! { pub(super) static WATCH:Cell<(usize, usize)>=const { Cell::new((0, 0)) }; }
+// Called on each deallocation of the watched address (see deallocations.rs).
+thread_local! { pub(crate) static FREE_PROBE:Cell<Option<fn()>>=const { Cell::new(None) }; }
 pub struct FaultAllocator;
 fn refuse() -> bool {
     STATE
@@ -63,6 +65,9 @@ unsafe impl GlobalAlloc for FaultAllocator {
             let (address, count) = w.get();
             if address == p.addr() {
                 w.set((address, count + 1));
+                if let Some(probe) = FREE_PROBE.try_with(Cell::get).ok().flatten() {
+                    probe();
+                }
             }
         });
         account(-(l.size() as isize));

@@ -374,6 +374,84 @@ fn boxed_callable_consumes_captures_and_releases_after_unwind() {
     assert_eq!(budget.occupied(), 0);
 }
 
+// box_call_once! keeps the charge until the callable's storage has been freed, on a
+// normal return, a panicking argument and a panicking callable. Argument temporaries
+// are held by the macro's match and drop after the charge release (documented).
+#[test]
+fn box_call_once_releases_the_charge_after_the_storage_is_freed() {
+    thread_local! {
+        static CALL_BUDGET: MemoryBudget = MemoryBudget::new(1024);
+        static AT_FREE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+    fn record() {
+        let occupied = CALL_BUDGET.with(MemoryBudget::occupied);
+        AT_FREE.with(|seen| seen.set(Some(occupied)));
+    }
+    struct Temporary<'a>(&'a MemoryBudget, &'a Cell<Option<usize>>);
+    impl Drop for Temporary<'_> {
+        fn drop(&mut self) {
+            self.1.set(Some(self.0.occupied()));
+        }
+    }
+    impl Temporary<'_> {
+        fn value(&self) -> u64 {
+            1
+        }
+    }
+    fn argument_failure() -> u64 {
+        panic!("argument failure")
+    }
+    CALL_BUDGET.with(|budget| {
+        for mode in 0..3 {
+            let capture = [7u64; 3];
+            let callable = B::try_new_in(
+                move |a: u64, b: u64| {
+                    if mode == 2 {
+                        panic!("callable failure");
+                    }
+                    capture[0] + a + b
+                },
+                Budget::Limited(budget),
+            )
+            .ok()
+            .unwrap();
+            let bytes = budget.occupied();
+            assert_eq!(bytes, 24);
+            let address = B::as_ptr(&callable).cast::<u8>().addr();
+            let temporary = Cell::new(None);
+            AT_FREE.with(|seen| seen.set(None));
+            common::FREE_PROBE.with(|probe| probe.set(Some(record)));
+            let (result, freed) = deallocations::deallocations_during(address, || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    jzap::box_call_once!(
+                        callable;
+                        Temporary(budget, &temporary).value(),
+                        if mode == 1 { argument_failure() } else { 2 }
+                    )
+                }))
+            });
+            common::FREE_PROBE.with(|probe| probe.set(None));
+            assert_eq!(freed, 1);
+            assert_eq!(AT_FREE.with(Cell::get), Some(bytes));
+            assert_eq!(budget.occupied(), 0);
+            match mode {
+                0 => {
+                    assert_eq!(result.ok(), Some(10));
+                    assert_eq!(temporary.get(), Some(0));
+                }
+                1 => {
+                    assert!(result.is_err());
+                    assert_eq!(temporary.get(), Some(bytes));
+                }
+                _ => {
+                    assert!(result.is_err());
+                    assert_eq!(temporary.get(), Some(0));
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn missing_field_write_is_rejected_and_completed_fields_are_dropped() {
     use jzap::init::InitSlot;

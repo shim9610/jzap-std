@@ -1786,23 +1786,26 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(cc.trusted('Box'),cc.trusted('Vec'))
         self.assertEqual(cc.trusted('Buffer'),[])
         # Step 5: the consuming Box functions and the cross-owner Box/Vec sites have harnesses,
-        # but the group stays open (Strong and two VecDeque sites open, four macro bodies
-        # excluded), so their rows stay stated.
+        # and so have the four macro bodies, but the group stays open (the Strong release
+        # and two VecDeque creations), so their rows stay stated.
         for function in ('into_inner','take','into_raw_parts'):
             self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)),ps.STATED_NOT_PROVED,function)
         self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0] in cc.GROUP and e['disposition'] in ('open','excluded')),
-                         ['box_unsize','downcast','error_downcast','into_vec','pin_box_unsize','try_from_box_with','try_from_std_in'])
+                         ['into_vec','try_from_box_with','try_from_std_in'])
+        for k,e in cc.SITES.items():
+            if k[1]=='macro':self.assertEqual(e['disposition'],'harness',k)
         for owner in cc.GROUP:self.assertFalse(cc.closed(owner,base),owner)
         self.assertEqual(sorted(c['name'] for c in cc.closure_controls()),
                          ['group-with-external-creation-open','group-without-a-buffer-harness',
                           'group-without-one-intra-group-harness','group-without-the-box-drop-harness'])
         saved=dict(cc.SITES)
         try:
+            # The open group sites except the Strong release taken as harnessed: still open.
             for k,e in saved.items():
-                if k[0] in cc.GROUP and e['disposition']=='open':cc.SITES[k]=cc.h(*cc.NEW)
+                if k[0] in cc.GROUP and e['disposition']=='open' and k[4]!='try_from_box_with':cc.SITES[k]=cc.h(*cc.NEW)
             self.assertFalse(cc.closed('Box',base))
             for k,e in saved.items():
-                if k[0] in cc.GROUP and e['disposition']=='excluded':cc.SITES[k]=cc.h(*cc.NEW)
+                if k[0] in cc.GROUP and e['disposition'] in ('open','excluded'):cc.SITES[k]=cc.h(*cc.NEW)
             for owner in cc.GROUP:self.assertTrue(cc.closed(owner,base),owner)
             into_inner=dict(file='src/boxed/owned.rs',context='Box < T , P >',function='into_inner')
             vec_drop=dict(file='src/vec.rs',context='Vec < T , P , L >',function='drop')
@@ -1853,7 +1856,8 @@ class LedgerBasisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             done=cc.controls(ROOT,Path(tmp))
         self.assertEqual(sorted(r['name'] for r in done if r['refused']),
-                         ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified','new-charge-field-writer',
+                         ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified',
+                          'macro-body-changed','macro-harness-removed','macro-harness-without-expansion','new-charge-field-writer',
                           'safety-doc-without-charge','shared-key-body-changed','std-harness-ungated','trust-site-not-public-unsafe',
                           'vec-harness-assumes','vec-new-charge-field-writer','vec-storage-word-borrowed'])
         text=(ROOT/'scripts/verify_budget_native.py').read_text()

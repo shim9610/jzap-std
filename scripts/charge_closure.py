@@ -185,6 +185,18 @@ VEC_FLATTEN = (V + 'vec_try_into_flattened_local',)
 VEC_BOXED = (V + 'vec_try_into_boxed_slice_local',)
 VEC_DROP = (V + 'vec_new_in_local', V + 'vec_reserve_and_shrink_local', V + 'vec_try_push_local')
 STRING = ('box_string_conversions_local',)
+UNSIZE = ('box_unsize_local',)
+PIN_UNSIZE = ('box_pin_unsize_local',)
+DOWNCAST = ('box_downcast_local',)
+ERROR_DOWNCAST = ('box_error_downcast_local',)
+# The text each harness of a macro site must reach (its own item, or a proof-file
+# fn or macro it names, transitively), compacted: an expansion of that macro.
+MACRO_TOKENS = {
+    'box_unsize': ('box_unsize!(',),
+    'pin_box_unsize': ('pin_box_unsize!(',),
+    'downcast': ('dyncore::any::Any', '.downcast::<'),
+    'error_downcast': ('dyncore::error::Error', '.downcast::<'),
+}
 # Step 5 (2026-12-01): the consuming Box functions.
 INTO_INNER = ('box_into_inner_local',)
 INTO_SLICE = ('box_into_boxed_slice_and_array_local',)
@@ -195,7 +207,7 @@ UNMETERED_STD = ('box_unmetered_raw_and_std',)
 INTO_ITER = ('box_slice_into_iter_local',)
 STR = ('box_str_local',)
 STR_STD = ('box_str_from_std_string_local',)
-STR_CHARS = ('box_str_from_chars_local',)
+STR_CHARS = ('box_str_from_chars_local', 'box_str_from_two_chars_local')
 STR_TEXTS = ('box_str_from_texts_local',)
 C_STR = ('box_c_str_local',)
 CLONE_FROM = ('box_try_clone_from_local',)
@@ -290,8 +302,11 @@ SITES = {
         ('src/boxed/call.rs', '', 'call_with', 'Box::into_raw_parts', CALL))},
     ('Box', 'extract', 'src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts', 1):
         d('open', 'extraction out of the group: into_raw_parts disarms the Box, then library code in this function '
-                  'releases its charge (storage::deallocate); that release is not proved: a harness on Rc reached '
-                  'only the refusal path (its success cover was unreachable under Kani)'),
+                  'releases its charge (storage::deallocate); that release is not proved. Under Kani only the refusal '
+                  'path is reachable: control_from_value returns Error::Layout because its check '
+                  'ptr::eq(result.with_addr(original.addr()), original) is false in Kani\'s pointer model (the '
+                  'round trip keeps the new allocation\'s object, probe probe_with_addr), so the success branch with '
+                  'the release is unreachable (Rc<u64>, fixed ledger of limit 4096)'),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): h(*C_STR),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): h(*OS_STR, *OS_STRING),
     ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): h(*INTO_RAW_PARTS),
@@ -330,10 +345,13 @@ SITES = {
     ('Box', 'unsafe-call', 'src/boxed/owned.rs', 'Box', 'from_std', 'Self::from_raw', 1): h(*UNMETERED_STD),
     ('Box', 'unsafe-call', 'src/string/convert.rs', 'String', 'try_into_boxed_str', 'crate::boxed::Box::from_utf8_unchecked', 1):
         h(*STRING),
-    # Macros (expanded at user sites or inside the library).
-    **{('Box', 'macro', f, '', m, '', 1): d('excluded', 'a macro body: expands at its use site') for f, m in (
-        ('src/boxed/owned.rs', 'box_unsize'), ('src/boxed/pinned.rs', 'pin_box_unsize'),
-        ('src/boxed/traits.rs', 'downcast'), ('src/boxed/traits.rs', 'error_downcast'))},
+    # Macro bodies (follow-up of 2026-12-01): each is mapped to harnesses that run
+    # actual expansions of it (MACRO_TOKENS ties each harness to the expansion; the
+    # macro text is pinned in PIN_MACROS).
+    ('Box', 'macro', 'src/boxed/owned.rs', '', 'box_unsize', '', 1): h(*UNSIZE),
+    ('Box', 'macro', 'src/boxed/pinned.rs', '', 'pin_box_unsize', '', 1): h(*PIN_UNSIZE),
+    ('Box', 'macro', 'src/boxed/traits.rs', '', 'downcast', '', 1): h(*DOWNCAST),
+    ('Box', 'macro', 'src/boxed/traits.rs', '', 'error_downcast', '', 1): h(*ERROR_DOWNCAST),
     # The Vec owner (the Vec step of 2026-12-01). Constructors.
     ('Vec', 'constructor', 'src/vec.rs', 'Vec', 'new', 'Self{ptr,len,cap,policy,limit,marker}', 1): h(*VEC_NEW),
     ('Vec', 'constructor', 'src/vec.rs', 'Vec', 'empty', 'Self{ptr,len,cap,policy,limit,marker}', 1): h(*VEC_EMPTY),
@@ -453,6 +471,11 @@ CHARGE_ROWS = {
     ('src/boxed/foreign.rs', 'Box', 'try_from_os_str'): ('consume', 'Box', OS_STR),
     ('src/boxed/foreign.rs', 'Box', 'try_into_os_str'): ('consume', 'Box', OS_STR),
     ('src/boxed/foreign.rs', 'Box', 'try_from_std_path_buf_in'): ('consume', 'Box', OS_STRING),
+    # The macro bodies (pinned by PIN_MACROS).
+    ('src/boxed/owned.rs', '', 'box_unsize'): ('consume', 'Box', UNSIZE),
+    ('src/boxed/pinned.rs', '', 'pin_box_unsize'): ('consume', 'Box', PIN_UNSIZE),
+    ('src/boxed/traits.rs', '', 'downcast'): ('consume', 'Box', DOWNCAST),
+    ('src/boxed/traits.rs', '', 'error_downcast'): ('consume', 'Box', ERROR_DOWNCAST),
 }
 # Instantiations of the harnesses, as listed with each row.
 INSTANTIATIONS = {
@@ -484,8 +507,17 @@ INSTANTIATIONS = {
     'box_slice_into_iter_local': '[()] length 3, [u64] lengths 0, 1 and 3; P = Budget::Limited',
     'box_str_local': '"ab", two arbitrary bytes, the empty str; P = Budget::Limited',
     'box_str_from_std_string_local': 'String "ab" with capacity 2 and 3; P = Budget::Limited',
-    'box_str_from_chars_local': 'the empty char source only (one char ran CBMC out of memory); P = Budget::Limited',
-    'box_str_from_texts_local': 'one chunk "ab" (two chunks ran CBMC out of memory); P = Budget::Limited',
+    'box_str_from_chars_local': "chars ['a'] (1 byte); P = Budget::Limited over the fixed ledger (limit 16, no prior charge) "
+                                "only: an arbitrary limit, an arbitrary u8 limit, and a second ledger state ran CBMC out of memory",
+    'box_str_from_two_chars_local': "chars ['a', U+00E9] (3 bytes, the growth path); P = Budget::Limited over the fixed ledgers "
+                                    "(limit 16, prior 0: collected) and (limit 16, prior 14: refused at the growth)",
+    'box_str_from_texts_local': 'one chunk "ab" (a 2-byte charge; two chunks ran CBMC out of memory); P = Budget::Limited',
+    'box_unsize_local': 'T = () and u64: T to dyn Any, [T; 2] to [T] (written here), and into_slice (the library expansion)',
+    'box_pin_unsize_local': 'T = () and u64: a pinned [T; 2] to a pinned [T], then Pinned::into_inner',
+    'box_downcast_local': 'u64 behind dyn Any, dyn Any + Send, dyn Any + Send + Sync (the three library expansions); '
+                          'refused (u32) and accepted (u64)',
+    'box_error_downcast_local': 'a harness-local Error type Fault(u64) through try_from_error_in for dyn Error, + Send, '
+                                '+ Send + Sync (the three library expansions); refused (Other) and accepted (Fault)',
     'box_c_str_local': 'c"ab", three arbitrary bytes; P = Budget::Limited',
     'box_try_clone_from_local': 'a 264-byte TryClone value without a copy witness; P = Budget::Limited',
     'box_slice_try_clone_from_local': '[u64] lengths (1, 2); P = Budget::Limited',
@@ -710,11 +742,11 @@ def charge_sites(root, rows):
             inner = text[m.end():block_end(text, text.index('{', m.end()))]
             if re.search(r'from_raw_parts|CallRelease|into_inner_unchecked|into_raw_parts', inner) and 'boxed' in inner + rel:
                 found.append(dict(owner='Box', kind='macro', file=rel, context='', function=m.group(1), expression='',
-                                  line=text[:m.start()].count('\n') + 1))
+                                  line=text[:m.start()].count('\n') + 1, body=sha(compact(inner))))
             elif re.search(r'(?<!alloc::vec::)Vec::from_raw_parts|\.into_raw_parts\(\)', inner) or (
                     vec_file(rel) and re.search(r'from_raw_parts|into_raw_parts|ptr::read', inner)):
                 found.append(dict(owner='Vec', kind='macro', file=rel, context='', function=m.group(1), expression='',
-                                  line=text[:m.start()].count('\n') + 1))
+                                  line=text[:m.start()].count('\n') + 1, body=sha(compact(inner))))
     count = {}
     for s in sorted(found, key=lambda s: (s['file'], s['line'], s['kind'], s['expression'])):
         base = (s['owner'], s['kind'], s['file'], s['context'], s['function'], s['expression'])
@@ -745,11 +777,34 @@ def proof_items(root, file=PROOFS):
         while name in out:
             k += 1
             name = f'{m.group(2)}@{k}'
-        out[name] = dict(sha=sha(compact(item)), harness='#[kani::proof]' in m.group(1),
+        out[name] = dict(sha=sha(compact(item)), harness='#[kani::proof]' in m.group(1), text=item,
                                std='#[cfg(feature="std")]' in compact(m.group(1)),
                                assertions=[l.strip() for l in item.splitlines() if 'assert' in l],
                                covers=item.count('kani::cover!'))
+    # Proof-file macros (case generators of the macro-site harnesses), pinned as items too.
+    for m in re.finditer(r'\bmacro_rules!\s*(\w+)', text):
+        item = text[m.start():block_end(text, text.index('{', m.end()))]
+        out['macro:' + m.group(1)] = dict(sha=sha(compact(item)), harness=False, std=False, assertions=[],
+                                          covers=item.count('kani::cover!'), text=item)
     return text, out
+
+
+def reach(items, name):
+    """The text of a proof-file item and of every proof-file fn or macro it names, transitively."""
+    seen, todo, text = set(), [name], ''
+    while todo:
+        n = todo.pop()
+        if n in seen or n not in items:
+            continue
+        seen.add(n)
+        body = items[n]['text']
+        text += body
+        for other in items:
+            base = other[len('macro:'):] if other.startswith('macro:') else other.split('@')[0]
+            suffix = '!' if other.startswith('macro:') else '('
+            if other not in seen and re.search(r'\b' + re.escape(base) + r'\s*(::<[^>]*>)?\s*' + re.escape(suffix), body):
+                todo.append(other)
+    return text
 
 
 def check_harnesses(root, pins):
@@ -765,6 +820,14 @@ def check_harnesses(root, pins):
         # The std-gated harnesses are exactly the ones run with `--features std`.
         gated = sorted(module + n for n in harnesses if items[n]['std'])
         assert gated == sorted(x for x in STD_HARNESSES if x.startswith(module)), ('std-gated harness set changed', file, gated)
+        # Each harness of a macro site reaches an expansion of that macro.
+        for k, e in SITES.items():
+            if k[1] != 'macro' or e['disposition'] != 'harness':
+                continue
+            for x in e['harnesses']:
+                if x.startswith(module):
+                    reached = compact(reach(items, x[len(module):]))
+                    assert all(tok in reached for tok in MACRO_TOKENS[k[4]]), ('macro site harness does not expand the macro', k[4], x)
         current = {n: i['sha'] for n, i in items.items()}
         expected = pins.get(file, {})
         assert current == expected, ('charge harness or helper changed', file,
@@ -797,7 +860,13 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
     harness = check_harnesses(root, pins)
     # Pinned bodies: every function holding a harness-mapped site or a CHARGE_ROWS row.
     found = bodies(rows)
-    pinned_functions = {(k[2], k[3], k[4]) for k, e in table.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)
+    # Macro sites are pinned by their macro text (PIN_MACROS), not by an inventory body.
+    macro_keys = {(k[2], k[3], k[4]) for k in table if k[1] == 'macro'}
+    pinned_functions = ({(k[2], k[3], k[4]) for k, e in table.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)) - macro_keys
+    macros = {s['file'] + '|' + s['function']: s['body'] for s in sites if s['kind'] == 'macro'
+              and table.get(s['key'], {}).get('disposition') == 'harness'}
+    assert macros == PIN_MACROS, ('pinned macro body changed', sorted(k for k in set(macros) | set(PIN_MACROS)
+                                                                   if macros.get(k) != PIN_MACROS.get(k)))
     current = {key: found.get(key) for key in sorted(pinned_functions)}
     assert all(v for v in current.values()), ('pinned function missing', [k for k, v in current.items() if not v])
     # Several functions of one file can share a key (impls of Box<CStr>, Box<OsStr>
@@ -947,6 +1016,15 @@ def controls(root=ROOT, out=None):
            'pinned function body changed')
     mutate('std-harness-ungated', PROOFS, '#[cfg(feature = "std")]\n#[kani::proof]\n#[kani::unwind(5)]\nfn box_os_str_local() {\n',
            '#[kani::proof]\n#[kani::unwind(5)]\nfn box_os_str_local() {\n', 'std-gated harness set changed')
+    # Macro sites (follow-up of 2026-12-01).
+    mutate('macro-harness-removed', PROOFS,
+           '#[kani::proof]\n#[kani::unwind(5)]\nfn box_downcast_local() {\n    let ledger = local();\n    downcast_any(&ledger);\n}\n',
+           '', 'charge harness set changed')
+    mutate('macro-harness-without-expansion', PROOFS, '        let pinned = crate::pin_box_unsize!(pinned => [T]);\n',
+           '        let pinned = Box::into_pin(unsafe { super::Pinned::into_inner_unchecked(pinned) }.into_slice());\n',
+           'macro site harness does not expand the macro')
+    mutate('macro-body-changed', 'src/boxed/owned.rs', '        let __coerced: *mut $target = __ptr.as_ptr();\n',
+           '        let __coerced: *mut $target = __ptr.as_ptr().cast();\n', 'pinned macro body changed')
     mutate('constructor-body-changed', 'src/boxed.rs', '        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
            '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
            'pinned function body changed')
@@ -969,6 +1047,8 @@ PIN_HARNESSES = {
     'box_c_str_local': 'd17676d10ca647a0590e987a0bd44e97ac1ada38a01f48a912d6c68d44da7a4a',
     'box_c_str_try_clone_from_local': 'eae2e6a37df65d054a9d960298d89b4237f8afdd4819fedd2f5106132ed42c00',
     'box_call_with_local': '244914c509269e8f91d16928555b5e38075e99bf273fb7d218c7ca37dc4cc926',
+    'box_downcast_local': '7d523f37069316fa64e6e6f5a61c2f0c191572bb04cd42738a3ebe548d23bc2c',
+    'box_error_downcast_local': '6f35c2c95b7c2a8ba20968e3ae608935ecd8955b422e02bedcb6299d1ec4df58',
     'box_into_boxed_slice_and_array_local': '3f705895a11f4208ce2bec59fbd0872c9efddb22c22722d71208a3a99d80f2f5',
     'box_into_inner_local': '4ac237b728f2d7c99ceaaab3749c2a62a7697749b02c6f7bf927a03758c82468',
     'box_leak_local': '0bc5651548d389e32c1bc81f7b0c611860f21db6de3feed9331b594738098712',
@@ -976,6 +1056,7 @@ PIN_HARNESSES = {
     'box_os_str_try_clone_from_local': '99badfb1926b6fdd565d9e44c5dc01441d64d5d227e6ad1bca9b2620583e2820',
     'box_os_string_and_path_buf_local': '1990430fd5976aab8124593a13d798624db604a954528c1101db9a89c8ed4a00',
     'box_path_try_clone_from_local': '62cc9b903579a01fa3d2016be14c0d8a0145a067f49f38bcf68aa18ba95ce8be',
+    'box_pin_unsize_local': '7568ef59958ed2bc38c3259d90c3d7d440d0daa77364eb65b0a0965f5a6826b9',
     'box_slice_empty_in_local': '8691acbd969974583b1675fde268e5d1c2033ca52b5ecf7b965487570b10ecea',
     'box_slice_into_iter_local': 'f48cfe1c03106a185201750ceb4666cef4326bd7d47817360e472a23d6ae5fd6',
     'box_slice_try_clone_from_local': '0402e6e9b4c8be0b88d62d67029b97e0e424a592daae4bc792bccdc6c6d13b2d',
@@ -983,9 +1064,10 @@ PIN_HARNESSES = {
     'box_slice_try_from_std_vec_in_local': 'a3be76faae01d1ff0ba805ff317bfac3168c486a529ed0d21ec3c22ba217d1e7',
     'box_slice_try_init_slice_in_local': '9218c4f6a2c59330ab2ae784bb73c014aae201944cc8b2e3e065a1528641d25d',
     'box_slice_try_new_uninit_and_zeroed_slice_in_local': '72fb66f0d26c3527a92b3c4ff7044f38b8c2cfcf936c3e6118330e213980596d',
-    'box_str_from_chars_local': '97cbc0838091a12c3533d849e4ff88bc3a8792929bbe1057baefde5529f17a06',
+    'box_str_from_chars_local': '6272c8c811847a69e0ce8702f97c4d0e24b3d6efc567b44170f7feb2f3050c95',
     'box_str_from_std_string_local': '68811b853fe5f94ada6dcab2ff63d45925daa46993bfb00df08e2f15519c7e15',
     'box_str_from_texts_local': '4c070b33214b4cf3e44c4254aaa54dcf384d6e6656916643d5d9fbc85e6de3cc',
+    'box_str_from_two_chars_local': '796318b85caa5ea810e05954f746febd9b5558f88d8d3279c8ab4a9c74a7b501',
     'box_str_local': '665c4486d066edba74ecf3f7859e6e2b33aa9dbabf3096e26570d2a77ed4786a',
     'box_str_try_clone_from_local': 'de943a1644019f0152256dd4511ce05bf0380ae663be7cf6a6b86d6697c7bc9d',
     'box_string_conversions_local': '8782422465e464ad964c57de3f07d2347ed80abb57d5df02ef0e71e2cbd6a416',
@@ -998,6 +1080,7 @@ PIN_HARNESSES = {
     'box_try_new_in_owned': 'd76bc0421b80a046b03c6e1eeee5ac160e3c7b13d9be534694fa2c0a29b2869c',
     'box_try_new_uninit_and_zeroed_in_local': '0685072d58c62227309bbe32193a3d38c43257b13dca8aa3c2a8a668b691ebab',
     'box_unmetered_raw_and_std': '86de43627644d349073a86b9986f30ef1ad027ea63d307998528753bb0e3f3fb',
+    'box_unsize_local': '1b24c500c40bb51d9f36c2f75ca2c90135e86cf7d1ec0feaf25a16e9d3e88098',
     'buffer_append_and_finish': 'cb570cbc3ab3bb4a2222f7b3ca5926f39867cae64c4a21ba3ce8a924a7b3b4c7',
     'buffer_append_and_finish_local': '642d072212fbec9ad9535c911b7a98f8d9d4d83e35b3e5ec384c165ddce0e32a',
     'buffer_push_and_drop': '9f5c31f8bfdeb7045e5473693a5fa224ed2afe4ca84acecc610ba2c814e3142d',
@@ -1008,17 +1091,25 @@ PIN_HARNESSES = {
     'call_with_local': '8b4fc17c434ad6193f356a127fc65ee6c84d5fad8649f0f27883abe54e2ad17d',
     'charged': '8153db710a80c5feb12a460a451ae77f79ddfd8083d0434bed512f221c12bbf5',
     'committed': '84f7be48d659d2044b12fe02ad8b8275492feaa5899c11873d9f6a1c0f6e453d',
+    'downcast_any': '74ddfc537901b2d27e7381cd74dff0eb87dac39c2dfa2e643a81670a2f3e4ad7',
+    'downcast_error': '6279fba10a8b29647ee6447b1ffd398d9562d70f48098d301e7580e0be51775c',
     'empty_in': 'b04b8f36888535a592330a8f4a9098d7d52f1493927106ef09e6b897e29590aa',
+    'fixed': 'a934fd9fb6bdf1e771590ceac754e40556c6690908e0e008efabfc560aea1107',
+    'fmt': '1748391f28d773d7d991a1e3142a382be517324b298aea1f50b56df4cfa979d3',
+    'fmt@2': 'c87cbf1e478a077269c6d574300a0ed54baaf5353cec2a5df0028ad62528d3b3',
     'into_boxed_slice': '37623604cf016da1c9eb7ea93952fe8a2c5c634ea724494439da9bcff0514256',
     'into_inner': 'ee8c4b9b714f919e09f0e6db3b4d97501c3fc360e526beaa04c1a054a868523b',
     'into_iter': 'e64dec72b2d073cab60b85510563d0c22f86d25c8cd9f9c6f17671b038059f6f',
     'leak': '9341608b5b0d2fa597f3d5653c8fd3c990de39b4567b7cddd1cf763871c039e9',
     'local': 'c0412ba4e36784541c4449deb26ad7418973c88dba1dbb5b7396357f3f454efd',
+    'macro:downcast_case': 'badc8b81cc0ba17d31762badc511d6eb75699aa0d727933fe41329aabe26bb96',
+    'macro:error_case': 'bef136e8fa374926a4d80d05f3358c0bf2d8418b3ee7cf2bd38324a3ba331d2e',
     'os_str_conversions': '3653e685e2f662ebda91ac8241f15a0342f11a46a6570cc35e3e23e751d18150',
     'os_string_and_path_buf': '2ec5f9a2151a186dbe7b880317c7c6e1ee12b442b5df6ce6f20b289e7591a431',
+    'pin_unsize': '8f0afb167bb21834875d9d9a9cb224a0781a6715812365d5467b0c5ad358d3a0',
     'replaced': 'dff2c1f1aa7bb877bb3ec6d1a5cec622b5a059a84bf3c1940e55b62621c7c803',
     'str_conversions': '8f3dd72543e076fe9e0647a1c75a044942edbb952109037d06359eab23b0dec1',
-    'str_from_chars': 'fd03de5c69726999c1c2154b8448e64ea1ec52a9d534a26e2b854f487ecf1d28',
+    'str_from_chars': 'c54de1b1ed0b3e0fde62d7eed430e6ce2a72fbdc39181514b0c951a6d59ec767',
     'str_from_std_string': 'e82688e7c2c0365d9e3c7bf1670934932d890e94a9ee0603b6b22fd07486343d',
     'str_from_texts': '4bf1d84a98e1be46186bc9d6c43e10a43ae01fb359b42f1779d9bbfed774bbb8',
     'string_conversions': 'e8d04220fc5e9ab00bd38b1bd064b7dae7ea6a29a007e328aed976a6449bdc2d',
@@ -1041,6 +1132,7 @@ PIN_HARNESSES = {
     'try_new_uninit_slice_in': 'f6abe9ac724414fa9eb211be07cb765ede63f0837386521209ed0c024924213e',
     'uncharged': 'e8e0dd2211dd1809b60580157d6af9cd4448f019d4f5d6ba6ed28363158f78f0',
     'unmetered': 'f1eec77c41aec8cadeba333bbf9f8dafc314d8c9f5e5c467050f5c97237b8a57',
+    'unsize': '67703357a5afcd275838be5ec2a40f5ee451df58d7ef485887fb226615a3ccaa',
 }
 # sha256 of each compacted, comment-stripped item of the Vec proof file.
 PIN_VEC_HARNESSES = {
@@ -1079,6 +1171,13 @@ PIN_VEC_HARNESSES = {
     'vec_try_reuse_larger_buffer_local': '175689fa86d72be0e4aec146a8764ce539db7f8c58c087fc1d51c946aa697395',
 }
 PINS = {PROOFS: PIN_HARNESSES, VEC_PROOFS: PIN_VEC_HARNESSES}
+# sha256 of each compacted, comment-stripped macro_rules body of a harness-mapped macro site.
+PIN_MACROS = {
+    'src/boxed/owned.rs|box_unsize': '7132c1b88094bc32872effe46c655c3c54d96d6797a2a676e6839a977512949f',
+    'src/boxed/pinned.rs|pin_box_unsize': 'b2fc80315eeac13786b210cd85d1fbfdcd0d6ff8682ae7b81cb249a11a5ef0da',
+    'src/boxed/traits.rs|downcast': '19f38ecb346f358ab6bfc7dfa3f61ce177a9aeab3c007032977c0aa265190389',
+    'src/boxed/traits.rs|error_downcast': '31d7547948c9ef5b7193d3173723cda47900278de99b1caf9c5d470dcf3ab55f',
+}
 # sha256 of each compacted body (inventory body rows) of a pinned function.
 PIN_BODIES = {
     'src/boxed.rs|AllocationGuard|drop': 'f0ae92654386f4a7558f397545137b9bf4f6a948be5152172e7411dd16e3ef54',
@@ -1168,7 +1267,8 @@ def main():
     if args.print_pins:
         from caller_bindings import inventory
         rows = inventory(ROOT, ROOT / 'target/verification/charge-closure')
-        print(json.dumps(dict(harnesses={f: {n: i['sha'] for n, i in proof_items(ROOT, f)[1].items()} for f in PROOF_FILES},
+        print(json.dumps(dict(macros={s['file'] + '|' + s['function']: s['body'] for s in charge_sites(ROOT, rows) if s['kind'] == 'macro'},
+                              harnesses={f: {n: i['sha'] for n, i in proof_items(ROOT, f)[1].items()} for f in PROOF_FILES},
                               bodies={'|'.join(k): v[0] if len(v) == 1 else sorted(v) for k, v in sorted(bodies(rows).items())
                                       if k in {(x[2], x[3], x[4]) for x, e in SITES.items() if e['disposition'] == 'harness'} | set(CHARGE_ROWS)}),
                          indent=1))

@@ -454,21 +454,38 @@ fn str_from_std_string<const C: usize>(budget: &MemoryBudget) {
 
 // try_from_fallible_chars_in and try_from_fallible_texts_in (Buffer, then
 // from_utf8_unchecked).
-fn str_from_chars(budget: &MemoryBudget) {
+// Returns whether the text was collected (false: refused, ledger unchanged).
+fn str_from_chars<const N: usize>(budget: &MemoryBudget, source: [char; N], bytes: usize) -> bool {
     let ledger = Accounting::Local(budget);
     let before = committed(ledger);
-    // One char ran CBMC out of memory; the empty source is the case kept.
-    let source = crate::iter::from_std(core::iter::empty::<char>());
-    match Box::<str, _>::try_from_fallible_chars_in(source, Budget::Limited(budget)) {
+    let collected = match Box::<str, _>::try_from_fallible_chars_in(
+        crate::iter::from_std(source),
+        Budget::Limited(budget),
+    ) {
         Ok(text) => {
-            kani::cover!(true, "collected");
-            assert!(text.len() == 0);
+            assert!(text.len() == bytes);
             charged(&text, ledger, before);
             drop(text);
+            true
         }
-        Err(_) => assert!(committed(ledger) == before),
-    }
+        Err(_) => {
+            assert!(committed(ledger) == before);
+            false
+        }
+    };
     assert!(committed(ledger) == before);
+    collected
+}
+
+// A ledger of a fixed limit after a fixed prior retained charge. The chars
+// collector ran CBMC out of memory over an arbitrary (and an arbitrary u8)
+// limit, so its harness lists concrete ledger states instead.
+fn fixed(limit: usize, prior: usize) -> MemoryBudget {
+    let ledger = MemoryBudget::new(limit);
+    if let Ok(r) = ledger.reserve(prior) {
+        r.commit().retain();
+    }
+    ledger
 }
 
 fn str_from_texts(budget: &MemoryBudget) {
@@ -676,6 +693,132 @@ fn string_conversions(budget: &MemoryBudget) {
         }
     }
     assert!(committed(ledger) == before);
+}
+
+// box_unsize: expansions written here (u64 to dyn Any, [T; N] to [T]) and the
+// library's own expansion in into_slice; the charge stays with the owner.
+fn unsize<T: kani::Arbitrary + core::any::Any>(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), Budget::Limited(budget)) {
+        let erased = crate::box_unsize!(owner => dyn core::any::Any);
+        kani::cover!(true, "erased");
+        charged(&erased, ledger, before);
+        assert!(Box::allocation_layout(&erased).size() == size_of::<T>());
+        drop(erased);
+    }
+    if let Ok(owner) = Box::try_new_in(kani::any::<[T; 2]>(), Budget::Limited(budget)) {
+        let slice = crate::box_unsize!(owner => [T]);
+        assert!(slice.len() == 2);
+        charged(&slice, ledger, before);
+        drop(slice);
+    }
+    if let Ok(owner) = Box::try_new_in(kani::any::<[T; 2]>(), Budget::Limited(budget)) {
+        let slice = owner.into_slice();
+        assert!(slice.len() == 2);
+        charged(&slice, ledger, before);
+        drop(slice);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// pin_box_unsize: a pinned [T; 2] to a pinned [T], then back to the Box.
+fn pin_unsize<T: kani::Arbitrary + Unpin>(budget: &MemoryBudget) {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<[T; 2]>(), Budget::Limited(budget)) {
+        let pinned = Box::into_pin(owner);
+        let pinned = crate::pin_box_unsize!(pinned => [T]);
+        let owner = pinned.into_inner();
+        kani::cover!(owner.len() == 2, "repinned");
+        charged(&owner, ledger, before);
+        drop(owner);
+    }
+    assert!(committed(ledger) == before);
+}
+
+// downcast (the three in-library expansions: dyn Any, + Send, + Send + Sync):
+// a refused downcast returns the owner with its charge, an accepted one moves
+// the charge to the concrete owner.
+macro_rules! downcast_case {
+    ($budget:expr, $($bounds:tt)*) => {{
+        let ledger = Accounting::Local($budget);
+        let before = committed(ledger);
+        if let Ok(owner) = Box::try_new_in(kani::any::<u64>(), Budget::Limited($budget)) {
+            let erased = crate::box_unsize!(owner => dyn core::any::Any $($bounds)*);
+            let refused = erased.downcast::<u32>();
+            assert!(refused.is_err());
+            if let Err(erased) = refused {
+                charged(&erased, ledger, before);
+                let accepted = erased.downcast::<u64>();
+                assert!(accepted.is_ok());
+                if let Ok(owner) = accepted {
+                    kani::cover!(true, "downcast");
+                    charged(&owner, ledger, before);
+                    drop(owner);
+                }
+            }
+        }
+        assert!(committed(ledger) == before);
+    }};
+}
+
+fn downcast_any(budget: &MemoryBudget) {
+    downcast_case!(budget,);
+    downcast_case!(budget, + Send);
+    downcast_case!(budget, + Send + Sync);
+}
+
+#[derive(Debug)]
+struct Fault(u64);
+impl core::fmt::Display for Fault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("fault")
+    }
+}
+impl core::error::Error for Fault {}
+#[derive(Debug)]
+struct Other;
+impl core::fmt::Display for Other {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("other")
+    }
+}
+impl core::error::Error for Other {}
+
+// error_downcast (the three in-library expansions): try_from_error_in (its own
+// box_unsize expansion) and downcast, refused and accepted.
+macro_rules! error_case {
+    ($budget:expr, $($bounds:tt)*) => {{
+        let ledger = Accounting::Local($budget);
+        let before = committed(ledger);
+        let built = Box::<dyn core::error::Error $($bounds)*, _>::try_from_error_in(
+            Fault(kani::any()),
+            Budget::Limited($budget),
+        );
+        if let Ok(erased) = built {
+            charged(&erased, ledger, before);
+            let refused = erased.downcast::<Other>();
+            assert!(refused.is_err());
+            if let Err(erased) = refused {
+                charged(&erased, ledger, before);
+                let accepted = erased.downcast::<Fault>();
+                assert!(accepted.is_ok());
+                if let Ok(owner) = accepted {
+                    kani::cover!(true, "error downcast");
+                    charged(&owner, ledger, before);
+                    drop(owner);
+                }
+            }
+        }
+        assert!(committed(ledger) == before);
+    }};
+}
+
+fn downcast_error(budget: &MemoryBudget) {
+    error_case!(budget,);
+    error_case!(budget, + Send);
+    error_case!(budget, + Send + Sync);
 }
 
 #[cfg(feature = "std")]
@@ -1091,8 +1234,24 @@ fn box_str_from_std_string_local() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn box_str_from_chars_local() {
-    let ledger = local();
-    str_from_chars(&ledger);
+    // One char at (limit, prior charge) = (16, 0). Adding a second, refusing
+    // ledger state ((16, 16), or (16, 15) and (0, 0)) ran CBMC out of memory.
+    let ledger = fixed(16, 0);
+    let collected = str_from_chars(&ledger, ['a'], 1);
+    kani::cover!(collected, "collected");
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_str_from_two_chars_local() {
+    // 'a' then U+00E9 (3 bytes, through the growth path) at (16, 0) and (16, 14)
+    // (the first byte is admitted, the growth to 3 bytes is refused).
+    let ledger = fixed(16, 0);
+    let collected = str_from_chars(&ledger, ['a', '\u{e9}'], 3);
+    kani::cover!(collected, "collected");
+    let ledger = fixed(16, 14);
+    let collected = str_from_chars(&ledger, ['a', '\u{e9}'], 3);
+    kani::cover!(!collected, "refused");
 }
 
 #[kani::proof]
@@ -1183,4 +1342,37 @@ fn box_path_try_clone_from_local() {
 fn box_string_conversions_local() {
     let ledger = local();
     string_conversions(&ledger);
+}
+
+// The macro bodies.
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_unsize_local() {
+    let ledger = local();
+    unsize::<()>(&ledger);
+    let ledger = local();
+    unsize::<u64>(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_pin_unsize_local() {
+    let ledger = local();
+    pin_unsize::<()>(&ledger);
+    let ledger = local();
+    pin_unsize::<u64>(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_downcast_local() {
+    let ledger = local();
+    downcast_any(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_error_downcast_local() {
+    let ledger = local();
+    downcast_error(&ledger);
 }

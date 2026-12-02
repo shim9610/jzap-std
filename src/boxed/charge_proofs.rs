@@ -737,6 +737,45 @@ fn pin_unsize<T: kani::Arbitrary + Unpin>(budget: &MemoryBudget) {
     assert!(committed(ledger) == before);
 }
 
+// Pinned (step 6 row bindings): into_pin keeps the Box's charge, as_ref and
+// as_mut lend the value in place, into_inner returns the same owner, and a
+// dropped Pinned releases exactly the allocation.
+fn pinned<T: kani::Arbitrary + Unpin, P: AllocationPolicy>(policy: P, ledger: Accounting<'_>) {
+    let before = committed(ledger);
+    if let Ok(owner) = Box::try_new_in(kani::any::<T>(), policy) {
+        let mut pinned = Box::into_pin(owner);
+        let _shared = pinned.as_ref();
+        assert!(committed(ledger) == before + size_of::<T>());
+        let _unique = pinned.as_mut();
+        assert!(committed(ledger) == before + size_of::<T>());
+        if kani::any() {
+            let owner = pinned.into_inner();
+            kani::cover!(true, "pinned and returned");
+            charged(&owner, ledger, before);
+            drop(owner);
+        } else {
+            kani::cover!(true, "pinned and dropped");
+            drop(pinned);
+        }
+    }
+    assert!(committed(ledger) == before);
+}
+
+// Pinned<T> (Unmetered): into_std and from_std move the handle only; the owner
+// names no ledger before and after.
+fn pinned_std<T: kani::Arbitrary + Unpin>() {
+    if let Ok(owner) = Box::try_new(kani::any::<T>()) {
+        uncharged(&owner);
+        let pinned = Box::into_pin(owner);
+        let std = pinned.into_std();
+        let pinned = Pinned::from_std(std);
+        let _shared = pinned.as_ref();
+        let owner = pinned.into_inner();
+        uncharged(&owner);
+        kani::cover!(true, "through std");
+    }
+}
+
 // downcast (the three in-library expansions: dyn Any, + Send, + Send + Sync):
 // a refused downcast returns the owner with its charge, an accepted one moves
 // the charge to the concrete owner.
@@ -1361,6 +1400,22 @@ fn box_pin_unsize_local() {
     pin_unsize::<()>(&ledger);
     let ledger = local();
     pin_unsize::<u64>(&ledger);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_pinned_local() {
+    let ledger = local();
+    pinned::<(), _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+    let ledger = local();
+    pinned::<u64, _>(Budget::Limited(&ledger), Accounting::Local(&ledger));
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn box_pinned_unmetered_std() {
+    pinned_std::<()>();
+    pinned_std::<u64>();
 }
 
 #[kani::proof]

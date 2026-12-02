@@ -1829,6 +1829,72 @@ class LedgerBasisTests(unittest.TestCase):
         finally:
             cc.SITES.clear();cc.SITES.update(saved)
 
+    def test_step6_row_bindings(self):
+        """Step 6 row bindings (owner approval of 2026-12-02): trust-boundary credit rows in the public
+        unsafe constructors, the Pinned functions and the Drop-local Allocation release."""
+        import charge_closure as cc, policy_spec
+        ps=self.ps
+        cell=ps.ROW_KANI['src/budget/ledger_cell.rs']
+        base={ps.CHARGE_CHECKED,*ps.OWNERSHIP_TARGETS,*ps.REFINEMENT_FACTS,*('kani:'+h for h in cell['harnesses']),'kani-control:'+cell['control'],
+              *('kani:'+h for h in policy_spec.harness_names()),'kani-control:'+policy_spec.CONTROL,
+              *('kani:'+h for h in cc.harness_names()),*('kani-control:'+c for c in cc.CONTROLS),*cc.CONTRACTS}
+        marks={ps.TRUST_DOC+f+'|'+n for f,n in cc.stated_safety_clauses(ROOT)}
+        self.assertEqual(sorted(marks),['trust-doc:src/boxed/owned.rs|from_raw','trust-doc:src/boxed/owned.rs|from_raw_parts',
+                                        'trust-doc:src/string/convert.rs|from_raw_parts','trust-doc:src/vec/ownership.rs|from_raw_parts'])
+        self.assertEqual(ps.check_trusted_rows(ROOT),{('src/boxed/owned.rs','Box','from_raw_parts'):'public-unsafe-caller',
+                                                     ('src/vec/ownership.rs','Vec','from_raw_parts'):'public-unsafe-caller'})
+        box_raw=dict(file='src/boxed/owned.rs',context='Box < T , P >',function='from_raw_parts')
+        vec_raw=dict(file='src/vec/ownership.rs',context='Vec < T , P , L >',function='from_raw_parts')
+        from_raw=dict(file='src/boxed/owned.rs',context='Box < T >',function='from_raw')
+        # Trust-boundary now, without the group: only with the clause marked stated.
+        for row in (box_raw,vec_raw):
+            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,row),ps.TRUSTED)
+            self.assertEqual(ps.disposition('transferred_credit',base,None,row),ps.STATED_NOT_PROVED)
+            self.assertEqual(ps.disposition('transferred_credit',(base|marks)-{'transferred_credit'},None,row),ps.UNPROVED)
+        self.assertEqual(ps.disposition('transferred_credit',base|marks,None,from_raw),ps.STATED_NOT_PROVED)
+        self.assertEqual(sorted(r['name'] for r in cc.trust_row_controls(ROOT)),
+                         ['trust-row-other-contract','trust-row-unlisted-function','trust-row-without-box-clause','trust-row-without-vec-clause'])
+        # A changed body, an item outside the fixed list or a function without a TRUST_DOCS clause is refused.
+        key=('src/boxed/owned.rs','Box','from_raw_parts')
+        with self.assertRaises(AssertionError):
+            ps.check_trusted_rows(ROOT,text={**ps.TRUST_ROW_TEXT,key:dict(ps.TRUST_ROW_TEXT[key],text=ps.TRUST_ROW_TEXT[key]['text'].replace('policy,marker','policy:policy,marker'))})
+        with self.assertRaises(AssertionError):
+            ps.check_trusted_rows(ROOT,rows={**ps.TRUST_BOUNDARY_ROWS,key:'core-semantics'})
+        with self.assertRaises(AssertionError):
+            ps.check_trusted_rows(ROOT,rows={**ps.TRUST_BOUNDARY_ROWS,('src/boxed/owned.rs','Box','into_raw_parts'):'public-unsafe-caller'},
+                                  text={**ps.TRUST_ROW_TEXT,('src/boxed/owned.rs','Box','into_raw_parts'):dict(contracts=('transferred_credit',),text='pubfninto_raw_parts(')})
+        # The Pinned rows and the Drop-local Allocation release are consume rows of group owners.
+        pinned=[dict(file='src/boxed/pinned.rs',context='Box < T , P >',function='into_pin'),
+                dict(file='src/boxed/pinned.rs',context='Pinned < T , P >',function='as_ref'),
+                dict(file='src/boxed/pinned.rs',context='Pinned < T , P >',function='as_mut'),
+                dict(file='src/boxed/pinned.rs',context='Pinned < T >',function='into_std'),
+                dict(file='src/boxed/pinned.rs',context='Pinned < T >',function='from_std')]
+        release=dict(file='src/vec.rs',context="Allocation < '_ >",function='drop')
+        self.assertEqual(cc.CHARGE_ROWS[('src/vec.rs','Allocation','drop')],('consume','Allocation',cc.VEC_DROP))
+        for row in pinned+[release]:
+            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,row),ps.STATED_NOT_PROVED,row)
+        # Wrong keys: the VecDeque's own Allocation, another function of the struct, another file.
+        wrong=[dict(release,file='src/deque.rs'),dict(release,function='new'),dict(release,file='src/vec/ownership.rs'),
+               dict(release,context="AllocationGuard < '_ >"),dict(pinned[0],context='Vec < T , P , L >')]
+        saved=dict(cc.SITES)
+        try:
+            for k,e in saved.items():
+                if k[0] in cc.GROUP and e['disposition'] in ('open','excluded'):cc.SITES[k]=cc.h(*cc.NEW)
+            for row in pinned:
+                self.assertEqual(ps.disposition('transferred_credit',base|marks,None,row),ps.OWNERSHIP_TRUST,row)
+            self.assertEqual(ps.disposition('released_credit',base|marks,None,release),ps.OWNERSHIP_TRUST)
+            for row in wrong:
+                self.assertEqual(ps.disposition('released_credit',base|marks,None,row),ps.STATED_NOT_PROVED,row)
+            # Each new harness is required.
+            self.assertEqual(ps.disposition('transferred_credit',(base|marks)-{'kani:'+cc.H+cc.PINNED[0]},None,pinned[1]),ps.STATED_NOT_PROVED)
+            self.assertEqual(ps.disposition('transferred_credit',(base|marks)-{'kani:'+cc.H+cc.PINNED_STD[0]},None,pinned[4]),ps.STATED_NOT_PROVED)
+            self.assertEqual(ps.disposition('released_credit',(base|marks)-{'kani:'+cc.VEC_DROP[1]},None,release),ps.STATED_NOT_PROVED)
+            # The trust-boundary rows do not change with the group.
+            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,box_raw),ps.TRUSTED)
+            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,from_raw),ps.STATED_NOT_PROVED)
+        finally:
+            cc.SITES.clear();cc.SITES.update(saved)
+
     def test_ledger_refinement_pin_refuses_each_defect(self):
         """The owner-credit refinement predicates are the projection's clauses; each defect is refused."""
         import ledger_refinement as lr, premise_status as ps

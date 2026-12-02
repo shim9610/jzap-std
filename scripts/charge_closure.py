@@ -213,6 +213,9 @@ DQ_INTO_VEC = DQ_ROUND
 DQ_DROP = (Q + 'deque_new_in_local', Q + 'deque_grow_unwrapped_fixed', Q + 'deque_shrink_fixed')
 UNSIZE = ('box_unsize_local',)
 PIN_UNSIZE = ('box_pin_unsize_local',)
+# Step 6 row bindings: the Pinned functions.
+PINNED = ('box_pinned_local',)
+PINNED_STD = ('box_pinned_unmetered_std',)
 DOWNCAST = ('box_downcast_local',)
 ERROR_DOWNCAST = ('box_error_downcast_local',)
 # The text each harness of a macro site must reach (its own item, or a proof-file
@@ -515,6 +518,17 @@ CHARGE_ROWS = {
     ('src/boxed/pinned.rs', '', 'pin_box_unsize'): ('consume', 'Box', PIN_UNSIZE),
     ('src/boxed/traits.rs', '', 'downcast'): ('consume', 'Box', DOWNCAST),
     ('src/boxed/traits.rs', '', 'error_downcast'): ('consume', 'Box', ERROR_DOWNCAST),
+    # Step 6 row bindings (owner approval of 2026-12-02). The Pinned functions
+    # move or lend the charge of an existing Box (the only field of Pinned).
+    ('src/boxed/pinned.rs', 'Box', 'into_pin'): ('consume', 'Box', PINNED),
+    ('src/boxed/pinned.rs', 'Pinned', 'as_ref'): ('consume', 'Box', PINNED),
+    ('src/boxed/pinned.rs', 'Pinned', 'as_mut'): ('consume', 'Box', PINNED),
+    ('src/boxed/pinned.rs', 'Pinned', 'into_std'): ('consume', 'Box', PINNED_STD),
+    ('src/boxed/pinned.rs', 'Pinned', 'from_std'): ('consume', 'Box', PINNED_STD),
+    # The release in Vec::drop is in the Drop impl of the Drop-local struct
+    # `Allocation`, so its rows have the context `Allocation`, not `Vec`. Its
+    # owner is the closure owner `Allocation` (built only by Vec::drop).
+    ('src/vec.rs', 'Allocation', 'drop'): ('consume', 'Allocation', VEC_DROP),
 }
 # Instantiations of the harnesses, as listed with each row.
 INSTANTIATIONS = {
@@ -553,6 +567,8 @@ INSTANTIATIONS = {
     'box_str_from_texts_local': 'one chunk "ab" (a 2-byte charge; two chunks ran CBMC out of memory); P = Budget::Limited',
     'box_unsize_local': 'T = () and u64: T to dyn Any, [T; 2] to [T] (written here), and into_slice (the library expansion)',
     'box_pin_unsize_local': 'T = () and u64: a pinned [T; 2] to a pinned [T], then Pinned::into_inner',
+    'box_pinned_local': 'T = () and u64: into_pin, as_ref, as_mut, then into_inner or a dropped Pinned; P = Budget::Limited',
+    'box_pinned_unmetered_std': 'T = () and u64: into_pin, into_std, from_std, as_ref, into_inner; P = Unmetered (no ledger)',
     'box_downcast_local': 'u64 behind dyn Any, dyn Any + Send, dyn Any + Send + Sync (the three library expansions); '
                           'refused (u32) and accepted (u64)',
     'box_error_downcast_local': 'a harness-local Error type Fault(u64) through try_from_error_in for dyn Error, + Send, '
@@ -1043,24 +1059,83 @@ def closure_controls():
     return results
 
 
+def safety_clause(root, file, name):
+    """The `# Safety` section of the `pub unsafe fn name` of `file` states the TRUST_DOCS clause.
+    Raises when the fn is missing, duplicated or not a public unsafe fn."""
+    clause = TRUST_DOCS[(file, name)]
+    lines = (Path(root) / file).read_text().splitlines()
+    heads = [i for i, line in enumerate(lines) if re.match(r'\s*pub unsafe fn ' + re.escape(name) + r'\s*[(<]', line)]
+    assert len(heads) == 1, ('public unsafe fn of a trust site missing or duplicated', file, name)
+    i = heads[0] - 1
+    while i >= 0 and lines[i].strip().startswith('#['):
+        i -= 1
+    doc = []
+    while i >= 0 and lines[i].strip().startswith('///'):
+        doc.insert(0, lines[i].strip()[3:].strip())
+        i -= 1
+    if '# Safety' not in doc:
+        return False
+    return clause in ' '.join(doc[doc.index('# Safety') + 1:])
+
+
+def stated_safety_clauses(root):
+    """The TRUST_DOCS functions whose `# Safety` section states the clause on this source.
+    The certificate marks each as verified (premise_status.TRUST_DOC); a row bound to the
+    trust-boundary item public-unsafe-caller needs the mark of its function (step 6 row
+    bindings, owner approval of 2026-12-02)."""
+    return sorted(key for key in TRUST_DOCS if safety_clause(root, *key))
+
+
 def safety_docs(root):
     """Each trust site's function is a `pub unsafe fn` whose `# Safety` section states its pinned clause."""
     used = {e['doc'] for e in SITES.values() if e['disposition'] == 'trust'}
     assert used == set(TRUST_DOCS), ('trust document set changed', sorted(used ^ set(TRUST_DOCS)))
-    for (file, name), clause in TRUST_DOCS.items():
-        lines = (Path(root) / file).read_text().splitlines()
-        heads = [i for i, line in enumerate(lines) if re.match(r'\s*pub unsafe fn ' + re.escape(name) + r'\s*[(<]', line)]
-        assert len(heads) == 1, ('public unsafe fn of a trust site missing or duplicated', file, name)
-        i = heads[0] - 1
-        while i >= 0 and lines[i].strip().startswith('#['):
-            i -= 1
-        doc = []
-        while i >= 0 and lines[i].strip().startswith('///'):
-            doc.insert(0, lines[i].strip()[3:].strip())
-            i -= 1
-        assert '# Safety' in doc, ('trust site without a # Safety section', file, name)
-        text = ' '.join(doc[doc.index('# Safety') + 1:])
-        assert clause in text, ('the # Safety section does not state the charge requirement', file, name)
+    for file, name in TRUST_DOCS:
+        assert safety_clause(root, file, name), ('the # Safety section does not state the charge requirement', file, name)
+
+
+def trust_row_controls(root=ROOT):
+    """A trust-boundary credit row (premise_status.TRUST_BOUNDARY_ROWS) returns to stated
+    when its function's `# Safety` section no longer states the TRUST_DOCS clause, and a
+    row outside the listed functions is never trust-boundary."""
+    import premise_status as ps
+    root = Path(root)
+    results = []
+    site = dict(file='src/boxed/owned.rs', context='Box < T , P >', function='from_raw_parts')
+    vec_site = dict(file='src/vec/ownership.rs', context='Vec < T , P , L >', function='from_raw_parts')
+    base = {'transferred_credit'}
+    marks = {ps.TRUST_DOC + f + '|' + n for f, n in stated_safety_clauses(root)}
+    assert ps.disposition('transferred_credit', base | marks, None, site) == ps.TRUSTED, 'trust row not bound on the source'
+    assert ps.disposition('transferred_credit', base | marks, None, vec_site) == ps.TRUSTED, 'trust row not bound on the source'
+    for name, file, old, new, row in (
+            ('trust-row-without-box-clause', 'src/boxed/owned.rs',
+             '/// Its metadata must be valid. `policy` must own the existing charge for the\n',
+             '/// Its metadata must be valid. `policy` must hold the storage for the\n', site),
+            ('trust-row-without-vec-clause', 'src/vec/ownership.rs',
+             '    /// The budget of `policy` must already hold a charge of exactly\n',
+             '    /// The budget of `policy` must already hold storage for\n', vec_site)):
+        with tempfile.TemporaryDirectory(prefix='jzap-trust-row-') as tmp:
+            work = Path(tmp)
+            shutil.copytree(root / 'src', work / 'src')
+            path = work / file
+            text = path.read_text()
+            assert text.count(old) == 1, ('control anchor requires review', name)
+            path.write_text(text.replace(old, new))
+            marks = {ps.TRUST_DOC + f + '|' + n for f, n in stated_safety_clauses(work)}
+            got = ps.disposition('transferred_credit', base | marks, None, row)
+            assert got == ps.STATED_NOT_PROVED, ('trust row control not refused', name, got)
+            results.append(dict(name=name, refused=True, disposition=got))
+    # Not listed: from_raw (its policy literal is library code), and a credit row
+    # of another contract inside a listed function.
+    marks = {ps.TRUST_DOC + f + '|' + n for f, n in stated_safety_clauses(root)}
+    for name, contract, row in (
+            ('trust-row-unlisted-function', 'transferred_credit',
+             dict(file='src/boxed/owned.rs', context='Box < T >', function='from_raw')),
+            ('trust-row-other-contract', 'released_credit', site)):
+        got = ps.disposition(contract, base | {contract} | marks, None, row)
+        assert got != ps.TRUSTED, ('trust row control not refused', name, got)
+        results.append(dict(name=name, refused=True, disposition=got))
+    return results
 
 
 def controls(root=ROOT, out=None):
@@ -1164,6 +1239,8 @@ PIN_HARNESSES = {
     'box_os_string_and_path_buf_local': '1990430fd5976aab8124593a13d798624db604a954528c1101db9a89c8ed4a00',
     'box_path_try_clone_from_local': '62cc9b903579a01fa3d2016be14c0d8a0145a067f49f38bcf68aa18ba95ce8be',
     'box_pin_unsize_local': '7568ef59958ed2bc38c3259d90c3d7d440d0daa77364eb65b0a0965f5a6826b9',
+    'box_pinned_local': '5ad40293fb46a9692d1c85b524c1011d1ac29b8e1d7a965e3259ef3f63d7255f',
+    'box_pinned_unmetered_std': '50c9212de39519f3319667ffb93bfe2fc6357d8aa97f8f01ec702956ae79de1f',
     'box_slice_empty_in_local': '8691acbd969974583b1675fde268e5d1c2033ca52b5ecf7b965487570b10ecea',
     'box_slice_into_iter_local': 'f48cfe1c03106a185201750ceb4666cef4326bd7d47817360e472a23d6ae5fd6',
     'box_slice_try_clone_from_local': '0402e6e9b4c8be0b88d62d67029b97e0e424a592daae4bc792bccdc6c6d13b2d',
@@ -1214,6 +1291,8 @@ PIN_HARNESSES = {
     'os_str_conversions': '3653e685e2f662ebda91ac8241f15a0342f11a46a6570cc35e3e23e751d18150',
     'os_string_and_path_buf': '2ec5f9a2151a186dbe7b880317c7c6e1ee12b442b5df6ce6f20b289e7591a431',
     'pin_unsize': '8f0afb167bb21834875d9d9a9cb224a0781a6715812365d5467b0c5ad358d3a0',
+    'pinned': 'd9bb599cab0cc98d5005d0f229ebb5f8fb717ad2746c90d0ee12ff8a2b6cd88b',
+    'pinned_std': 'f4349203dd8f785fc6f859f5a70b5264226114f404b54033bb79409896daf701',
     'replaced': 'dff2c1f1aa7bb877bb3ec6d1a5cec622b5a059a84bf3c1940e55b62621c7c803',
     'str_conversions': '8f3dd72543e076fe9e0647a1c75a044942edbb952109037d06359eab23b0dec1',
     'str_from_chars': 'c54de1b1ed0b3e0fde62d7eed430e6ce2a72fbdc39181514b0c951a6d59ec767',
@@ -1350,6 +1429,11 @@ PIN_BODIES = {
     'src/boxed/owned.rs|Box|try_new_uninit_in': '2c248c201e8cf583d2563eb6d50d18fa55359205613582f149def8a9a8441509',
     'src/boxed/owned.rs|Box|try_new_zeroed_in': 'b5f7f230bc1fa8188bbae737929c6c3bdf5fdf307bacb5c0e530c5e3c7d9269a',
     'src/boxed/owned.rs|Box|write': '11172d38ec8b257780ada25216b8acc0429ec31d1de056df24f20bca8216b313',
+    'src/boxed/pinned.rs|Box|into_pin': 'd06cdce2f495f3e3e6b7041b82e5bf38b0509f58cd6f9caf48752003cb0aa385',
+    'src/boxed/pinned.rs|Pinned|as_mut': '372f336dfd80e083148478b026b774656372c9902eea25191dd6ad82f0e77907',
+    'src/boxed/pinned.rs|Pinned|as_ref': '1f846e83c15121ee0345d0ccc361363a7900f996d32109c50735ea38fef45d1a',
+    'src/boxed/pinned.rs|Pinned|from_std': 'df856ad042a90114d77409d786abd09f4306fa176c7964b2f5485a5e43a0b359',
+    'src/boxed/pinned.rs|Pinned|into_std': '843bb4444fd81187a25be89883a27f5d8748e0bfed28e6fe38359146e5c2d75a',
     'src/boxed/slice.rs|Box|assume_init': 'a601c9b7fc9332a16dade5ccc4aaff261cc01cfcba16d8dc024957335072321e',
     'src/boxed/slice.rs|Box|empty_in': '18545077390ccb71e6d2a8c8b3a5e060d1180d652e8fe85ce4aa96da47cdfc29',
     'src/boxed/slice.rs|Box|into_iter': 'a80cb12f8784be24fe10650d48e90307201f76ed6bb678be0d44254a4faf963b',
@@ -1383,6 +1467,7 @@ PIN_BODIES = {
     'src/deque/traits.rs|VecDeque|clone_to': '25b3bb75170bab1ee8fd607626e6815f72bce98e27a1ca957851c54b9fdbbb37',
     'src/string/convert.rs|String|into_raw_parts': '906aa05febea7810e68cd735cdb7955e23256c9be6bcaaef6c91b89e1e94b068',
     'src/string/convert.rs|String|try_into_boxed_str': '39187861d38dfd78df7fc27ff5f2c3c9933bdeda8e48350469ebd17417d1eba5',
+    'src/vec.rs|Allocation|drop': '791be9ba0bcbbd508b7e1b4e81a335db41864461866463c204e2df6bc2440f7b',
     'src/vec.rs|Vec|drop': '272a6ca3ffed32b034f07a9d287945d8f36cec3d73cace39fafd956fc317876a',
     'src/vec.rs|Vec|empty': '661f54110e8184cdacb7ca786b4568bfee65a093f39cfc7e906c5eb78c2836cd',
     'src/vec.rs|Vec|new': '14eb62cd7806440734c363ed9e129f026441aeb4216b1586174d18c06e493869',
@@ -1427,6 +1512,9 @@ def main():
         group = closure_controls()
         print(f'{len(group)} group closure controls refused')
         done += group
+        rows = trust_row_controls()
+        print(f'{len(rows)} trust row controls refused')
+        done += rows
         (ROOT / 'target/verification/charge-closure/controls.json').write_text(json.dumps(done, indent=1) + '\n')
 
 

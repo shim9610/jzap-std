@@ -613,6 +613,11 @@ def main():
     from premise_status import CHARGE_CHECKED
     charge=charge_closure(ROOT,out/'charge-closure')
     verified|={CHARGE_CHECKED}
+    # Step 6 row bindings: a credit row of premise_status.TRUST_BOUNDARY_ROWS is
+    # trust-boundary only while its fn's # Safety section states the TRUST_DOCS clause.
+    from charge_closure import stated_safety_clauses
+    from premise_status import TRUST_DOC
+    verified|={TRUST_DOC+f+'|'+n for f,n in stated_safety_clauses(ROOT)}
     # The owner-credit contracts proved over the product local ledger: the
     # contract predicates of the direct target ledger-refinement are the
     # projection's clauses (the solver run is direct:ledger-refinement).

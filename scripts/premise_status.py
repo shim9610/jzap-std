@@ -28,7 +28,11 @@ are reported under their own names and counts, never as
   (plus ``call_requires``), or when a bound row is not in a function of the
   owner generic in its element type.
 - ``trust-boundary``: every bound row's premise is exactly one item of the
-  fixed list ``TRUST_BOUNDARY_ITEMS`` (docs/premise-proofs.md).
+  fixed list ``TRUST_BOUNDARY_ITEMS`` (docs/premise-proofs.md). A contract is
+  bound by ``TRUST_BOUNDARY``; since the step 6 row bindings (owner approval of
+  2026-12-02) a credit row inside a public unsafe fn is bound by
+  ``TRUST_BOUNDARY_ROWS``, only while that fn's ``# Safety`` section states its
+  ``scripts/charge_closure.TRUST_DOCS`` clause on the source.
 
 A further basis was approved by the owner on 2026-11-30 (issue #16, unit 2):
 
@@ -595,6 +599,44 @@ TRUST_BOUNDARY_ITEMS = {
 # requires the budget invariant), capacity_bytes (Capacity::from_validated_raw
 # is pub(crate), not a public unsafe contract).
 TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
+# Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
+# the four credit contracts inside a public unsafe fn whose premise is exactly
+# the charge promise of its caller, stated in the fn's # Safety section (the
+# clause of scripts/charge_closure.TRUST_DOCS). (file, impl, function) -> item.
+# A row is bound only while the clause is stated on the source: the certificate
+# adds TRUST_DOC + 'file|function' to the verified set for each function whose
+# clause scripts/charge_closure.stated_safety_clauses finds. Considered and left
+# stated: Box::from_raw (its premise also needs its own policy literal
+# `Unmetered` to name no ledger, which is library code, not the caller's promise).
+TRUST_BOUNDARY_ROWS = {
+    ('src/boxed/owned.rs', 'Box', 'from_raw_parts'): 'public-unsafe-caller',
+    ('src/vec/ownership.rs', 'Vec', 'from_raw_parts'): 'public-unsafe-caller',
+}
+TRUST_DOC = 'trust-doc:'
+# The pinned text of each such function (whitespace removed): the premise is the
+# caller's promise only for this body, which stores the caller's words unchanged.
+TRUST_ROW_TEXT = {
+    ('src/boxed/owned.rs', 'Box', 'from_raw_parts'): dict(
+        contracts=('transferred_credit',),
+        text='pubunsafefnfrom_raw_parts(ptr:NonNull<T>,policy:P)->Self{Self{ptr,policy,marker:PhantomData,}}'),
+    ('src/vec/ownership.rs', 'Vec', 'from_raw_parts'): dict(
+        contracts=('transferred_credit',),
+        text='pubunsafefnfrom_raw_parts(ptr:NonNull<T>,len:usize,capacity:usize,policy:P,limit:L,)->Self{Self{ptr,'
+             'len:Checked::new(len),cap:unsafe{crate::capacity::Capacity::from_validated_raw(capacity)},policy,limit,'
+             'marker:PhantomData,}}'),
+}
+
+
+def trust_row(contract, site, verified):
+    """TRUSTED for a credit row of TRUST_BOUNDARY_ROWS whose # Safety clause is marked stated, else None."""
+    if site is None:
+        return None
+    key = (site.get('file'), re.sub(r'\s+', '', site.get('context', '')).split('<')[0], site.get('function'))
+    if key not in TRUST_BOUNDARY_ROWS or contract not in TRUST_ROW_TEXT[key]['contracts']:
+        return None
+    return TRUSTED if TRUST_DOC + key[0] + '|' + key[2] in verified else None
+
+
 # Issue #16, unit 9 (rebinding approved by the owner on 2026-11-29): the pinned
 # text of each trust-boundary contract. `check_trusted` accepts a contract only
 # when its maintained requires is exactly the listed conjuncts (one, naming the
@@ -636,7 +678,29 @@ def check_trusted(root, rows=(), table=None):
         context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
         assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
             ('trust-boundary row outside its public unsafe fn', contract, site)
+    check_trusted_rows(root)
     return {name: TRUST_BOUNDARY[name] for name in table}
+
+
+def check_trusted_rows(root, rows=None, text=None):
+    """Refuse a TRUST_BOUNDARY_ROWS entry unless its item is in the fixed list, its function
+    is a TRUST_DOCS public unsafe fn with exactly the pinned text, and its contracts are credit
+    contracts. Returns key -> item."""
+    import charge_closure as cc
+    import local_acceptance
+    rows = TRUST_BOUNDARY_ROWS if rows is None else rows
+    text = TRUST_ROW_TEXT if text is None else text
+    assert set(rows) == set(text), ('trust-boundary row without a pinned text', sorted(set(rows) ^ set(text)))
+    for key, item in rows.items():
+        file, _, name = key
+        assert item in TRUST_BOUNDARY_ITEMS, ('trust-boundary item outside the fixed list', key)
+        assert item == 'public-unsafe-caller' and (file, name) in cc.TRUST_DOCS, ('trust-boundary row without a TRUST_DOCS clause', key)
+        assert set(text[key]['contracts']) <= set(cc.CONTRACTS), ('trust-boundary row of a non-credit contract', key)
+        pinned = text[key]['text']
+        assert pinned.startswith('pubunsafefn' + name + '('), ('not a public unsafe fn', key)
+        source = local_acceptance.compact((Path(root) / file).read_text())
+        assert source.count(pinned) == 1, ('trust-boundary row function changed', key)
+    return dict(rows)
 
 # The owner invariants in the words of the maintained functions, and the
 # instantiations at which scripts/owner_closure.py closes them.
@@ -994,6 +1058,8 @@ def disposition(contract, verified, closure=None, site=None):
         return METHOD_KANI
     if basis == RELAXED:
         return RELAXED
+    if basis is None and trust_row(contract, site, verified):
+        return TRUSTED
     owned = charge_basis(contract, site, verified) if basis is None else None
     if owned:
         return owned

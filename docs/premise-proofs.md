@@ -7708,3 +7708,112 @@ Runs that are not counted:
   `src/deque.rs` review pin, as described above;
 - a `verify_deque.py` run without `--kani` on the moved draft. It passed, but
   with `complete` false.
+
+#### Step 6 follow-ups (owner approval of 2026-12-02)
+
+The owner approved two follow-ups:
+
+- **A.** Split the `VecDeque::try_clone_from` exchange with Kani verified
+  function contracts. A contract may replace a call only through
+  `#[kani::proof_for_contract]` and `#[kani::stub_verified]`.
+- **B.** Investigate a Kani-evaluable form of the check in
+  `control_from_value`. This is an investigation only, with no product change.
+
+No product file, pin or harness changed in this follow-up, so the closure
+table, the group's blocking list and the certificate counts are as at the end
+of step 6. The blocking list is still `Strong::try_from_box_with` and the
+`VecDeque::try_clone_from` exchange. The group is not closed, and the counts
+are still 42 / 0 / 919 / 1,196.
+
+**A. Stopped at the first constraint.** The contract has to be an attribute
+on `clone_to` in `src/deque/traits.rs`. `scripts/verify_deque.py` pins that
+file whole, by sha256, as its reviewed caller/ownership correspondence.
+
+I copied the deque sources to a disposable directory and added a single
+`#[cfg_attr(kani, kani::ensures(..))]` line to `clone_to`. `verify_deque.bindings`
+then refused: "VecDeque caller/ownership correspondence requires review". As
+instructed, the work stopped there, and the pin was not edited.
+
+A second obstacle was measured in a standalone probe crate, outside the
+repository. Its function `make() -> Vec<u8>` has an `ensures`; it has a
+`proof_for_contract` harness and a harness with `stub_verified(make)`. Kani
+refused to compile the stub use: "`std::vec::Vec<u8>` doesn't implement
+`kani::Arbitrary` ... The return type must also implement the Arbitrary trait
+if you are checking recursion or using verified stub", and "All objects in the
+modifies clause must implement the Arbitrary".
+
+The same requirement applies to every candidate piece. All of them return or
+modify an owner that holds a heap allocation and a policy borrowing the
+ledger:
+
+- `clone_to` returns `Result<VecDeque<T, P, L>, Error>` and charges the ledger;
+- `Vec::try_extend_cloned` modifies `&mut Vec<T, P, L>` and the ledger;
+- `into_vec` and `from_vec` move the owner.
+
+A verified stub would have to produce these values, the ledger among them,
+from `kani::Arbitrary`. The charge facts would then be assumed of an arbitrary
+value, not established. This was observed in the probe; no `Arbitrary`
+implementation for these owners was attempted. The exchange site stays
+`open`.
+
+**B. `control_from_value` (`src/shared/convert.rs`).** The original check is:
+
+- `original` is the source pointer, with the source's metadata, moved to the
+  address `base ^ 1`;
+- `result` is that pointer with its first pointer-sized word overwritten by
+  `base`.
+
+It then refuses unless two conditions hold:
+
+1. `result.addr() == base.addr()`: the first word is the data address.
+2. `ptr::eq(result.with_addr(original.addr()), original)`: after the address
+   is restored, `ptr::eq` compares address and metadata (the slice length, or
+   the vtable address for `dyn`), so the write left the metadata unchanged.
+   For a sized `T` the pointer is thin, and condition 2 always holds.
+
+Under Kani, condition 2 is always false: the pointer made by `with_addr` keeps
+the new allocation's object (step 5, follow-up 3).
+
+The candidate keeps condition 1. In place of condition 2, it compares every
+representation word after the first word of `result` and `original`, read as
+`usize`: `for i in 1..words`, where `words` is the size of the pointer in
+words. Under the pinned data-first ABI, those words are exactly the metadata:
+none for a thin pointer, one `usize` for a slice or `str`, and one vtable
+pointer for `dyn`. Comparing their bits equals `ptr::eq`'s metadata
+comparison, and the address part of `ptr::eq` is equal by construction. Under
+a metadata-first layout, condition 1 fails first (the data word still holds
+`base ^ 1`), in both forms.
+
+In a disposable copy with the candidate, Kani reaches the success branch of
+`try_from_box_with`, including the release of the Box's charge, and the ledger
+checks hold:
+
+- `Rc<u64>` and `Rc<[u64]>` over a fixed ledger of limit 4096: 2 of 2 covers
+  satisfied;
+- `Rc<u64>` over the arbitrary local ledger: 1 of 1 cover satisfied.
+
+**Machine code: not identical.** I built a release probe binary (v0 mangling)
+against `09108f5` and against the copy with the candidate. It instantiates
+`try_from_box_with` for `Rc<u64>`, `Arc<u64>`, `Rc<[u64]>`, `Arc<str>`,
+`Arc<dyn Any + Send + Sync>` and `Rc<dyn Any>`.
+
+`codegen_diff.py` reports 531 functions the same and 6 different:
+
+| Probe | Instructions before | After |
+| --- | ---: | ---: |
+| `probe_rc_sized` | 86 | 61 |
+| `probe_arc_sized` | 72 | 48 |
+| `probe_rc_slice` | 86 | 79 |
+| `probe_arc_str` | 98 | 75 |
+| `probe_rc_dyn` | 70 | 110 |
+| `probe_arc_dyn` | 69 | 109 |
+
+In the base build, the original check is not folded away for a sized `T`: the
+code keeps a constant `mov $0x1,%al; test %al,%al; jne` and the `Error::Layout`
+path. The candidate removes them. For `dyn`, the base build calls an outlined
+`Strong<dyn Any, LocalCount>::try_from_box_with` (93 instructions), which the
+candidate build inlines into the probe.
+
+Both probe binaries converted all 6 values and left the ledger at 0. No
+product change was applied or committed; the candidate exists only in the
+disposable copy under the session scratchpad.

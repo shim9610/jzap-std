@@ -7454,3 +7454,257 @@ product files and `tools/direct-verus`) did not change; the summary used for
 the counts is the fresh run from the step 5 checks above. The single-harness
 runs made while the follow-up harnesses were written, and the removed probes,
 are not counted.
+
+### Step 6: the VecDeque owner (2026-12-02)
+
+On 2026-12-02 the owner approved bringing the VecDeque owner into the joint
+induction group of step 5, by the same method. The goal is to close the two
+Vec creation sites in VecDeque code, `VecDeque::into_vec` and
+`VecDeque::try_from_std_in`. The binding rules are unchanged:
+
+- no product behaviour change;
+- no `kani::assume` and no stub;
+- unwinding assertions on;
+- every cover satisfied;
+- heavy checks run one at a time.
+
+**Decisions recorded (owner, 2026-12-02).**
+
+- (a) The fixed-ledger harnesses of the chars collector (step 5 follow-up 2)
+  count as harnesses. They are the same kind of fixed-instance verification as
+  every other harness. Their instantiation, fixed ledger (16, 0) and (16, 14),
+  is stated as narrower than the arbitrary ledger. The same holds for the
+  fixed-ledger VecDeque harnesses below.
+- (b) `Strong::try_from_box_with` stays `open`, with no product change. It is
+  deferred to the shared step, where another tool (direct Verus) will be tried.
+
+**Survey.** The VecDeque charge fields are `ptr`, `cap` and `policy`. The bytes
+of the charge are `cap.layout().size()`, that is `capacity * size_of::<T>()`.
+The fields are private to the deque module (`src/deque.rs`, `src/deque/**`).
+
+Through the scanner inventory, the checker finds 11 writer sites:
+
+| Site | Kind |
+| --- | --- |
+| the literals in `new`, `empty`, `from_vec` and `clone_to` (`src/deque/traits.rs`) | constructor (4) |
+| `self.ptr` and `self.cap` in `grow` and in `try_shrink_to` | write (4) |
+| `mem::swap(self, &mut replacement)` in `try_clone_from` | whole-owner exchange (1) |
+| `ptr::read(&owner.policy)` in `into_vec` | extraction (1) |
+| `Allocation` in `VecDeque::drop` | release guard, keyed `DequeAllocation` (1) |
+
+Other writes in the deque module change only `head` and `len`, not the
+charge. `IntoIter`, `Drain` and the edit guards hold a `VecDeque` or a
+`&mut VecDeque` and write no charge field.
+
+There are no deque macros naming the charge words. There is no
+`from_raw_parts` or `into_raw_parts` of VecDeque itself. The `Vec` sites in
+deque code (`.into_raw_parts()` in `from_vec`; `Vec::from_raw_parts` in
+`into_vec` and `try_from_std_in`) were already in the table.
+
+`VecDeque` and `DequeAllocation` are now members of `GROUP`, and the three Vec
+sites are inside the group.
+
+**Checker additions** (`scripts/charge_closure.py`), as for the vec module:
+
+- struct literals of `VecDeque` in the deque module (the deque `IntoIter` is
+  not the Box slice `IntoIter`);
+- assignments to `ptr`, `cap`, `policy` or `*self`;
+- `&mut` borrows or pattern bindings of these words, only as arguments of a
+  recorded exchange;
+- every `swap`, `replace` or `take` call. One reviewed exception is written in
+  the code: `ptr::swap(self.slot(a), self.slot(b))` in `VecDeque::swap`, which
+  exchanges two initialized elements and names no charge word;
+- `Allocation` constructions;
+- `ptr::read` of a charge field;
+- macros naming these words.
+
+The third proof file `src/deque/charge_proofs.rs` is pinned like the others.
+Its harnesses are named `deque::proofs::charge::..`. It is declared in the
+`#[cfg(kani)]` file `src/deque/proofs.rs`, so no product file changed.
+
+A first draft declared it in `src/deque.rs` instead. `scripts/verify_deque.py`
+pins that file whole (its reviewed caller/ownership correspondence), so
+`verify_owner_protocol.py --mutations` refused the draft: "VecDeque
+caller/ownership correspondence requires review". The declaration was moved,
+`src/deque.rs` is byte-identical to `7c6223d` again, and the review pin was not
+touched.
+
+**Harnesses** (`src/deque/charge_proofs.rs`; 13 actual-Rust Kani harnesses).
+`charged(owner, ledger, base)` checks that `cap.layout().size() == capacity *
+size_of::<T>()`, that the committed bytes are `base` plus that size, and that
+the policy names the ledger. It runs after every step, on success and on
+refusal. Each harness checks that the ledger is back at its start.
+
+| Harness | Product functions | Instantiations |
+| --- | --- | --- |
+| `deque_new_unmetered` | `new`, `try_push_back` | `T = u64` and `()`; `Unmetered` |
+| `deque_new_in_local` | `empty` (`new_in`, `with_limit_in`), `try_push_back`, `try_push_front` (growth from nothing, then reallocation), `Drop` | `T = ()`, `u64`; `LengthLimit(any)`; `Budget::Limited` over the arbitrary local ledger |
+| `deque_grow_unwrapped_fixed` | `grow` by `try_reserve(1)` and `try_reserve_exact(2)` from a full ring of capacity 3 at head 0 | `u64`; fixed ledger (256, 0), and (40, 0) refusing |
+| `deque_grow_wrapped_fixed` | `grow` by `try_reserve(1)` from a full wrapped ring (capacity 3, head 2), with the rearranging copy | `u64`; (256, 0) and (40, 0) |
+| `deque_grow_wrapped_exact_fixed` | as above, by `try_reserve_exact(2)` | `u64`; (256, 0) and (40, 0) |
+| `deque_shrink_fixed` | `try_shrink_to(0)` after `pop_front` or `pop_back` (unwrapped, capacity 3 to 2) | `u64`; (256, 0), and (30, 0) refusing |
+| `deque_shrink_wrapped_fixed` | as above from the wrapped ring after `pop_front` (normalize; on refusal, the ring is restored) | `u64`; (256, 0) and (30, 0) |
+| `deque_shrink_wrapped_back_fixed` | as above after `pop_back` | `u64`; (256, 0) and (30, 0) |
+| `deque_try_clone_fixed` | `try_clone` (`clone_to`, the copy-witness path) | `u64`, length 1; (256, 0), and (36, 0) refusing the copy |
+| `deque_vec_round_trip_fixed` | `from_vec`, `into_vec`, `from_vec`, `into_std` | `T = ()`, `u64`; Vec capacity 3, length 2; (256, 0) |
+| `deque_vec_round_trip_wrapped_fixed` | as above, with a `push_front` that wraps the ring before `into_vec` (normalize) | `u64`; (256, 0) |
+| `deque_try_from_std_in_local` | `try_from_std_in` (admission, `Vec::from_raw_parts`, `from_vec`), accepted and refused | std `VecDeque<()>` and `<u64>` with capacity 2: one value, or two with a `push_front` (wrapped); `Budget::Limited` over the arbitrary local ledger |
+| `deque_try_from_std_in_owned` | as above | std `VecDeque<u64>`, wrapped; `OwnedBudget` (arbitrary limit and prior charge) |
+
+"(l, p)" means a ledger of limit `l` after a retained prior charge of `p`
+bytes. The fixed states are listed, and each refusing state is covered by a
+satisfied cover.
+
+**Bounded or not covered** (listed, not claimed):
+
+- Over the arbitrary local ledger, CBMC ran out of memory (the machine's
+  15 GB) for:
+  - grow, unwrapped and wrapped;
+  - shrink (after 945 s);
+  - `try_clone`;
+  - `try_clone_from` with lengths (1, 1);
+  - the Vec round trip.
+
+  The wrapped shrink was stopped by hand after 611 s; it was not a pass. These
+  harnesses therefore run over fixed ledgers, as decision (a) allows. Only
+  `deque_new_in_local` and the two std adoptions use an arbitrary ledger.
+- The exchange in `try_clone_from` (`mem::swap(self, &mut replacement)`) stays
+  `open`. It is reached only for an element type without a copy witness (with
+  one, the copy path reuses the storage). That type's clone path (`clone_to`:
+  `into_vec`, `Vec::try_extend_cloned`, `from_vec`) ran CBMC out of memory for
+  a one-byte `TryClone` at length 1 in every case tried:
+  - fixed ledger (256, 0) and (8, 0);
+  - `#[kani::unwind(5)]`, `(3)` and `(2)`;
+  - `try_clone_from` with lengths (1, 1).
+
+  For the same reason, the clone path without a copy witness is not covered.
+  `clone_to`'s literal is covered by the copy-witness path.
+- As in the earlier steps: concurrent and `&P` policies.
+
+**Closure** (117 sites before, 128 after):
+
+| Owner | Sites | Harness before | Harness after | Open before | Open after | Trust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Box` | 75 | 72 | 72 | 1 | 1 | 2 |
+| `Buffer` (outside the group; closed) | 6 | 6 | 6 | 0 | 0 | 0 |
+| `IntoIter`, `AllocationGuard`, `CallRelease`, `Allocation` | 9 | 9 | 9 | 0 | 0 | 0 |
+| `Vec` | 27 | 23 | 25 | 2 | 0 | 2 |
+| `VecDeque` (new) | 10 | - | 9 | - | 1 | 0 |
+| `DequeAllocation` (new) | 1 | - | 1 | - | 0 | 0 |
+| all | 117 → 128 | 110 | 122 | 3 | 2 | 4 |
+
+The Vec extraction site `.into_raw_parts()` in `VecDeque::from_vec` was
+mapped in step 5 by `out` (an extraction out of the group). It is now an
+ordinary intra-group `harness` entry. The `out` helper stays in the checker,
+unused.
+
+**Group blocking list.**
+
+| Before step 6 | After step 6 |
+| --- | --- |
+| `Strong::try_from_box_with` (`open`), `VecDeque::into_vec` (`open`), `VecDeque::try_from_std_in` (`open`) | `Strong::try_from_box_with` (`open`, deferred by decision (b)), `VecDeque::try_clone_from` exchange (`open`, out of memory) |
+
+The two Vec creation sites in VecDeque code are closed. The group is still not
+closed.
+
+**What-if run** (not a certificate result; local
+`target/verification/i16/unit2/box/counts/whatif.py`). The two open group sites,
+`Strong::try_from_box_with` and the `try_clone_from` exchange, are taken as
+harnessed, using the fresh summaries of this step:
+
+- The whole group closes.
+- 55 rows move from `premise-stated-not-proved` to
+  `pinned-ownership-induction+trust`; none moves without `+trust`. The group
+  has the 4 trust sites (`Box::from_raw_parts`, `from_raw`,
+  `Vec::from_raw_parts`, `String::from_raw_parts`).
+- 54 of the 55 are in the Box and Vec files:
+
+  | Contract | Rows |
+  | --- | ---: |
+  | `transferred_credit` | 47 |
+  | `released_credit` | 3 |
+  | `allocation_credit` | 2 |
+  | `reallocation_credit` | 2 |
+
+  By file: `boxed.rs` 2, `call.rs` 3, `foreign.rs` 11, `owned.rs` 10,
+  `pinned.rs` 1, `slice.rs` 4, `string.rs` 9, `text.rs` 2, `traits.rs` 2,
+  `vec.rs` 5, `vec/convenience.rs` 1, `vec/ownership.rs` 4.
+- The 55th is among the 14 String rows, which are counted apart from the
+  obligation rows.
+- 11 rows in these files would still be stated:
+  - the rows inside the public `unsafe` constructors (`Box::from_raw_parts` 3,
+    `from_raw`, `Vec::from_raw_parts`);
+  - five `Pinned` functions without `CHARGE_ROWS` entries (`as_ref`,
+    `as_mut`, `into_pin`, `into_std`, `from_std`);
+  - one `src/vec.rs` drop row, keyed to the Drop-local `Allocation` impl and
+    not in `CHARGE_ROWS`.
+
+The certificate counts are unchanged, because the group is not closed.
+
+**Rows.** The certificate binds no row of the four credit contracts in
+`src/deque.rs`. Its storage sites use the `deque_*` caller contracts of their
+own area. No new row binding was added, and `CHARGE_ROWS` is unchanged.
+
+**Counts.**
+
+| Disposition | Before (`7c6223d`) | After |
+| --- | ---: | ---: |
+| `pinned-ownership-induction` | 42 | 42 |
+| `pinned-ownership-induction+trust` | 0 | 0 |
+| `premise-stated-not-proved` | 919 | 919 |
+| total | 1,196 | 1,196 |
+
+The counts come from the certificate's own `obligations`, with the fresh
+`budget-native`, `owner-protocol` and `vec-deque` summaries of this step. The
+direct-Verus summary is reused: its sources did not change. The other areas'
+summaries are reused as before. All 104 Box, Vec and String rows keep their
+disposition, compared row by row.
+
+**`deque_*` contracts.** The VecDeque storage sites are bound to the `deque_*`
+caller contracts of their own area, which `verify_deque.py` checks. The new
+harnesses check charges, not those contracts' index and initialization
+premises, so no `deque_*` row could move under an approved basis by these
+harnesses. None was moved.
+
+**Controls.**
+
+| Control | Mechanism | Result |
+| --- | --- | --- |
+| a new unharnessed writer of a deque charge field (`self.cap = self.cap;` in `try_shrink_to_fit`) | `charge_closure.controls` (`deque-new-charge-field-writer`) | refused: charge site without an entry |
+| a `&mut` borrow of a deque storage word (`let _words = &mut self.cap;`) | `deque-storage-word-borrowed` | refused: borrow of a charge field |
+| the group without one VecDeque harness (`deque_grow_unwrapped_fixed`) | `charge_closure.closure_controls` (`group-without-a-deque-harness`) | no member closes |
+| `VecDeque::drop` releases `Layout::new::<u8>()` | Kani, `verify_budget_native.py --mutations` (`deque-release-other-bytes`, `deque_new_in_local`) | detected: `assertion failed: committed(ledger) == ..` in `src/deque/charge_proofs.rs` |
+| `VecDeque::drop` releases to `Accounting::Unmetered` | Kani (`deque-release-other-policy`, `deque_new_in_local`) | detected: `assertion failed: committed(ledger) == ..` in `src/deque/charge_proofs.rs` |
+| `grow` reallocates from `Layout::new::<T>()` (one element; same alignment) as the old layout | Kani (`deque-reallocate-other-bytes`, `deque_grow_wrapped_fixed`) | detected: `assertion failed: committed(ledger) == ..` in `src/deque/charge_proofs.rs` |
+
+The `group-with-external-creation-open` control now marks the `into_vec`
+creation site `open` by hand, because no external creation site is left in
+the table.
+
+**Checks** (fresh, one at a time, on the final tree):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte identity (five executables vs `72c1872`) | byte-identical; 691, 834, 706, 645 and 573 bodies, 0 differing | about 65 s |
+| `python3 scripts/verify_budget_native.py --mutations` | PASS: 85 harnesses (81 plus 4 with `--features std`; 13 VecDeque), every cover satisfied; 16 controls detected (the 3 VecDeque controls among them) | 44 min 3 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0; `source_closure_complete` true; 64 of 64 mutations detected | 25 min 55 s |
+| `python3 scripts/verify_deque.py --kani --mutations` (its inputs changed: `src/deque/proofs.rs`) | pass, `complete` true; 9 Kani harnesses, 11 controls | 11 min 17 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 16 scanner and 5 group closure controls refused | 19 s |
+| `python3 scripts/check_unsafe_inventory.py` | exit 0; 607 blocks | 56 s |
+| `test_verify.LedgerBasisTests` | 14 tests OK | 19 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 451 passed, 0 failed; 463 passed, 0 failed | 121 s; 106 s |
+| `bash scripts/verify.sh` (quick) | PASS (`test_verify.py` 96 tests) | 3 min 54 s |
+| certificate counts | 42 / 0 / 919 / 1,196 | 9 s |
+| `bash scripts/verify.sh --check docs` | PASS (run after the last edit of this section) | 3 s |
+
+`verify_direct_verus.py` was not rerun: its sources did not change, and its
+summary is reused.
+
+Runs that are not counted:
+
+- the single-harness runs made while the harnesses were being written;
+- the out-of-memory runs listed above;
+- a `verify_owner_protocol.py` run on the first draft, which failed: the
+  `src/deque.rs` review pin, as described above;
+- a `verify_deque.py` run without `--kani` on the moved draft. It passed, but
+  with `complete` false.

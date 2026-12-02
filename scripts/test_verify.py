@@ -1791,12 +1791,12 @@ class LedgerBasisTests(unittest.TestCase):
         for function in ('into_inner','take','into_raw_parts'):
             self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)),ps.STATED_NOT_PROVED,function)
         self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0] in cc.GROUP and e['disposition'] in ('open','excluded')),
-                         ['into_vec','try_from_box_with','try_from_std_in'])
+                         ['try_clone_from','try_from_box_with'])
         for k,e in cc.SITES.items():
             if k[1]=='macro':self.assertEqual(e['disposition'],'harness',k)
         for owner in cc.GROUP:self.assertFalse(cc.closed(owner,base),owner)
         self.assertEqual(sorted(c['name'] for c in cc.closure_controls()),
-                         ['group-with-external-creation-open','group-without-a-buffer-harness',
+                         ['group-with-external-creation-open','group-without-a-buffer-harness','group-without-a-deque-harness',
                           'group-without-one-intra-group-harness','group-without-the-box-drop-harness'])
         saved=dict(cc.SITES)
         try:
@@ -1814,11 +1814,15 @@ class LedgerBasisTests(unittest.TestCase):
             # One intra-group harness missing (Vec from Box): every member is open again.
             self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.VEC_FROM_BOX[0]},None,into_inner),ps.STATED_NOT_PROVED)
             self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.H+cc.INTO_INNER[0]},None,into_inner),ps.STATED_NOT_PROVED)
-            # An external creation site open again blocks the group.
+            # A creation from an external owner, open, blocks the group (step 6: the
+            # VecDeque conversions are inside the group and harnessed).
             key=('Vec','raw-call','src/deque.rs','VecDeque','into_vec','Vec::from_raw_parts',1)
-            cc.SITES[key]=saved[key]
-            self.assertFalse(cc.closed('Vec',base))
+            self.assertEqual(saved[key],cc.h(*cc.DQ_INTO_VEC))
+            cc.SITES[key]=cc.d('open','what-if: a creation from an external owner')
+            self.assertFalse(cc.closed('Vec',base));self.assertFalse(cc.closed('VecDeque',base))
             cc.SITES[key]=cc.h(*cc.NEW)
+            # One VecDeque harness missing: the whole group is open.
+            self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.DQ_GROW[1]},None,vec_drop),ps.STATED_NOT_PROVED)
             for k,e in saved.items():
                 if e['disposition']=='trust':cc.SITES[k]=cc.d('open','what-if: trust withdrawn')
             self.assertFalse(cc.closed('Vec',base))
@@ -1856,7 +1860,8 @@ class LedgerBasisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             done=cc.controls(ROOT,Path(tmp))
         self.assertEqual(sorted(r['name'] for r in done if r['refused']),
-                         ['constructor-body-changed','harness-assumes','ledger-writer-outside-verified',
+                         ['constructor-body-changed','deque-new-charge-field-writer','deque-storage-word-borrowed',
+                          'harness-assumes','ledger-writer-outside-verified',
                           'macro-body-changed','macro-harness-removed','macro-harness-without-expansion','new-charge-field-writer',
                           'safety-doc-without-charge','shared-key-body-changed','std-harness-ungated','trust-site-not-public-unsafe',
                           'vec-harness-assumes','vec-new-charge-field-writer','vec-storage-word-borrowed'])
@@ -1864,6 +1869,7 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertIn('for name, control in sorted(charge_closure.CONTROLS.items()):',text)
         self.assertEqual(sorted(cc.CONTROLS),['box-call-release-other-bytes','box-into-inner-release-other-bytes','box-into-iter-release-other-policy',
                                               'charge-construct-other-accounting','charge-release-other-bytes','charge-release-other-policy',
+                                              'deque-reallocate-other-bytes','deque-release-other-bytes','deque-release-other-policy',
                                               'vec-construct-other-accounting','vec-reallocate-other-bytes','vec-release-other-bytes','vec-release-other-policy'])
 
     def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):

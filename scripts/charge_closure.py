@@ -57,8 +57,13 @@ OWNERS = {
     # The Vec step: the Vec owner and the release guard local to its Drop body.
     'Vec': ('ptr', 'cap', 'policy'),
     'Allocation': ('0', '1', '2'),
+    # Step 6: the VecDeque owner and the release guard local to its Drop body
+    # (also named `Allocation` in the source; keyed here as DequeAllocation).
+    'VecDeque': ('ptr', 'cap', 'policy'),
+    'DequeAllocation': ('0', '1', '2'),
 }
 VEC_OWNERS = ('Vec', 'Allocation')
+DEQUE_OWNERS = ('VecDeque', 'DequeAllocation')
 # Private fields: only the boxed module (src/boxed.rs, src/boxed/**) can name
 # the Box owners' fields, only the vec module (src/vec.rs, src/vec/**) the Vec
 # fields, and the Drop-local `Allocation` struct is visible only inside
@@ -71,6 +76,10 @@ def boxed_file(file):
 
 def vec_file(file):
     return file == 'src/vec.rs' or file.startswith('src/vec/')
+
+
+def deque_file(file):
+    return file == 'src/deque.rs' or file.startswith('src/deque/')
 
 
 # Public unsafe constructors of a Box other than from_raw_parts; a library call
@@ -98,8 +107,12 @@ LEDGER_WORDS = ('occupied', 'available', 'used')
 
 H = HARNESS_MODULE + '::'
 V = VEC_MODULE + '::'
+# Step 6: the VecDeque harnesses are in a cfg(kani) module of src/deque.rs.
+DEQUE_PROOFS = 'src/deque/charge_proofs.rs'
+DEQUE_MODULE = 'deque::charge_proofs'
+Q = DEQUE_MODULE + '::'
 # Each proof file and the module path of its harnesses.
-PROOF_FILES = {PROOFS: H, VEC_PROOFS: V}
+PROOF_FILES = {PROOFS: H, VEC_PROOFS: V, DEQUE_PROOFS: Q}
 
 
 def qualify(name):
@@ -133,7 +146,7 @@ def out(reason, *names):
 # its three proved rows to stated with no proof gap. The group depends on it (the
 # Box::from_raw_parts site in Buffer::finish takes the Buffer's charge), so a group
 # member is closed only when Buffer is closed too (GROUP_DEPENDS).
-GROUP = ('Box', 'IntoIter', 'AllocationGuard', 'CallRelease', 'Vec', 'Allocation')
+GROUP = ('Box', 'IntoIter', 'AllocationGuard', 'CallRelease', 'Vec', 'Allocation', 'VecDeque', 'DequeAllocation')
 GROUP_DEPENDS = ('Buffer',)
 
 
@@ -185,6 +198,18 @@ VEC_FLATTEN = (V + 'vec_try_into_flattened_local',)
 VEC_BOXED = (V + 'vec_try_into_boxed_slice_local',)
 VEC_DROP = (V + 'vec_new_in_local', V + 'vec_reserve_and_shrink_local', V + 'vec_try_push_local')
 STRING = ('box_string_conversions_local',)
+# Step 6: the VecDeque harnesses (src/deque/charge_proofs.rs), fully qualified.
+DQ_NEW = (Q + 'deque_new_unmetered',)
+DQ_EMPTY = (Q + 'deque_new_in_local',)
+DQ_GROW = (Q + 'deque_new_in_local', Q + 'deque_grow_unwrapped_fixed', Q + 'deque_grow_wrapped_fixed',
+           Q + 'deque_grow_wrapped_exact_fixed')
+DQ_SHRINK = (Q + 'deque_shrink_fixed', Q + 'deque_shrink_wrapped_fixed', Q + 'deque_shrink_wrapped_back_fixed')
+DQ_CLONE = (Q + 'deque_try_clone_fixed',)
+DQ_ROUND = (Q + 'deque_vec_round_trip_fixed', Q + 'deque_vec_round_trip_wrapped_fixed')
+DQ_STD = (Q + 'deque_try_from_std_in_local', Q + 'deque_try_from_std_in_owned')
+DQ_FROM_VEC = DQ_ROUND + DQ_STD
+DQ_INTO_VEC = DQ_ROUND
+DQ_DROP = (Q + 'deque_new_in_local', Q + 'deque_grow_unwrapped_fixed', Q + 'deque_shrink_fixed')
 UNSIZE = ('box_unsize_local',)
 PIN_UNSIZE = ('box_pin_unsize_local',)
 DOWNCAST = ('box_downcast_local',)
@@ -385,22 +410,35 @@ SITES = {
     # String is exactly one Vec<u8> word (`String { bytes: Vec<u8, P, L> }`), so its
     # conversions are inside the group and are harnessed.
     ('Vec', 'extract', 'src/string/convert.rs', 'String', 'into_raw_parts', '.into_raw_parts()', 1): h(*STRING),
-    # Extraction out of the group: Vec::into_raw_parts (harnessed) disarms the Vec and
-    # hands its words to the external VecDeque literal; no group owner stays armed
-    # and the rest of the function builds only the VecDeque (its body is pinned).
-    ('Vec', 'extract', 'src/deque.rs', 'VecDeque', 'from_vec', '.into_raw_parts()', 1):
-        out('Vec::into_raw_parts disarms the Vec; the words go only to the external VecDeque', *VEC_RAW),
+    # Step 6: VecDeque is a group member, so its conversions with Vec are intra-group.
+    ('Vec', 'extract', 'src/deque.rs', 'VecDeque', 'from_vec', '.into_raw_parts()', 1): h(*DQ_FROM_VEC),
     # Library calls of Vec::from_raw_parts.
     ('Vec', 'raw-call', 'src/vec/convenience.rs', 'Vec', 'try_into_flattened', 'Vec::from_raw_parts', 1): h(*VEC_FLATTEN),
     ('Vec', 'raw-call', 'src/string/convert.rs', 'String', 'from_raw_parts', 'Vec::from_raw_parts', 1): trust(('src/string/convert.rs', 'from_raw_parts')),
-    # Creations of a group Vec from outside the group stay open until that side is proved.
-    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1):
-        d('open', 'creates a group Vec from the charge of an external VecDeque, whose owner is not proved'),
-    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'try_from_std_in', 'Vec::from_raw_parts', 1):
-        d('open', 'creates a group Vec in VecDeque code from std deque storage (charge admitted in this function, then '
-                  'moved into the external VecDeque); not harnessed: VecDeque is not in this step'),
+    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1): h(*DQ_INTO_VEC),
+    ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'try_from_std_in', 'Vec::from_raw_parts', 1): h(*DQ_STD),
     # The release guard of Vec::drop.
     ('Allocation', 'constructor', 'src/vec.rs', 'Vec', 'drop', 'Allocation', 1): h(*VEC_DROP),
+    # Step 6: the VecDeque owner. Literals.
+    ('VecDeque', 'constructor', 'src/deque.rs', 'VecDeque', 'new', 'Self{ptr,cap,head,len,policy,limit,marker}', 1): h(*DQ_NEW),
+    ('VecDeque', 'constructor', 'src/deque.rs', 'VecDeque', 'empty', 'Self{ptr,cap,head,len,policy,limit,marker}', 1): h(*DQ_EMPTY),
+    ('VecDeque', 'constructor', 'src/deque.rs', 'VecDeque', 'from_vec', 'Self{ptr,len,head,cap,policy,limit,marker}', 1): h(*DQ_FROM_VEC),
+    ('VecDeque', 'constructor', 'src/deque/traits.rs', 'VecDeque', 'clone_to', 'Self{ptr,cap,head,len,policy,limit,marker}', 1): h(*DQ_CLONE),
+    # Writes of the storage words (grow; try_shrink_to).
+    ('VecDeque', 'write', 'src/deque.rs', 'VecDeque', 'grow', 'self.ptr', 1): h(*DQ_GROW),
+    ('VecDeque', 'write', 'src/deque.rs', 'VecDeque', 'grow', 'self.cap', 1): h(*DQ_GROW),
+    ('VecDeque', 'write', 'src/deque.rs', 'VecDeque', 'try_shrink_to', 'self.ptr', 1): h(*DQ_SHRINK),
+    ('VecDeque', 'write', 'src/deque.rs', 'VecDeque', 'try_shrink_to', 'self.cap', 1): h(*DQ_SHRINK),
+    # The whole-owner exchange of try_clone_from.
+    ('VecDeque', 'swap', 'src/deque/traits.rs', 'VecDeque', 'try_clone_from', 'mem::swap(self,&mutreplacement)', 1):
+        d('open', 'not covered: the exchange is reached only for an element type without a copy witness, whose clone '
+                  'path (clone_to: into_vec, Vec::try_extend_cloned, from_vec) ran CBMC out of memory for a one-byte '
+                  'TryClone at length 1 over fixed ledgers (256, 0) and (8, 0), at unwind 5, 3 and 2, and for '
+                  'try_clone_from with lengths (1, 1)'),
+    # into_vec reads the policy out of the disarmed owner.
+    ('VecDeque', 'extract', 'src/deque.rs', 'VecDeque', 'into_vec', 'ptr::read(&owner.policy)', 1): h(*DQ_INTO_VEC),
+    # The release guard of VecDeque::drop.
+    ('DequeAllocation', 'constructor', 'src/deque.rs', 'VecDeque', 'drop', 'Allocation', 1): h(*DQ_DROP),
 }
 
 # Functions whose credit rows get the basis: (file, context, function) ->
@@ -529,6 +567,26 @@ INSTANTIATIONS = {
     'box_os_str_try_clone_from_local': 'OsStr "a" from "bc" (std); P = Budget::Limited',
     'box_path_try_clone_from_local': 'Path "a" from "bc" (std); P = Budget::Limited',
     'vec_from_boxed_slice_local': '[()] length 3, [u64] lengths 0 and 3; P = Budget::Limited',
+    # Step 6: every harness but deque_new_unmetered, deque_new_in_local and the
+    # std adoption runs over fixed ledger states: the arbitrary local ledger ran
+    # CBMC out of memory for each of them.
+    'deque_new_unmetered': 'T = () and u64; P = Unmetered (VecDeque::new)',
+    'deque_new_in_local': 'T = () and u64; new_in and with_limit_in (LengthLimit(any)); push at both ends; P = Budget::Limited',
+    'deque_grow_unwrapped_fixed': 'u64 ring of capacity 3 at head 0; try_reserve(1) and try_reserve_exact(2); '
+                                  'fixed ledger (256, 0), and (40, 0) refusing try_reserve',
+    'deque_grow_wrapped_fixed': 'u64 ring of capacity 3 at head 2 (wrapped); try_reserve(1); fixed ledger (256, 0) and (40, 0)',
+    'deque_grow_wrapped_exact_fixed': 'u64 ring of capacity 3 at head 2; try_reserve_exact(2); fixed ledger (256, 0) and (40, 0)',
+    'deque_shrink_fixed': 'u64 ring of capacity 3 at head 0, one value popped (front or back); try_shrink_to(0); '
+                          'fixed ledger (256, 0), and (30, 0) refusing',
+    'deque_shrink_wrapped_fixed': 'u64 ring of capacity 3 at head 2, pop_front; try_shrink_to(0) (normalize, restore on refusal); '
+                                  'fixed ledger (256, 0) and (30, 0)',
+    'deque_shrink_wrapped_back_fixed': 'u64 ring of capacity 3 at head 2, pop_back; try_shrink_to(0); fixed ledger (256, 0) and (30, 0)',
+    'deque_try_clone_fixed': 'u64, length 1 (copy-witness path); fixed ledger (256, 0), and (36, 0) refusing the copy',
+    'deque_vec_round_trip_fixed': 'T = () and u64, Vec capacity 3, length 2: from_vec, into_vec, from_vec, into_std; fixed ledger (256, 0)',
+    'deque_vec_round_trip_wrapped_fixed': 'u64, as above with a push_front (wrapped ring, normalized by into_vec); fixed ledger (256, 0)',
+    'deque_try_from_std_in_local': 'std VecDeque<()> and <u64> with capacity 2, one value, or two with a push_front (wrapped); '
+                                   'P = Budget::Limited over the arbitrary local ledger',
+    'deque_try_from_std_in_owned': 'std VecDeque<u64>, two values (wrapped); P = OwnedBudget (arbitrary limit and prior charge)',
     'box_string_conversions_local': 'String "ab" (pushed into String::new_in), raw parts and back, then a boxed str; P = Budget::Limited',
 }
 DEFAULT_INSTANTIATION = 'T = () and u64 (slices: lengths 0, 1 and 3), P = Budget::Limited'
@@ -575,6 +633,19 @@ CONTROLS = {
         old='    let _release = CallRelease { policy, bytes };\n',
         new='    let _release = CallRelease { policy, bytes: 0 };\n',
         harness='box_call_with_local'),
+    # Step 6: the VecDeque release and reallocation.
+    'deque-release-other-bytes': dict(file='src/deque.rs',
+        old='        let _allocation = Allocation(self.ptr.cast(), self.cap.layout(), self.policy.budget());\n',
+        new='        let _allocation = Allocation(self.ptr.cast(), core::alloc::Layout::new::<u8>(), self.policy.budget());\n',
+        harness=Q + 'deque_new_in_local', proofs=DEQUE_PROOFS),
+    'deque-release-other-policy': dict(file='src/deque.rs',
+        old='        let _allocation = Allocation(self.ptr.cast(), self.cap.layout(), self.policy.budget());\n',
+        new='        let _allocation = Allocation(self.ptr.cast(), self.cap.layout(), crate::budget::Accounting::Unmetered);\n',
+        harness=Q + 'deque_new_in_local', proofs=DEQUE_PROOFS),
+    'deque-reallocate-other-bytes': dict(file='src/deque.rs',
+        old='                self.cap.layout(),\n                layout,\n                self.policy.budget(),\n            )?\n',
+        new='                core::alloc::Layout::new::<T>(),\n                layout,\n                self.policy.budget(),\n            )?\n',
+        harness=Q + 'deque_grow_wrapped_fixed', proofs=DEQUE_PROOFS),
     'vec-reallocate-other-bytes': dict(file='src/vec.rs',
         old='                    self.ptr.cast(),\n                    self.layout(),\n                    new_layout,\n',
         new='                    self.ptr.cast(),\n                    Layout::new::<T>(),\n                    new_layout,\n',
@@ -654,10 +725,12 @@ def charge_sites(root, rows):
         ctx = compact(r['context']).split('<')[0]
         d = r.get('detail', {})
         file = r['file']
-        if r['kind'] == 'field' and (boxed_file(file) or vec_file(file)):
+        if r['kind'] == 'field' and (boxed_file(file) or vec_file(file) or deque_file(file)):
             ctor = compact(d['constructor'])
-            # The owners of each module (the vec module's IntoIter is not the Box slice IntoIter).
-            mine = [o for o in OWNERS if (o in VEC_OWNERS) == vec_file(file)]
+            # The owners of each module (the vec module's IntoIter is not the Box slice IntoIter,
+            # nor is the deque module's).
+            mine = (DEQUE_OWNERS if deque_file(file) else VEC_OWNERS if vec_file(file)
+                    else [o for o in OWNERS if o not in VEC_OWNERS + DEQUE_OWNERS])
             owner = ctor if ctor in mine else (ctx if ctor == 'Self' and ctx in mine else None)
             if owner:
                 literals.setdefault((owner, file, ctx, r['function'], ctor), []).append(r)
@@ -669,6 +742,16 @@ def charge_sites(root, rows):
         if r['kind'] in ('field_borrow', 'field_pattern') and vec_file(file):
             members = d.get('members', [d.get('member')])
             if set(members) & set(OWNERS['Vec']):
+                vec_borrows.append((file, r['line'], r['kind']))
+        # Step 6: the deque module, as the vec module.
+        if r['kind'] == 'write' and deque_file(file):
+            target = compact(d['target'])
+            if ('.' in target and target.split('.')[-1] in OWNERS['VecDeque']) or target == '*self':
+                found.append(dict(owner='VecDeque', kind='write', file=file, context=ctx, function=r['function'],
+                                  expression=target, line=r['line']))
+        if r['kind'] in ('field_borrow', 'field_pattern') and deque_file(file):
+            members = d.get('members', [d.get('member')])
+            if set(members) & set(OWNERS['VecDeque']):
                 vec_borrows.append((file, r['line'], r['kind']))
         if r['kind'] == 'write' and boxed_file(file):
             target = compact(d['target'])
@@ -686,6 +769,15 @@ def charge_sites(root, rows):
             elif callee == 'Allocation' and vec_file(file):
                 found.append(dict(owner='Allocation', kind='constructor', file=file, context=ctx, function=r['function'],
                                   expression='Allocation', line=r['line']))
+            elif callee == 'Allocation' and deque_file(file):
+                found.append(dict(owner='DequeAllocation', kind='constructor', file=file, context=ctx, function=r['function'],
+                                  expression='Allocation', line=r['line']))
+            elif re.search(r'(^|::)(swap|replace|take)$', callee) and deque_file(file) and not (
+                    # The element exchange of VecDeque::swap moves two initialized
+                    # slots of one allocation; it names no charge word.
+                    callee == 'ptr::swap' and compact(d.get('arguments', '')) == 'self.slot(a),self.slot(b)'):
+                found.append(dict(owner='VecDeque', kind='swap', file=file, context=ctx, function=r['function'],
+                                  expression=callee + '(' + compact(d.get('arguments', '')) + ')', line=r['line']))
             elif callee.endswith('Vec::from_raw_parts') and not re.match(r'(::)?(alloc|std)::', callee) or (
                     callee == 'Self::from_raw_parts' and ctx == 'Vec'):
                 found.append(dict(owner='Vec', kind='raw-call', file=file, context=ctx, function=r['function'],
@@ -709,6 +801,8 @@ def charge_sites(root, rows):
                 owner = 'Buffer' if ctx == 'Buffer' else ('Box' if ctx == 'Box' else None)
                 if vec_file(file):
                     owner = 'Vec'
+                if deque_file(file):
+                    owner = 'VecDeque'
                 if owner and m.group(2) in OWNERS[owner]:
                     found.append(dict(owner=owner, kind='extract', file=file, context=ctx, function=r['function'],
                                       expression='ptr::read(&' + m.group(1) + '.' + m.group(2) + ')', line=r['line']))
@@ -744,7 +838,7 @@ def charge_sites(root, rows):
                 found.append(dict(owner='Box', kind='macro', file=rel, context='', function=m.group(1), expression='',
                                   line=text[:m.start()].count('\n') + 1, body=sha(compact(inner))))
             elif re.search(r'(?<!alloc::vec::)Vec::from_raw_parts|\.into_raw_parts\(\)', inner) or (
-                    vec_file(rel) and re.search(r'from_raw_parts|into_raw_parts|ptr::read', inner)):
+                    (vec_file(rel) or deque_file(rel)) and re.search(r'from_raw_parts|into_raw_parts|ptr::read|\.ptr\b|\.cap\b|\.policy\b', inner)):
                 found.append(dict(owner='Vec', kind='macro', file=rel, context='', function=m.group(1), expression='',
                                   line=text[:m.start()].count('\n') + 1, body=sha(compact(inner))))
     count = {}
@@ -940,7 +1034,8 @@ def closure_controls():
             ('group-without-a-buffer-harness', every - {'kani:' + H + BUFFER[0]}, filled, False),
             ('group-with-external-creation-open',  every,
              {**filled, ('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1):
-              SITES[('Vec', 'raw-call', 'src/deque.rs', 'VecDeque', 'into_vec', 'Vec::from_raw_parts', 1)]}, False)):
+              d('open', 'what-if: a creation from an external owner')}, False),
+            ('group-without-a-deque-harness', every - {'kani:' + DQ_GROW[1]}, filled, False)):
         got = [closed(o, verified, table) for o in GROUP]
         assert not any(got) if not expected else all(got), ('group closure control not refused', name)
         results.append(dict(name=name, refused=True))
@@ -1025,6 +1120,17 @@ def controls(root=ROOT, out=None):
            'macro site harness does not expand the macro')
     mutate('macro-body-changed', 'src/boxed/owned.rs', '        let __coerced: *mut $target = __ptr.as_ptr();\n',
            '        let __coerced: *mut $target = __ptr.as_ptr().cast();\n', 'pinned macro body changed')
+    # Step 6: the deque module.
+    mutate('deque-new-charge-field-writer', 'src/deque.rs',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.try_shrink_to(self.len())\n',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.cap = self.cap;\n'
+           '        self.try_shrink_to(self.len())\n',
+           'charge site without an entry')
+    mutate('deque-storage-word-borrowed', 'src/deque.rs',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.try_shrink_to(self.len())\n',
+           '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        let _words = &mut self.cap;\n'
+           '        self.try_shrink_to(self.len())\n',
+           'borrow of a charge field')
     mutate('constructor-body-changed', 'src/boxed.rs', '        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
            '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
            'pinned function body changed')
@@ -1170,7 +1276,35 @@ PIN_VEC_HARNESSES = {
     'vec_try_push_local': 'e70ccb0db5a454c518abaa1a78c7d0cbe8d6c0c41c061ca205950a7dbfbe5418',
     'vec_try_reuse_larger_buffer_local': '175689fa86d72be0e4aec146a8764ce539db7f8c58c087fc1d51c946aa697395',
 }
-PINS = {PROOFS: PIN_HARNESSES, VEC_PROOFS: PIN_VEC_HARNESSES}
+# sha256 of each compacted, comment-stripped item of the VecDeque proof file.
+PIN_DEQUE_HARNESSES = {
+    'charged': 'd58f063044f25d3c97193e2a111214b9b05c31d1aeb252ae7d9f9926ed9b26f4',
+    'clone': '56ac5cee27ab6da522bdbcabe681e8211edfb5168fe755b96460cfe2d1d99a48',
+    'committed': '84f7be48d659d2044b12fe02ad8b8275492feaa5899c11873d9f6a1c0f6e453d',
+    'deque_grow_unwrapped_fixed': '4e3a3b7f5e6ff84528bb55255b638ad248264eed63770b6bdd59e81d8530ad09',
+    'deque_grow_wrapped_exact_fixed': 'd9716d370e1370438f01565215a32eab5ea65fd4e98be47ee8438a41142ad487',
+    'deque_grow_wrapped_fixed': '8427b9e364e158b14894a501ae1e5a5e6ccf9448c3664d536b765ec6a0e4d573',
+    'deque_new_in_local': '94b00d4b1ab88969b5667fb1572ceddfee3128d9d53d0edc60f8d0ca27c5fd61',
+    'deque_new_unmetered': 'baf468f63794db29a1dc64a78bd34592c454f1d4a09579b5e8e3a549db0ac952',
+    'deque_shrink_fixed': '49070fe669ad81593704428459b473af3644f7a054f369b7e0a0a36bfd0604dd',
+    'deque_shrink_wrapped_back_fixed': '2bea0ce516b72710ce9b1b3dfc2c18bf2d301486d34e3fca37d0e04fab27330d',
+    'deque_shrink_wrapped_fixed': '0006c63b5cc0e3b8711ce6e2e2e237b8fa481daa8b32d090b19eb5e46c7be381',
+    'deque_try_clone_fixed': '555109a6edcdf459c76e987dc8660d17cd9146dbd853cba4bcc6791da441ffdf',
+    'deque_try_from_std_in_local': 'd78df7b59dbff8ecfdd9e2ad938ba136d9755bb5d8d631823e7282bf5f6c476d',
+    'deque_try_from_std_in_owned': 'ebafe29c3a6ecf3bd377d7080198008bca6104b5cdb883e680605d8bd781be55',
+    'deque_vec_round_trip_fixed': '27290b27e5e9ec8302643b6a278402c72fa410aa736a0e6995a5618a242016e2',
+    'deque_vec_round_trip_wrapped_fixed': 'ba3521d1e51946a9e1a73d67bb87426662b361274543fe668887d3a9c2b66001',
+    'fixed': 'a934fd9fb6bdf1e771590ceac754e40556c6690908e0e008efabfc560aea1107',
+    'from_std': '7f84da0778828b2ea01ea0f082034c174a4ec5c3b98c4dc31eecb9bb71e8a8ee',
+    'grow': '45fef9287f0bef5133a22dc92d2800b4f5c4638ce54a32b3d16b7eff453b7310',
+    'local': 'c0412ba4e36784541c4449deb26ad7418973c88dba1dbb5b7396357f3f454efd',
+    'new_in': '8b3d0cd3afb611e3c9ac36aa75917238ef4d6410b0ffe0c94c653a2efdbde5ef',
+    'ring': '9dc0e4ac0c504963d1fe2edb22c25a99c001e39612c91e5b0e586994990edc89',
+    'shrink': '223748756680b6aa5e42481191421722e7db8349b1fd2c282552668350b39de8',
+    'vec_charged': '6b265e94d1527b9f1b698a94b037d7e89677a4884c2dd8745870b626d8ee0d58',
+    'vec_round_trip': 'f45e59cd6e55bd4f786356255378aae558370fd255aea84e7cfcefbde09dc7e4',
+}
+PINS = {PROOFS: PIN_HARNESSES, VEC_PROOFS: PIN_VEC_HARNESSES, DEQUE_PROOFS: PIN_DEQUE_HARNESSES}
 # sha256 of each compacted, comment-stripped macro_rules body of a harness-mapped macro site.
 PIN_MACROS = {
     'src/boxed/owned.rs|box_unsize': '7132c1b88094bc32872effe46c655c3c54d96d6797a2a676e6839a977512949f',
@@ -1237,7 +1371,15 @@ PIN_BODIES = {
     'src/boxed/string.rs|Box|try_from_utf8': '54d6df07ea3ed24d6a2d8087b4320d9f8c27a5a2c96862a06655be29d9cc0fe3',
     'src/boxed/text.rs|Box|try_from_fallible_chars_in': 'a8e47add41d64299cae6fbc21fd8ec985076870dbddf45c94272883101f6d481',
     'src/boxed/text.rs|Box|try_from_fallible_texts_in': 'e1a83292b4589ef0205d461511dfab2c43ab696b5f58cfa9ac02a59282103715',
+    'src/deque.rs|VecDeque|drop': 'f36de642cb8d84755bbd5ccfb154f2fa04da66d1e128e8510458fa217d573533',
+    'src/deque.rs|VecDeque|empty': '7b3be705224c12213cbe38316a3284142b923e0134b3222d2f5c2180b327fa09',
     'src/deque.rs|VecDeque|from_vec': '32877a3dab8d6d8a61e75df5d08e5fbc1a60882b7c706cc695224f60b8327849',
+    'src/deque.rs|VecDeque|grow': 'c2056d8bde81ebaa022c9b78a72c26110234a421c066dc1083b02d92e0e83343',
+    'src/deque.rs|VecDeque|into_vec': 'c308280787fc9fb473c8e1b0c99d3f57134e23dacfeaf66379503278f537e9a9',
+    'src/deque.rs|VecDeque|new': '2f35a79eedfb588c36429114ed309f42114b724aee4c4b66ddbafd104dee88c9',
+    'src/deque.rs|VecDeque|try_from_std_in': '2f93d166762bf550b73f290dd35d36dd7fca38cf577b57c8986a8522416a8443',
+    'src/deque.rs|VecDeque|try_shrink_to': '4a23eb0d58ab21996e3343da0c8f82511176580647b8f23873b3c404a4a116e9',
+    'src/deque/traits.rs|VecDeque|clone_to': '25b3bb75170bab1ee8fd607626e6815f72bce98e27a1ca957851c54b9fdbbb37',
     'src/string/convert.rs|String|into_raw_parts': '906aa05febea7810e68cd735cdb7955e23256c9be6bcaaef6c91b89e1e94b068',
     'src/string/convert.rs|String|try_into_boxed_str': '39187861d38dfd78df7fc27ff5f2c3c9933bdeda8e48350469ebd17417d1eba5',
     'src/vec.rs|Vec|drop': '272a6ca3ffed32b034f07a9d287945d8f36cec3d73cace39fafd956fc317876a',

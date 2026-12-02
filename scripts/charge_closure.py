@@ -107,9 +107,10 @@ LEDGER_WORDS = ('occupied', 'available', 'used')
 
 H = HARNESS_MODULE + '::'
 V = VEC_MODULE + '::'
-# Step 6: the VecDeque harnesses are in a cfg(kani) module of src/deque.rs.
+# Step 6: the VecDeque harnesses are in a module of the cfg(kani) file
+# src/deque/proofs.rs (src/deque.rs is pinned whole by scripts/verify_deque.py).
 DEQUE_PROOFS = 'src/deque/charge_proofs.rs'
-DEQUE_MODULE = 'deque::charge_proofs'
+DEQUE_MODULE = 'deque::proofs::charge'
 Q = DEQUE_MODULE + '::'
 # Each proof file and the module path of its harnesses.
 PROOF_FILES = {PROOFS: H, VEC_PROOFS: V, DEQUE_PROOFS: Q}

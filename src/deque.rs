@@ -633,7 +633,3 @@ impl<T, P: AllocationPolicy, L: LengthPolicy> Drop for VecDeque<T, P, L> {
         }
     }
 }
-
-#[cfg(kani)]
-#[path = "deque/charge_proofs.rs"]
-mod charge_proofs;

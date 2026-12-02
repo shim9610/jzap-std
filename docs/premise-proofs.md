@@ -7631,11 +7631,12 @@ harnessed, using the fresh summaries of this step:
   `vec.rs` 5, `vec/convenience.rs` 1, `vec/ownership.rs` 4.
 - The 55th is among the 14 String rows, which are counted apart from the
   obligation rows.
-- 11 rows in these files would still be stated:
+- 12 rows in these files would still be stated (first recorded here as 11;
+  `Pinned::from_std` has 2 rows, corrected in "Step 6, row bindings"):
   - the rows inside the public `unsafe` constructors (`Box::from_raw_parts` 3,
     `from_raw`, `Vec::from_raw_parts`);
   - five `Pinned` functions without `CHARGE_ROWS` entries (`as_ref`,
-    `as_mut`, `into_pin`, `into_std`, `from_std`);
+    `as_mut`, `into_pin`, `into_std`, `from_std` 2), 6 rows;
   - one `src/vec.rs` drop row, keyed to the Drop-local `Allocation` impl and
     not in `CHARGE_ROWS`.
 

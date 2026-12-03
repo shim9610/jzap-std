@@ -7818,3 +7818,142 @@ candidate build inlines into the probe.
 Both probe binaries converted all 6 values and left the ledger at 0. No
 product change was applied or committed; the candidate exists only in the
 disposable copy under the session scratchpad.
+
+#### Step 6, row bindings (owner approval of 2026-12-02)
+
+The owner approved binding the Box and Vec rows that the step 6 what-if run
+left stated for reasons of our own. The step 6 text counted 11 such rows; the
+correct number is 12, because `Pinned::from_std` has two rows. The two open
+group sites (`Strong::try_from_box_with` and the `VecDeque::try_clone_from`
+exchange) were not worked on and stay open.
+
+No product behaviour changed. The only file under `src/` that changed is the
+cfg(kani) proof file `src/boxed/charge_proofs.rs`. The byte check against
+`72c1872` reports the same 691 / 834 / 706 / 645 / 573 functions and 0
+different.
+
+**1. Rows inside the public unsafe constructors (5 rows).** The binding
+follows the precedent of `string_raw_parts_caller`: the item is the fixed
+trust-boundary item `public-unsafe-caller`, and the status is `trust-boundary`.
+These rows are bound to the shared contract `transferred_credit`, so the
+binding is per row, not per contract. `scripts/premise_status.py` adds:
+
+- `TRUST_BOUNDARY_ROWS`: (file, impl, function) -> item;
+- `TRUST_ROW_TEXT`: the pinned text of each function, with whitespace removed,
+  and the contracts it binds;
+- `trust_row()`, called by `disposition()`;
+- `check_trusted_rows()`, called by `check_trusted()`.
+
+A row is `trust-boundary` only when its function's mark
+`trust-doc:<file>|<function>` is in the verified set. The certificate adds
+that mark only for a function whose `# Safety` section states its
+`TRUST_DOCS` clause on the source (`charge_closure.stated_safety_clauses`;
+`safety_docs` is the same check, used as an assertion). `check_trusted_rows`
+refuses any of the following:
+
+- an item outside the fixed list;
+- a function without a `TRUST_DOCS` clause;
+- a function that is not a `pub unsafe fn` with exactly the pinned text;
+- a contract that is not one of the four credit contracts.
+
+| Row | Before | After | Reason |
+| --- | --- | --- | --- |
+| `Box::from_raw_parts` field `ptr` (`src/boxed/owned.rs:28`) | stated | `trust-boundary` | The premise of `transferred_credit` is that `policy` owns the charge of the full `Layout::for_value(T)` allocation. That is exactly the `# Safety` clause "`policy` must own the existing charge for the full allocation". The body only stores the caller's words. |
+| `Box::from_raw_parts` field `policy` (`:29`) | stated | `trust-boundary` | Same. |
+| `Box::from_raw_parts` field `marker` (`:30`) | stated | `trust-boundary` | Same. |
+| `Vec::from_raw_parts` capacity word (`src/vec/ownership.rs:38`) | stated | `trust-boundary` | The premise is a charge of exactly `capacity * size_of::<T>()` bytes held by `policy`, which is the `# Safety` clause word for word. The body stores the caller's words. The library callers (`String::from_raw_parts`, `try_into_flattened`, `VecDeque::into_vec`, `VecDeque::try_from_std_in`) are group closure sites in their own right. |
+| `Box::from_raw` (`src/boxed/owned.rs:137`) | stated | stated | The premise is more than the caller's promise. The caller promises storage "without a budget charge", but the new policy is the literal `Unmetered`, which the library chose. That it names no ledger is a library fact (proved by the `policy_spec` harness), not the caller's promise. |
+
+**2. The `Pinned` functions (6 rows).** `CHARGE_ROWS` gains five consume rows
+of the owner `Box`; `Pinned`'s only field is a `Box`:
+
+- `Box::into_pin`, `Pinned::as_ref` and `Pinned::as_mut`, with the new harness
+  `box_pinned_local`;
+- `Pinned::into_std` and `Pinned::from_std` (2 rows), with the new harness
+  `box_pinned_unmetered_std`.
+
+Their bodies are pinned in `PIN_BODIES`, and the harnesses and their helpers
+`pinned` and `pinned_std` are pinned in `PIN_HARNESSES`. They are actual-Rust
+Kani harnesses on the real functions, with no `kani::assume` and no stub:
+
+| Harness | Instantiation | Checks | Result |
+| --- | --- | --- | --- |
+| `box_pinned_local` | `T = ()` and `u64`, `P = Budget::Limited` over the arbitrary local ledger | `into_pin`, `as_ref` and `as_mut` keep exactly the allocation bytes committed; then either `into_inner` returns an owner that holds them (`charged`), or the dropped `Pinned` releases them; committed bytes back at the start | verified, 0 of 471 checks failed, 4 of 4 covers, 5.3 s |
+| `box_pinned_unmetered_std` | `T = ()` and `u64`, `P = Unmetered` | `into_pin`, `into_std`, `from_std`, `as_ref`, `into_inner`; the owner names no ledger before and after (`uncharged`) | verified, 0 of 453 checks failed, 2 of 2 covers, 0.6 s |
+
+The 2 unreachable checks in each run are core library assertions
+(`fmt::Arguments::from_str`, `Layout::max_size_for_alignment`).
+
+These are consume rows, so they move only when the group closes.
+
+**3. The `src/vec.rs` release row (1 row).** The `released_credit` row at
+`src/vec.rs:664` is in the `Drop` impl of the struct `Allocation` that is local
+to `Vec::drop`, so its key is `('src/vec.rs', 'Allocation', 'drop')`.
+`CHARGE_ROWS` gains exactly that key: a consume row of the closure owner
+`Allocation`, with the `Vec::drop` harnesses (`VEC_DROP`). Its body is pinned.
+The matching of other rows is unchanged. `test_step6_row_bindings` shows that
+wrong keys are still refused even with the group closed:
+
+- the same context and function in `src/deque.rs` or `src/vec/ownership.rs`;
+- another function (`new`);
+- the context `AllocationGuard`;
+- `into_pin` under the context `Vec`.
+
+**Controls.** `charge_closure.py --controls` runs `trust_row_controls`. Its
+four controls are all refused:
+
+- `trust-row-without-box-clause` and `trust-row-without-vec-clause`: on a copy
+  with the clause reworded in the `# Safety` section, the row returns to
+  `premise-stated-not-proved`;
+- `trust-row-unlisted-function` (`from_raw`) stays stated;
+- `trust-row-other-contract`: a `released_credit` row in a listed function is
+  not `trust-boundary`.
+
+`test_step6_row_bindings` also checks:
+
+- without the mark the rows are stated, and without the contract they are
+  unproved;
+- a changed body, an item outside the list or an unlisted function is refused;
+- each new harness is required for its rows in the what-if.
+
+**Counts** (certificate obligations, local count with the fresh
+`budget-native` and `owner-protocol` summaries of this step; the other area
+summaries and the direct-Verus summary are reused, their sources unchanged):
+
+| Disposition | Before (`abcd6e6`) | After |
+| --- | ---: | ---: |
+| `trust-boundary` | 1 | 5 |
+| `pinned-ownership-induction` | 42 | 42 |
+| `pinned-ownership-induction+trust` | 0 | 0 |
+| `premise-stated-not-proved` | 919 | 915 |
+| total | 1,196 | 1,196 |
+
+The four rows that move now are the `from_raw_parts` rows: they do not depend
+on the group.
+
+**What-if run** (not a certificate result; the two open group sites taken as
+harnessed):
+
+- 62 rows move from stated to `pinned-ownership-induction+trust`: the 55 of
+  step 6 and the 7 rows bound here;
+- by contract: `transferred_credit` 54, `released_credit` 4,
+  `allocation_credit` 2, `reallocation_credit` 2;
+- the stated count would be 853;
+- one Box/Vec credit row would still be stated: `Box::from_raw`, for the reason
+  in the table above.
+
+**Checks** (fresh on this tree; the container restarted during the first
+`verify_owner_protocol` run, which was lost and rerun):
+
+| Check | Result | Time |
+| --- | --- | --- |
+| byte check against `72c1872` | same 691 / 834 / 706 / 645 / 573, different 0 | 1 min |
+| `cargo kani` on the two new harnesses | both verified, covers 4/4 and 2/2 | 43 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 16 scanner, 5 group closure and 4 trust row controls refused | 20 s |
+| `python3 scripts/verify_budget_native.py --mutations` | exit 0; 87 harnesses (85 + 2), 16 controls detected | 33 min 26 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` (rerun after the restart) | exit 0, pass, `source_closure_complete` true | 19 min 31 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK | under 1 min |
+| `test_verify.LedgerBasisTests`, `test_verify.PremiseTests` | 15 and 12 tests OK | 31 s |
+| `cargo test` (default; `--all-features`) | 451 and 463 passed | a few min |
+| `bash scripts/verify.sh` | PASS, 97 runner tests | 2 min 45 s |
+| `bash scripts/verify.sh --check docs` | PASS | under 1 min |

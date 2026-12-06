@@ -1787,11 +1787,12 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(cc.trusted('Buffer'),[])
         # Step 5: the consuming Box functions and the cross-owner Box/Vec sites have harnesses,
         # and so have the four macro bodies, but the group stays open (the Strong release
-        # and two VecDeque creations), so their rows stay stated.
+        # and two VecDeque creations), so their rows stay stated. Since 2026-12-06 the
+        # VecDeque exchange is harnessed (unrolled); the Strong release keeps the group open.
         for function in ('into_inner','take','into_raw_parts'):
             self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)),ps.STATED_NOT_PROVED,function)
         self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0] in cc.GROUP and e['disposition'] in ('open','excluded')),
-                         ['try_clone_from','try_from_box_with'])
+                         ['try_from_box_with'])
         for k,e in cc.SITES.items():
             if k[1]=='macro':self.assertEqual(e['disposition'],'harness',k)
         for owner in cc.GROUP:self.assertFalse(cc.closed(owner,base),owner)

@@ -7957,3 +7957,155 @@ harnessed):
 | `cargo test` (default; `--all-features`) | 451 and 463 passed | a few min |
 | `bash scripts/verify.sh` | PASS, 97 runner tests | 2 min 45 s |
 | `bash scripts/verify.sh --check docs` | PASS | under 1 min |
+
+#### Step 6, the unrolled exchange harness (owner approval of 2026-12-06)
+
+The owner approved option (a) of the memory measurement of the
+`VecDeque::try_clone_from` exchange. With the product loop contracts
+(`--cfg jzap_loop_contracts`), the clone path of an element type without a copy
+witness (`clone_to`: `into_vec`, `Vec::try_extend_cloned`, `from_vec`) ran CBMC
+past a 12 GB address-space cap while converting the formula, at unwind 2, 3, 5
+and 8, with cadical, minisat and DIMACS output alike. The extra cost is the
+write-set instrumentation of the contracted loop in `try_resize_with_init`
+(4,380 write-set assignment checks in the symbolic execution output, none in
+the passing Vec harness of a similar size). Without that cfg the loops are
+unrolled, and the same exchange verifies in under 0.5 GB.
+
+**Basis, recorded exactly.** The site entry, the charge-closure summary, the
+budget-native summary and this section carry the same text:
+
+> unrolled without the loop contract, unwinding assertions on, unwind 8,
+> length 1 / (0, 1), fixed ledger (256, 0)
+
+It is a run of the build without the loop contracts, for the listed fixed
+instance. It is not a run of the contract configuration, and it says nothing
+about other lengths, other ledgers or the arbitrary local ledger (which ran out
+of memory even without the cfg).
+
+No product behaviour changed. The only file under `src/` that changed is the
+cfg(kani) proof file `src/deque/charge_proofs.rs`. The byte check against
+`72c1872` reports the same 691 / 834 / 706 / 645 / 573 functions and 0
+different.
+
+**Harness** `deque::proofs::charge::deque_try_clone_from_exchange_fixed`
+(`#[kani::unwind(8)]`; the swap of a whole owner,
+`swap_nonoverlapping_chunks::<8>`, needs 7). Its element `Token` is one byte,
+with a `TryClone` impl and no copy witness, so `try_clone_from` takes the
+exchange. The helper `exchange` builds a target ring and a source ring, then
+checks the charge after every step:
+
+- each ring charges exactly its capacity layout (growth minimum 8 bytes);
+- the source's charge stays beside the target's throughout;
+- on success the lengths are equal and the target holds exactly the
+  replacement's charge (the exchanged-out storage is released);
+- on refusal the target keeps its length and its own charge;
+- after the source and then the target are dropped, the committed bytes are back
+  at their start.
+
+| Case | Ledger | Cover |
+| --- | --- | --- |
+| lengths (1, 1) | fixed (256, 0) | "exchanged (1, 1)" |
+| lengths (1, 1) | fixed (16, 0): both rings hold 8 bytes, the replacement's 1 is refused | "refused (1, 1)" |
+| lengths (0, 1) | fixed (256, 0) | "exchanged (0, 1)" |
+| lengths (0, 1) | fixed (8, 0) | "refused (0, 1)" |
+
+No `kani::assume` and no stub. The harness, `exchange`, `tokens` and
+`Token::try_clone` are pinned in `PIN_DEQUE_HARNESSES`, and the body of
+`VecDeque::try_clone_from` in `PIN_BODIES`. Every item is marked
+`#[cfg(not(jzap_loop_contracts))]`, so none of them exists in the build with
+the loop contracts.
+
+**Runner.** `scripts/charge_closure.py` adds `UNROLLED_HARNESSES` (harness ->
+unwind bound and basis), `UNROLLED_MARK` and the site helper `unrolled`, which
+puts the basis on the site entry. `check_harnesses` refuses:
+
+- a marked harness that is not listed, or a listed harness that is not marked;
+- a listed harness with another `#[kani::unwind]` bound, or one that is
+  std-gated.
+
+`scripts/verify_budget_native.py` runs three Kani invocations (`plan`): the
+loop-contract one, the `--features std` one, and a third without RUSTFLAGS for
+the listed harnesses only, in its own target directory
+(`target/kani-unrolled`). `check_plan` refuses:
+
+- a harness run twice or not at all;
+- a harness outside `UNROLLED_HARNESSES` run without the cfg, or a listed one
+  run with it;
+- RUSTFLAGS other than `--cfg jzap_loop_contracts`;
+- a command not of the pinned form, or any flag that could turn unwinding
+  assertions off (`--no-unwinding-checks`, `--cbmc-args`, and the like), in a
+  command or in `Cargo.toml`.
+
+`check_logs` checks that each log ran exactly the harnesses of its invocation.
+
+**Controls.**
+
+- `charge_closure.py --controls`, three new scanner controls, all refused:
+  - `unrolled-harness-unmarked` (the mark removed);
+  - `unrolled-harness-bound-changed` (`unwind(8)` to `unwind(2)`);
+  - `unrolled-mark-on-another-harness` (the mark on `deque_try_clone_fixed`).
+- `verify_budget_native.py`, five plan controls on every run, all refused:
+  - `unlisted-harness-without-loop-contracts`;
+  - `listed-harness-with-loop-contracts`;
+  - `unwinding-checks-off` (`--no-unwinding-checks`);
+  - `unwinding-assertions-off-by-cbmc-args`;
+  - `unwinding-checks-off-in-cargo-toml`.
+- `verify_budget_native.py --mutations`, one Kani control:
+  `unrolled-unwind-too-small`. On a copy with `unwind(2)`, the unrolled
+  invocation must fail, and every failure must be an unwinding assertion. The
+  failure is in `swap_nonoverlapping_chunks::<8>`. This shows that the
+  assertions are on in that invocation.
+
+**Harness result** (the unrolled invocation of `verify_budget_native.py`):
+verified, 0 of 1,344 checks failed (18 unreachable), 4 of 4 covers satisfied,
+21.2 s verification time. The control `unrolled-unwind-too-small` failed only
+on the unwinding assertion of `swap_nonoverlapping_chunks::<8>`
+(`unwinding assertion loop 0`).
+
+**Group status.** The exchange site is now `harness`, with the basis above on
+its entry. The group is still not closed.
+
+| Before | After |
+| --- | --- |
+| `Strong::try_from_box_with` (`open`), `VecDeque::try_clone_from` exchange (`open`, out of memory) | `Strong::try_from_box_with` (`open`, not decided) |
+
+`Strong::try_from_box_with` was not worked on.
+
+**Counts** (certificate obligations, local count with the fresh
+`budget-native`, `owner-protocol` and `vec-deque` summaries of this step; the
+other area summaries and the direct-Verus summary are reused, their sources
+unchanged). No row moves: the group is still open.
+
+| Disposition | Before (`75103da`) | After |
+| --- | ---: | ---: |
+| `trust-boundary` | 5 | 5 |
+| `pinned-ownership-induction` | 42 | 42 |
+| `pinned-ownership-induction+trust` | 0 | 0 |
+| `premise-stated-not-proved` | 915 | 915 |
+| total | 1,196 | 1,196 |
+
+**What-if run** (not a certificate result): with `Strong::try_from_box_with`,
+the one remaining open group site, taken as harnessed, the whole group closes.
+62 rows move from stated to `pinned-ownership-induction+trust`, the same 62 as
+in "Step 6, row bindings". The stated count would be 853. The one Box/Vec
+credit row still stated is `Box::from_raw`.
+
+**Checks** (fresh on this tree, run one at a time):
+
+| Check | Result | Time |
+| --- | --- | --- |
+| byte check against `72c1872` | same 691 / 834 / 706 / 645 / 573, different 0 | 1 min |
+| `python3 scripts/charge_closure.py --controls` | pass; 19 scanner, 5 group closure and 4 trust row controls refused | 20 s |
+| `python3 scripts/verify_budget_native.py --mutations` | exit 0; 88 harnesses (83 with the loop contracts, 4 std, 1 unrolled); 17 Kani controls detected, 5 plan controls refused | 37 min 39 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0, pass, `source_closure_complete` true | 22 min 40 s |
+| `python3 scripts/verify_deque.py --kani --mutations` | exit 0, pass, complete; 9 harnesses, 11 controls | 9 min 55 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK | 18 s |
+| `test_verify.LedgerBasisTests`, `test_verify.PremiseTests` | 16 and 12 tests OK | 32 s |
+| `cargo test` (default; `--all-features`) | 451 and 463 passed | 35 s and 31 s |
+| `bash scripts/verify.sh` | PASS, 98 runner tests | 3 min 3 s |
+| `bash scripts/verify.sh --check docs` | PASS | under 1 min |
+
+The first `verify_owner_protocol.py` attempt stopped after 0 s because the
+Verus path was not set in the shell (`/workspace/.devtools` is absent in this
+container). It was rerun with the cached toolchain paths, and that run is the
+one reported.

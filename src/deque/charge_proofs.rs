@@ -367,3 +367,82 @@ fn deque_try_from_std_in_owned() {
         }
     }
 }
+
+// The exchange of try_clone_from (`mem::swap(self, &mut replacement)`), reached
+// only for an element type without a copy witness. That type's clone path
+// (clone_to: into_vec, Vec::try_extend_cloned, from_vec) ran CBMC out of memory
+// with the product loop contracts, so this harness exists only in the build
+// without `jzap_loop_contracts`: its loops are unrolled, unwinding assertions
+// stay on, unwind 8 (the swap of a whole owner needs 7). It runs in its own Kani
+// invocation (scripts/charge_closure.py UNROLLED_HARNESSES). Token is one byte
+// with a TryClone and no copy witness: the ring's growth minimum is 8 bytes and
+// the replacement holds exactly one.
+#[cfg(not(jzap_loop_contracts))]
+#[derive(Debug)]
+struct Token(u8);
+
+#[cfg(not(jzap_loop_contracts))]
+impl crate::TryClone for Token {
+    fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Token(self.0))
+    }
+}
+
+#[cfg(not(jzap_loop_contracts))]
+fn tokens(budget: &MemoryBudget, len: usize) -> VecDeque<Token, Budget<'_>> {
+    let mut owner = VecDeque::<Token, _>::new_in(Budget::Limited(budget));
+    if len == 1 {
+        let _ = owner.try_push_back(Token(kani::any()));
+    }
+    owner
+}
+
+// try_clone_from of a ring of `source` values into a ring of `target` values:
+// the source's charge stays beside the target's; on success the target holds
+// the replacement's charge (the exchanged-out storage released), on refusal its
+// own. Returns whether the exchange happened.
+#[cfg(not(jzap_loop_contracts))]
+fn exchange(budget: &MemoryBudget, target: usize, source: usize) -> bool {
+    let ledger = Accounting::Local(budget);
+    let before = committed(ledger);
+    let mut owner = tokens(budget, target);
+    charged(&owner, ledger, before);
+    let middle = committed(ledger);
+    let values = tokens(budget, source);
+    charged(&values, ledger, middle);
+    let held = before + values.cap.layout().size();
+    charged(&owner, ledger, held);
+    let exchanged = match crate::TryClone::try_clone_from(&mut owner, &values) {
+        Ok(()) => {
+            assert!(owner.len() == values.len());
+            charged(&owner, ledger, held);
+            true
+        }
+        Err(_) => {
+            assert!(owner.len() == target);
+            charged(&owner, ledger, held);
+            false
+        }
+    };
+    drop(values);
+    charged(&owner, ledger, before);
+    drop(owner);
+    assert!(committed(ledger) == before);
+    exchanged
+}
+
+// Lengths (1, 1): both rings hold 8 bytes and the replacement 1, refused at
+// limit 16. Lengths (0, 1): the empty ring holds nothing, refused at limit 8.
+#[cfg(not(jzap_loop_contracts))]
+#[kani::proof]
+#[kani::unwind(8)]
+fn deque_try_clone_from_exchange_fixed() {
+    let exchanged = exchange(&fixed(256, 0), 1, 1);
+    kani::cover!(exchanged, "exchanged (1, 1)");
+    let exchanged = exchange(&fixed(16, 0), 1, 1);
+    kani::cover!(!exchanged, "refused (1, 1)");
+    let exchanged = exchange(&fixed(256, 0), 0, 1);
+    kani::cover!(exchanged, "exchanged (0, 1)");
+    let exchanged = exchange(&fixed(8, 0), 0, 1);
+    kani::cover!(!exchanged, "refused (0, 1)");
+}

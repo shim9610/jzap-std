@@ -125,6 +125,11 @@ def h(*names):
     return dict(disposition='harness', harnesses=[qualify(n) for n in names])
 
 
+def unrolled(*names):
+    """A site harnessed only by UNROLLED_HARNESSES: the entry carries their basis."""
+    return dict(h(*names), basis='; '.join(UNROLLED_HARNESSES[qualify(n)][1] for n in names))
+
+
 def d(disposition, reason):
     return dict(disposition=disposition, reason=reason)
 
@@ -211,6 +216,7 @@ DQ_STD = (Q + 'deque_try_from_std_in_local', Q + 'deque_try_from_std_in_owned')
 DQ_FROM_VEC = DQ_ROUND + DQ_STD
 DQ_INTO_VEC = DQ_ROUND
 DQ_DROP = (Q + 'deque_new_in_local', Q + 'deque_grow_unwrapped_fixed', Q + 'deque_shrink_fixed')
+DQ_EXCHANGE = (Q + 'deque_try_clone_from_exchange_fixed',)
 UNSIZE = ('box_unsize_local',)
 PIN_UNSIZE = ('box_pin_unsize_local',)
 # Step 6 row bindings: the Pinned functions.
@@ -252,6 +258,17 @@ VEC_FROM_BOX = (V + 'vec_from_boxed_slice_local',)
 # Harnesses that need the `std` feature (OsStr, Path); scripts/verify_budget_native.py
 # runs them in a second Kani invocation with `--features std`.
 STD_HARNESSES = tuple(H + x for x in OS_STR + OS_STRING + OS_CLONE_FROM + PATH_CLONE_FROM)
+# Harnesses run without `--cfg jzap_loop_contracts` (owner approval of 2026-12-06,
+# option (a)): in a third Kani invocation of scripts/verify_budget_native.py, with
+# the product loops unrolled (no loop contract) and unwinding assertions on. Each
+# is marked in its proof file by UNROLLED_MARK, which removes it from the build
+# with the loop contracts; harness -> (unwind bound, basis). The basis is the
+# exact instantiation text the site entry, the summary and the docs carry, so the
+# harness is never presented as a run of the contract configuration.
+UNROLLED_MARK = '#[cfg(not(jzap_loop_contracts))]'
+UNROLLED_BASIS = ('unrolled without the loop contract, unwinding assertions on, unwind 8, length 1 / (0, 1), '
+                  'fixed ledger (256, 0)')
+UNROLLED_HARNESSES = {DQ_EXCHANGE[0]: (8, UNROLLED_BASIS)}
 FROM_UTF8 = STR + STR_STD + STR_CHARS + STR_TEXTS
 # Every harness that runs Box::into_raw_parts (its ptr::read of the policy).
 INTO_RAW_PARTS = (STRING + INTO_INNER + INTO_SLICE + TAKE_WRITE + ASSUME + LEAK + UNMETERED_STD + INTO_ITER + FROM_UTF8 + C_STR
@@ -435,10 +452,7 @@ SITES = {
     ('VecDeque', 'write', 'src/deque.rs', 'VecDeque', 'try_shrink_to', 'self.cap', 1): h(*DQ_SHRINK),
     # The whole-owner exchange of try_clone_from.
     ('VecDeque', 'swap', 'src/deque/traits.rs', 'VecDeque', 'try_clone_from', 'mem::swap(self,&mutreplacement)', 1):
-        d('open', 'not covered: the exchange is reached only for an element type without a copy witness, whose clone '
-                  'path (clone_to: into_vec, Vec::try_extend_cloned, from_vec) ran CBMC out of memory for a one-byte '
-                  'TryClone at length 1 over fixed ledgers (256, 0) and (8, 0), at unwind 5, 3 and 2, and for '
-                  'try_clone_from with lengths (1, 1)'),
+        unrolled(*DQ_EXCHANGE),
     # into_vec reads the policy out of the disarmed owner.
     ('VecDeque', 'extract', 'src/deque.rs', 'VecDeque', 'into_vec', 'ptr::read(&owner.policy)', 1): h(*DQ_INTO_VEC),
     # The release guard of VecDeque::drop.
@@ -605,6 +619,9 @@ INSTANTIATIONS = {
                                    'P = Budget::Limited over the arbitrary local ledger',
     'deque_try_from_std_in_owned': 'std VecDeque<u64>, two values (wrapped); P = OwnedBudget (arbitrary limit and prior charge)',
     'box_string_conversions_local': 'String "ab" (pushed into String::new_in), raw parts and back, then a boxed str; P = Budget::Limited',
+    # Owner approval of 2026-12-06, option (a): the basis text first, then the details.
+    'deque_try_clone_from_exchange_fixed': UNROLLED_BASIS + '; T = a one-byte TryClone without a copy witness (Token); '
+                                           'try_clone_from with lengths (1, 1) and (0, 1), refused at fixed ledgers (16, 0) and (8, 0)',
 }
 DEFAULT_INSTANTIATION = 'T = () and u64 (slices: lengths 0, 1 and 3), P = Budget::Limited'
 # Kani body-mutation controls run by scripts/verify_budget_native.py --mutations
@@ -890,12 +907,14 @@ def proof_items(root, file=PROOFS):
             name = f'{m.group(2)}@{k}'
         out[name] = dict(sha=sha(compact(item)), harness='#[kani::proof]' in m.group(1), text=item,
                                std='#[cfg(feature="std")]' in compact(m.group(1)),
+                               unrolled=compact(UNROLLED_MARK) in compact(m.group(1)),
+                               unwind=re.findall(r'#\[kani::unwind\((\d+)\)\]', compact(m.group(1))),
                                assertions=[l.strip() for l in item.splitlines() if 'assert' in l],
                                covers=item.count('kani::cover!'))
     # Proof-file macros (case generators of the macro-site harnesses), pinned as items too.
     for m in re.finditer(r'\bmacro_rules!\s*(\w+)', text):
         item = text[m.start():block_end(text, text.index('{', m.end()))]
-        out['macro:' + m.group(1)] = dict(sha=sha(compact(item)), harness=False, std=False, assertions=[],
+        out['macro:' + m.group(1)] = dict(sha=sha(compact(item)), harness=False, std=False, unrolled=False, unwind=[], assertions=[],
                                           covers=item.count('kani::cover!'), text=item)
     return text, out
 
@@ -931,6 +950,13 @@ def check_harnesses(root, pins):
         # The std-gated harnesses are exactly the ones run with `--features std`.
         gated = sorted(module + n for n in harnesses if items[n]['std'])
         assert gated == sorted(x for x in STD_HARNESSES if x.startswith(module)), ('std-gated harness set changed', file, gated)
+        # The harnesses marked UNROLLED_MARK are exactly the listed unrolled ones,
+        # each with its pinned unwind bound, and none of them is std-gated.
+        marked = sorted(module + n for n in harnesses if items[n]['unrolled'])
+        assert marked == sorted(x for x in UNROLLED_HARNESSES if x.startswith(module)), ('unrolled harness set changed', file, marked)
+        for x in marked:
+            item = items[x[len(module):]]
+            assert item['unwind'] == [str(UNROLLED_HARNESSES[x][0])] and not item['std'], ('unrolled harness bound changed', x, item['unwind'])
         # Each harness of a macro site reaches an expansion of that macro.
         for k, e in SITES.items():
             if k[1] != 'macro' or e['disposition'] != 'harness':
@@ -1007,6 +1033,7 @@ def report(root=ROOT, out=None, pins=None, body_pins=None, table=None):
                                           instantiation='; '.join(INSTANTIATIONS.get(x.rsplit('::', 1)[-1], DEFAULT_INSTANTIATION)
                                                                   for x in v[2]))
                         for k, v in CHARGE_ROWS.items()},
+                  unrolled=[dict(key=list(k), harnesses=e['harnesses'], basis=e['basis']) for k, e in table.items() if 'basis' in e],
                   controls=sorted(CONTROLS), note='Writer sets from the scanner inventory (the instantiated-kani owner-closure '
                   'mechanism), Kani harnesses on the real functions for the listed instantiations; the owner-credit projection is not used.')
     (out / 'summary.json').write_text(json.dumps(result, indent=1) + '\n')
@@ -1187,6 +1214,19 @@ def controls(root=ROOT, out=None):
            'pinned function body changed')
     mutate('std-harness-ungated', PROOFS, '#[cfg(feature = "std")]\n#[kani::proof]\n#[kani::unwind(5)]\nfn box_os_str_local() {\n',
            '#[kani::proof]\n#[kani::unwind(5)]\nfn box_os_str_local() {\n', 'std-gated harness set changed')
+    # Unrolled harnesses (owner approval of 2026-12-06): a listed harness without
+    # its mark, or with another unwind bound, is refused.
+    mutate('unrolled-harness-unmarked', DEQUE_PROOFS,
+           '#[cfg(not(jzap_loop_contracts))]\n#[kani::proof]\n#[kani::unwind(8)]\nfn deque_try_clone_from_exchange_fixed() {\n',
+           '#[kani::proof]\n#[kani::unwind(8)]\nfn deque_try_clone_from_exchange_fixed() {\n', 'unrolled harness set changed')
+    mutate('unrolled-harness-bound-changed', DEQUE_PROOFS,
+           '#[cfg(not(jzap_loop_contracts))]\n#[kani::proof]\n#[kani::unwind(8)]\nfn deque_try_clone_from_exchange_fixed() {\n',
+           '#[cfg(not(jzap_loop_contracts))]\n#[kani::proof]\n#[kani::unwind(2)]\nfn deque_try_clone_from_exchange_fixed() {\n',
+           'unrolled harness bound changed')
+    mutate('unrolled-mark-on-another-harness', DEQUE_PROOFS,
+           '#[kani::proof]\n#[kani::unwind(5)]\nfn deque_try_clone_fixed() {\n',
+           '#[cfg(not(jzap_loop_contracts))]\n#[kani::proof]\n#[kani::unwind(5)]\nfn deque_try_clone_fixed() {\n',
+           'unrolled harness set changed')
     # Macro sites (follow-up of 2026-12-01).
     mutate('macro-harness-removed', PROOFS,
            '#[kani::proof]\n#[kani::unwind(5)]\nfn box_downcast_local() {\n    let ledger = local();\n    downcast_any(&ledger);\n}\n',
@@ -1370,10 +1410,12 @@ PIN_DEQUE_HARNESSES = {
     'deque_shrink_wrapped_back_fixed': '2bea0ce516b72710ce9b1b3dfc2c18bf2d301486d34e3fca37d0e04fab27330d',
     'deque_shrink_wrapped_fixed': '0006c63b5cc0e3b8711ce6e2e2e237b8fa481daa8b32d090b19eb5e46c7be381',
     'deque_try_clone_fixed': '555109a6edcdf459c76e987dc8660d17cd9146dbd853cba4bcc6791da441ffdf',
+    'deque_try_clone_from_exchange_fixed': 'c7c7bb070fcc9d6770a2d5cc74ddae2a3ac303c255fff5e2592b8ae0bbc30985',
     'deque_try_from_std_in_local': 'd78df7b59dbff8ecfdd9e2ad938ba136d9755bb5d8d631823e7282bf5f6c476d',
     'deque_try_from_std_in_owned': 'ebafe29c3a6ecf3bd377d7080198008bca6104b5cdb883e680605d8bd781be55',
     'deque_vec_round_trip_fixed': '27290b27e5e9ec8302643b6a278402c72fa410aa736a0e6995a5618a242016e2',
     'deque_vec_round_trip_wrapped_fixed': 'ba3521d1e51946a9e1a73d67bb87426662b361274543fe668887d3a9c2b66001',
+    'exchange': '58280132d3f9983f6d1f61865bbc352df8b735c0519a4622de93e9bed862f0e3',
     'fixed': 'a934fd9fb6bdf1e771590ceac754e40556c6690908e0e008efabfc560aea1107',
     'from_std': '7f84da0778828b2ea01ea0f082034c174a4ec5c3b98c4dc31eecb9bb71e8a8ee',
     'grow': '45fef9287f0bef5133a22dc92d2800b4f5c4638ce54a32b3d16b7eff453b7310',
@@ -1381,6 +1423,8 @@ PIN_DEQUE_HARNESSES = {
     'new_in': '8b3d0cd3afb611e3c9ac36aa75917238ef4d6410b0ffe0c94c653a2efdbde5ef',
     'ring': '9dc0e4ac0c504963d1fe2edb22c25a99c001e39612c91e5b0e586994990edc89',
     'shrink': '223748756680b6aa5e42481191421722e7db8349b1fd2c282552668350b39de8',
+    'tokens': 'c603ace7f7dd8d0e05024b233948483caa1c88dafc69aa942169a0b47e661f76',
+    'try_clone': '955dd07afb9155054990d96a3e6e1c5da0ed26edb327d1c3591fd64f53e065f7',
     'vec_charged': '6b265e94d1527b9f1b698a94b037d7e89677a4884c2dd8745870b626d8ee0d58',
     'vec_round_trip': 'f45e59cd6e55bd4f786356255378aae558370fd255aea84e7cfcefbde09dc7e4',
 }
@@ -1465,6 +1509,7 @@ PIN_BODIES = {
     'src/deque.rs|VecDeque|try_from_std_in': '2f93d166762bf550b73f290dd35d36dd7fca38cf577b57c8986a8522416a8443',
     'src/deque.rs|VecDeque|try_shrink_to': '4a23eb0d58ab21996e3343da0c8f82511176580647b8f23873b3c404a4a116e9',
     'src/deque/traits.rs|VecDeque|clone_to': '25b3bb75170bab1ee8fd607626e6815f72bce98e27a1ca957851c54b9fdbbb37',
+    'src/deque/traits.rs|VecDeque|try_clone_from': '9fde474de21249719627a28e69bc94c510154423c9cd8255ab705532e6aff2c7',
     'src/string/convert.rs|String|into_raw_parts': '906aa05febea7810e68cd735cdb7955e23256c9be6bcaaef6c91b89e1e94b068',
     'src/string/convert.rs|String|try_into_boxed_str': '39187861d38dfd78df7fc27ff5f2c3c9933bdeda8e48350469ebd17417d1eba5',
     'src/vec.rs|Allocation|drop': '791be9ba0bcbbd508b7e1b4e81a335db41864461866463c204e2df6bc2440f7b',

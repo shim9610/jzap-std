@@ -1920,6 +1920,28 @@ class LedgerBasisTests(unittest.TestCase):
                 (root/file).write_text(text.replace(old,new))
                 with self.assertRaises(AssertionError,msg=name):lr.check(root)
 
+    def test_unrolled_exchange_harness(self):
+        """Owner approval of 2026-12-06, option (a): the exchange harness runs alone without the loop contracts."""
+        import charge_closure as cc, verify_budget_native as vbn
+        name=cc.DQ_EXCHANGE[0]
+        self.assertEqual(cc.UNROLLED_HARNESSES,{name:(8,'unrolled without the loop contract, unwinding assertions on, unwind 8, '
+                                                     'length 1 / (0, 1), fixed ledger (256, 0)')})
+        key=('VecDeque','swap','src/deque/traits.rs','VecDeque','try_clone_from','mem::swap(self,&mutreplacement)',1)
+        self.assertEqual(cc.SITES[key],dict(disposition='harness',harnesses=[name],basis=cc.UNROLLED_BASIS))
+        self.assertTrue(cc.INSTANTIATIONS[name.rsplit('::',1)[-1]].startswith(cc.UNROLLED_BASIS))
+        invocations=[(l,f,r,g,vbn.command(f,g)) for l,f,r,g in vbn.plan()]
+        self.assertEqual([(l,r,g) for l,f,r,g,c in invocations if r is None],[('native-unrolled.log',None,[name])])
+        toml=(ROOT/'Cargo.toml').read_text()
+        vbn.check_plan(invocations,toml)
+        self.assertEqual(sorted(c['name'] for c in vbn.plan_controls(invocations,toml) if c['refused']),
+                         ['listed-harness-with-loop-contracts','unlisted-harness-without-loop-contracts','unwinding-assertions-off-by-cbmc-args',
+                          'unwinding-checks-off','unwinding-checks-off-in-cargo-toml'])
+        with tempfile.TemporaryDirectory() as tmp:result=cc.report(ROOT,Path(tmp))
+        self.assertEqual(result['unrolled'],[dict(key=list(key),harnesses=[name],basis=cc.UNROLLED_BASIS)])
+        self.assertEqual([b['key'][4] for b in result['group']['blocking']],['try_from_box_with'])
+        text=(ROOT/'scripts/verify_budget_native.py').read_text()
+        self.assertIn("name, harness = 'unrolled-unwind-too-small', charge_closure.DQ_EXCHANGE[0]",text)
+
     def test_charge_closure_refuses_each_scanner_control(self):
         """Rule controls 1, 2, 6, a changed constructor body and the two trust-site checks are refused by the checker."""
         import charge_closure as cc
@@ -1930,6 +1952,7 @@ class LedgerBasisTests(unittest.TestCase):
                           'harness-assumes','ledger-writer-outside-verified',
                           'macro-body-changed','macro-harness-removed','macro-harness-without-expansion','new-charge-field-writer',
                           'safety-doc-without-charge','shared-key-body-changed','std-harness-ungated','trust-site-not-public-unsafe',
+                          'unrolled-harness-bound-changed','unrolled-harness-unmarked','unrolled-mark-on-another-harness',
                           'vec-harness-assumes','vec-new-charge-field-writer','vec-storage-word-borrowed'])
         text=(ROOT/'scripts/verify_budget_native.py').read_text()
         self.assertIn('for name, control in sorted(charge_closure.CONTROLS.items()):',text)

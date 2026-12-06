@@ -97,6 +97,17 @@ def check_logs(texts):
         assert checked == sorted(group), ('harnesses checked differ from the invocation', log_name, checked)
 
 
+def expected_controls():
+    """Names of the Kani controls a --mutations run records, in run order."""
+    import policy_spec
+    return (['unmodeled-reserve-panic', 'ledger-cell-get-changed', policy_spec.CONTROL]
+            + sorted(charge_closure.CONTROLS) + ['unrolled-unwind-too-small'])
+
+
+PLAN_CONTROLS = ['unlisted-harness-without-loop-contracts', 'listed-harness-with-loop-contracts', 'unwinding-checks-off',
+                 'unwinding-assertions-off-by-cbmc-args', 'unwinding-checks-off-in-cargo-toml']
+
+
 def plan_controls(invocations, cargo_toml):
     """The plan check refuses each listed change (no Kani run)."""
     out = []
@@ -271,6 +282,8 @@ def main():
             assert failures and all(f.startswith('unwinding assertion loop') for f in failures), ('unrolled control failed elsewhere', failures)
             controls.append(dict(name=name, detected=True, harness=harness))
     assert digest() == before, 'budget verification inputs changed'
+    assert [c['name'] for c in plan_checks] == PLAN_CONTROLS, 'plan controls changed'
+    assert not args.mutations or [c['name'] for c in controls] == expected_controls(), ('Kani controls changed', [c['name'] for c in controls])
     report = dict(status='pass', source_sha256=before, source_unchanged=True,
                   kani_harnesses=HARNESSES, controls=controls, plan_controls=plan_checks,
                   invocations=[dict(log=l, features=f, rustflags=r, harnesses=g, command=c) for l, f, r, g, c in invocations],

@@ -449,7 +449,12 @@ def main():
     assert direct_verus['status']=='pass' and direct_verus['source_unchanged'] and direct_verus['mutations_run']
     budget_native=json.loads(evidence(ROOT/'target/verification/budget-native/summary.json').read_text())
     assert budget_native['status']=='pass' and budget_native['source_unchanged'] and budget_native['mutations_run']
-    assert [c['name'] for c in budget_native['controls']]==['unmodeled-reserve-panic','ledger-cell-get-changed'] and all(c['detected'] for c in budget_native['controls'])
+    # The runner records one control per pinned mutation; the list grew with
+    # issue #16 unit 2 (17 at step 6). verify_budget_native.expected_controls()
+    # names them, and every plan control must be refused.
+    import verify_budget_native
+    assert [c['name'] for c in budget_native['controls']]==verify_budget_native.expected_controls() and all(c['detected'] for c in budget_native['controls'])
+    assert [c['name'] for c in budget_native['plan_controls']]==verify_budget_native.PLAN_CONTROLS and all(c['refused'] for c in budget_native['plan_controls'])
     assert run('shared')==0
     shared=json.loads(evidence(ROOT/'target/verification/shared/proofs/summary.json').read_text())
     assert shared['status']=='pass' and shared['source_unchanged'] and shared['kani_run'] and shared['loom_run']

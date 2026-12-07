@@ -22,10 +22,24 @@ unsafe fn control_from_value<T: ?Sized, C: Counter, P: SharedPolicy>(
             .cast::<*mut u8>()
             .write(base.as_ptr());
     }
-    if result.addr() != base.as_ptr().addr()
-        || !core::ptr::eq(result.with_addr(original.addr()), original)
-    {
+    if result.addr() != base.as_ptr().addr() {
         return Err(Error::Layout);
+    }
+    // The metadata is every representation word after the data component: the
+    // write above must have left it equal to the source's (as ptr::eq compares
+    // it after restoring the address). A thin pointer has no such word.
+    let Some(words) =
+        core::mem::size_of::<*mut Control<C, P, T>>().checked_div(core::mem::size_of::<usize>())
+    else {
+        return Err(Error::Layout);
+    };
+    let new = core::ptr::addr_of!(result).cast::<usize>();
+    let old = core::ptr::addr_of!(original).cast::<usize>();
+    for i in 1..words {
+        // SAFETY: i is below the pointer's word count; both are initialized pointers.
+        if unsafe { new.add(i).read() != old.add(i).read() } {
+            return Err(Error::Layout);
+        }
     }
     NonNull::new(result).ok_or(Error::Layout)
 }

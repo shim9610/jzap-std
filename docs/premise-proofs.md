@@ -8109,3 +8109,82 @@ The first `verify_owner_protocol.py` attempt stopped after 0 s because the
 Verus path was not set in the shell (`/workspace/.devtools` is absent in this
 container). It was rerun with the cached toolchain paths, and that run is the
 one reported.
+
+#### Step 6, `Strong::try_from_box_with` rewrite: performance (owner approval of 2026-12-07)
+
+Status: **unverified draft.** The product change is applied and measured; the
+Kani, Verus, Miri, byte-check and certificate runs for it have not been done.
+
+**Change.** `control_from_value` (`src/shared/convert.rs`) keeps its first
+condition (`result.addr() == base.addr()`). In place of
+`ptr::eq(result.with_addr(original.addr()), original)` it compares every
+representation word of `result` and `original` after the first, read as
+`usize`. The word count is `size_of::<*mut Control<..>>().checked_div(size_of::<usize>())`
+(a checked division, for `clippy::arithmetic_side_effects`); `None` returns
+`Error::Layout`. Under Kani the `with_addr` round trip does not keep the
+address (the pointer keeps the new allocation's object), so the old check is
+always false there. Changing `ptr::eq` to an address model, or CBMC
+`--object-bits` 8 or 32, did not change that.
+
+**Benchmark.** `tools/throughput-analysis/src/bin/from_box.rs`. Every timed call
+creates the std `Box` (same method on both sides), converts it and drops the
+owner. std: `Rc`/`Arc::from(Box)`; jzap: `try_from_box_in(Box::from_std(b))`,
+and `try_from_box_with` into a local or concurrent budget.
+
+Reproduction (base = `git archive ed597df` with the same bench file):
+
+```bash
+python3 tools/throughput-analysis/compare.py --binary base=<base from_box> --binary cand=<candidate from_box> --small-tasks "" --output target/verification/strong-from-box/time
+```
+
+Seeds 617, 6203 and 96011, one pinned CPU, rotated order, 420 accepted
+intervals, each at least 1.13 s. The CI is a 95% t-interval over the three
+per-seed ratios. The timing binary rebuilt with the checked division is
+byte-identical to the measured candidate binary.
+
+| Task (unmetered) | std ns (base bin / cand bin) | base ns | cand ns | cand/base (95% CI) | base/std | cand/std |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rc `u64` | 13.69 / 14.33 | 19.83 | 20.42 | 1.030 (0.84–1.22) | 1.449 | 1.425 |
+| Rc `[u64; 8]` | 21.28 / 21.51 | 18.42 | 18.51 | 1.005 (0.97–1.04) | 0.866 | 0.861 |
+| Rc `[u64]` len 1 | 24.59 / 25.54 | 23.44 | 21.88 | 0.933 (0.79–1.08) | 0.953 | 0.857 |
+| Rc `[u64]` len 8 | 23.40 / 25.30 | 20.84 | 20.46 | 0.982 (0.90–1.06) | 0.891 | 0.809 |
+| Rc `[u64]` len 64 | 27.35 / 28.81 | 26.84 | 28.20 | 1.051 (0.73–1.37) | 0.981 | 0.979 |
+| Rc `str` | 24.99 / 26.90 | 24.19 | 26.40 | 1.091 (0.53–1.67) | 0.968 | 0.981 |
+| Rc `dyn Any` | 21.83 / 26.00 | 19.91 | 19.87 | 0.998 (0.91–1.09) | 0.912 | 0.764 |
+| Arc `u64` | 21.57 / 21.18 | 23.73 | 25.54 | 1.076 (0.93–1.23) | 1.100 | 1.205 |
+| Arc `[u64; 8]` | 26.42 / 25.95 | 25.79 | 26.43 | 1.025 (0.92–1.14) | 0.976 | 1.018 |
+| Arc `[u64]` len 1 | 28.18 / 26.48 | 26.52 | 26.30 | 0.992 (0.96–1.02) | 0.941 | 0.993 |
+| Arc `[u64]` len 8 | 29.30 / 28.15 | 27.79 | 27.82 | 1.001 (0.90–1.10) | 0.948 | 0.988 |
+| Arc `[u64]` len 64 | 36.25 / 38.18 | 35.07 | 33.92 | 0.967 (0.957–0.977) | 0.967 | 0.888 |
+| Arc `str` | 30.87 / 28.62 | 28.68 | 29.51 | 1.029 (0.91–1.15) | 0.929 | 1.031 |
+| Arc `dyn Any + Send + Sync` | 30.66 / 28.69 | 29.08 | 31.42 | 1.081 (0.95–1.20) | 0.948 | 1.095 |
+
+- Candidate vs base: only Arc `[u64]` len 64 has a CI that excludes 1, and the
+  candidate is faster there. The same std code measured in the two binaries
+  differs by up to about 15% (Rc `dyn` 21.8 vs 26.0 ns).
+- Budget rows (optional budget's total cost, not a std verdict): Rc local
+  20.5–29.1 ns base, 19.8–26.8 ns candidate; Arc concurrent 38.4–46.2 ns base,
+  38.97–45.7 ns candidate; no CI excludes 1.
+- Above +15% vs std: Rc `u64` (base 1.449, candidate 1.425) and Arc `u64`
+  (candidate 1.205, base 1.100). In the std loop LLVM removes the `Box<u64>`
+  allocation and free; the jzap loop keeps that malloc and free in both builds.
+  Why LLVM removes it only on the std side was not determined. This gap exists
+  before the change.
+
+**Memory** (`shared-memory` build, seed 617, 64 cases per task): base and
+candidate CSVs are byte-identical. Unmetered: the same allocation calls and the
+same held and peak requested bytes as std. Budgeted: +8 requested bytes (the
+policy handle in the control block).
+
+**Assembly** (v0-mangled release builds): base keeps the old check as a
+constant-true `mov $1,%al; test %al,%al; je` and a cold `Error::Layout` path;
+the candidate folds the metadata-word loop away for every shape. Allocation and
+free calls and payload copies are the same. Epoch-loop instructions: Word JRc
+104→96, Array JRc 123→117, Slice JRc 139→124, Text JArc 135→113, DynLocal JRc
+131→128, DynShared JArc 146→127.
+
+**Checks run:** `cargo test` default (451 passed) and `--all-features` (463
+passed) on the candidate before the checked division; `cargo fmt --check` and
+`cargo clippy --lib -D warnings` (default and all features) after it. Not run:
+Miri, Kani, Verus, the byte check of the five benchmark binaries, the
+certificate.

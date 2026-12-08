@@ -1176,16 +1176,40 @@ def trust_row_controls(root=ROOT):
             got = ps.disposition('transferred_credit', base | marks, None, row)
             assert got == ps.STATED_NOT_PROVED, ('trust row control not refused', name, got)
             results.append(dict(name=name, refused=True, disposition=got))
-    # Not listed: from_raw (its policy literal is library code), and a credit row
-    # of another contract inside a listed function.
+    # Not trust-boundary: from_raw (its policy literal is library code), and a credit
+    # row of another contract inside a listed function.
     marks = {ps.TRUST_DOC + f + '|' + n for f, n in stated_safety_clauses(root)}
+    raw = dict(file='src/boxed/owned.rs', context='Box < T >', function='from_raw')
     for name, contract, row in (
-            ('trust-row-unlisted-function', 'transferred_credit',
-             dict(file='src/boxed/owned.rs', context='Box < T >', function='from_raw')),
+            ('trust-row-unlisted-function', 'transferred_credit', raw),
             ('trust-row-other-contract', 'released_credit', site)):
         got = ps.disposition(contract, base | {contract} | marks, None, row)
         assert got != ps.TRUSTED, ('trust row control not refused', name, got)
         results.append(dict(name=name, refused=True, disposition=got))
+    # from_raw is instantiated-kani+trust (owner approval of 2026-12-08) only with the
+    # caller's clause stated and the policy determinism harnesses and control verified.
+    import policy_spec
+    facts = {'kani:' + h for h in policy_spec.harness_names()} | {'kani-control:' + policy_spec.CONTROL}
+    assert ps.disposition('transferred_credit', base | marks | facts, None, raw) == ps.INSTANTIATED_TRUST, 'mixed row not bound on the source'
+    unmetered = 'kani:' + policy_spec.HARNESS_MODULE + '::' + policy_spec.SIMPLE[('Unmetered', 'budget')]
+    for name, verified in (
+            ('kani-trust-row-without-harness', base | marks | facts - {unmetered}),
+            ('kani-trust-row-without-control', base | marks | facts - {'kani-control:' + policy_spec.CONTROL})):
+        got = ps.disposition('transferred_credit', verified, None, raw)
+        assert got == ps.STATED_NOT_PROVED, ('mixed row control not refused', name, got)
+        results.append(dict(name=name, refused=True, disposition=got))
+    old = '    /// Same storage and ownership conditions as from_raw_parts, without a budget charge.\n'
+    with tempfile.TemporaryDirectory(prefix='jzap-trust-row-') as tmp:
+        work = Path(tmp)
+        shutil.copytree(root / 'src', work / 'src')
+        path = work / 'src/boxed/owned.rs'
+        text = path.read_text()
+        assert text.count(old) == 1, ('control anchor requires review', 'kani-trust-row-without-clause')
+        path.write_text(text.replace(old, '    /// Same storage and ownership conditions as from_raw_parts.\n'))
+        changed = {ps.TRUST_DOC + f + '|' + n for f, n in stated_safety_clauses(work)}
+        got = ps.disposition('transferred_credit', base | changed | facts, None, raw)
+        assert got == ps.STATED_NOT_PROVED, ('mixed row control not refused', 'kani-trust-row-without-clause', got)
+        results.append(dict(name='kani-trust-row-without-clause', refused=True, disposition=got))
     return results
 
 

@@ -8355,3 +8355,70 @@ shared binding row (`shared_value_caller` in `control_from_value`), and it is
 stated. The stated count is therefore 854, not the 853 of the what-if. The one
 Box/Vec credit row still stated is `Box::from_raw` (`src/boxed/owned.rs`),
 which awaits an owner decision.
+
+#### Step 6, `Box::from_raw` bound as `instantiated-kani+trust` (owner approval of 2026-12-08)
+
+The owner approved a mixed basis for the one Box/Vec credit row that was still
+stated: the `transferred_credit` row of `Box::from_raw`
+(`src/boxed/owned.rs:137`, the call `Self::from_raw_parts(.., Unmetered)`). Its
+premise has two parts, and neither basis alone covers both:
+
+| Part of the premise | Who guarantees it | Evidence |
+| --- | --- | --- |
+| The adopted storage has no budget charge | the caller of the `pub unsafe fn` | the `# Safety` clause "without a budget charge" (`charge_closure.TRUST_DOCS`, trust item `public-unsafe-caller`) |
+| The new policy `Unmetered` names no ledger | the library (its own literal) | the pinned `impl AllocationPolicy for Unmetered` and the actual-Rust Kani harness `budget::owned::proofs::budget_and_unmetered_name_one_ledger_on_every_call` (`scripts/policy_spec.py`, `SIMPLE[('Unmetered', 'budget')]`) |
+
+**Rule.** `premise_status.KANI_TRUST_ROWS` lists the row. It is reported as
+`instantiated-kani+trust`. This row-level rule is separate from rule C of
+`scripts/local_acceptance.py`, which is contract-level and admits the item
+`core-semantics` only. `kani_trust_row` grants the basis only while:
+
+- the function's `# Safety` clause is marked stated on the source
+  (`trust-doc:src/boxed/owned.rs|from_raw`);
+- every policy determinism harness of `scripts/policy_spec.py` and its
+  body-mutation control are in the verified set.
+
+`check_kani_trust_rows` (called by `check_trusted`) refuses an entry unless its
+item is `public-unsafe-caller` with a `TRUST_DOCS` clause, its function is a
+`pub unsafe fn` with exactly the pinned text, its contracts are credit
+contracts, and its Kani fact is a pinned simple policy of `policy_spec.SIMPLE`.
+A row cannot be in both `TRUST_BOUNDARY_ROWS` and `KANI_TRUST_ROWS`.
+
+No file under `src/` changed. No new harness was written and no Kani run was
+needed: the harness and the pins already existed. There is no body-mutation
+control for `Unmetered::budget` itself; its body is held by the text pin of
+`policy_spec.py`.
+
+**Controls** (`charge_closure.py --controls`, `trust_row_controls`; 7 now):
+
+| Control | Change | Result |
+| --- | --- | --- |
+| `kani-trust-row-without-harness` | the `Unmetered` harness removed from the verified set | stated |
+| `kani-trust-row-without-control` | the policy body-mutation control removed from the verified set | stated |
+| `kani-trust-row-without-clause` | on a copy, "without a budget charge" removed from the `# Safety` section | stated |
+| `trust-row-unlisted-function` (existing) | `from_raw` with the clause only | not `trust-boundary` |
+
+**Checks** (2026-12-08, this tree):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/charge_closure.py --controls` | pass; 20 scanner, 5 group closure and 7 trust row controls refused |
+| `python3 scripts/test_verify.py` | 98 tests OK |
+| `bash scripts/verify.sh --check docs` | PASS |
+| certificate counts (the local recount of the previous subsection, same summaries) | below |
+
+`scripts/source_certificate.py` was not run, for the reason given in the
+previous subsection.
+
+**Counts** (certificate obligations):
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| `instantiated-kani+trust` | 14 | 15 |
+| `trust-boundary` | 5 | 5 |
+| `pinned-ownership-induction` | 42 | 42 |
+| `pinned-ownership-induction+trust` | 62 | 62 |
+| `premise-stated-not-proved` | 854 | 853 |
+| total | 1,197 | 1,197 |
+
+No Box/Vec credit row is stated now.

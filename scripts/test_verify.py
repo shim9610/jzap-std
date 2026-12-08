@@ -1867,9 +1867,27 @@ class LedgerBasisTests(unittest.TestCase):
             self.assertEqual(ps.disposition('transferred_credit',base|marks,None,row),ps.TRUSTED)
             self.assertEqual(ps.disposition('transferred_credit',base,None,row),ps.STATED_NOT_PROVED)
             self.assertEqual(ps.disposition('transferred_credit',(base|marks)-{'transferred_credit'},None,row),ps.UNPROVED)
-        self.assertEqual(ps.disposition('transferred_credit',base|marks,None,from_raw),ps.STATED_NOT_PROVED)
+        # Box::from_raw (owner approval of 2026-12-08): the caller's clause and the Kani policy fact
+        # together, as instantiated-kani+trust; stated without either, never trust-boundary.
+        self.assertEqual(ps.disposition('transferred_credit',base|marks,None,from_raw),ps.INSTANTIATED_TRUST)
+        self.assertEqual(ps.disposition('transferred_credit',base,None,from_raw),ps.STATED_NOT_PROVED)
+        unmetered='kani:'+policy_spec.HARNESS_MODULE+'::'+policy_spec.SIMPLE[('Unmetered','budget')]
+        self.assertEqual(ps.disposition('transferred_credit',(base|marks)-{unmetered},None,from_raw),ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.disposition('transferred_credit',(base|marks)-{'kani-control:'+policy_spec.CONTROL},None,from_raw),ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.disposition('released_credit',base|marks,None,from_raw),ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.check_kani_trust_rows(ROOT),{('src/boxed/owned.rs','Box','from_raw'):'public-unsafe-caller'})
+        key=('src/boxed/owned.rs','Box','from_raw')
+        for bad in (dict(ps.KANI_TRUST_ROWS[key],text=ps.KANI_TRUST_ROWS[key]['text'].replace('Unmetered','policy')),
+                    dict(ps.KANI_TRUST_ROWS[key],item='core-semantics'),
+                    dict(ps.KANI_TRUST_ROWS[key],fact=('OwnedBudget','budget')),
+                    dict(ps.KANI_TRUST_ROWS[key],contracts=('raw_parts_owner',))):
+            with self.assertRaises(AssertionError):
+                ps.check_kani_trust_rows(ROOT,rows={key:bad})
+        with self.assertRaises(AssertionError):
+            ps.check_kani_trust_rows(ROOT,rows={('src/boxed/owned.rs','Box','into_raw'):dict(ps.KANI_TRUST_ROWS[key],text='pubfninto_raw(')})
         self.assertEqual(sorted(r['name'] for r in cc.trust_row_controls(ROOT)),
-                         ['trust-row-other-contract','trust-row-unlisted-function','trust-row-without-box-clause','trust-row-without-vec-clause'])
+                         ['kani-trust-row-without-clause','kani-trust-row-without-control','kani-trust-row-without-harness',
+                          'trust-row-other-contract','trust-row-unlisted-function','trust-row-without-box-clause','trust-row-without-vec-clause'])
         # A changed body, an item outside the fixed list or a function without a TRUST_DOCS clause is refused.
         key=('src/boxed/owned.rs','Box','from_raw_parts')
         with self.assertRaises(AssertionError):
@@ -1912,7 +1930,7 @@ class LedgerBasisTests(unittest.TestCase):
             self.assertEqual(ps.disposition('released_credit',(base|marks)-{'kani:'+cc.VEC_DROP[1]},None,release),ps.STATED_NOT_PROVED)
             # The trust-boundary rows do not change with the group.
             self.assertEqual(ps.disposition('transferred_credit',base|marks,None,box_raw),ps.TRUSTED)
-            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,from_raw),ps.STATED_NOT_PROVED)
+            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,from_raw),ps.INSTANTIATED_TRUST)
         finally:
             cc.SITES.clear();cc.SITES.update(saved)
 

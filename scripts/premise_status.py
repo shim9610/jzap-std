@@ -605,9 +605,10 @@ TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
 # clause of scripts/charge_closure.TRUST_DOCS). (file, impl, function) -> item.
 # A row is bound only while the clause is stated on the source: the certificate
 # adds TRUST_DOC + 'file|function' to the verified set for each function whose
-# clause scripts/charge_closure.stated_safety_clauses finds. Considered and left
-# stated: Box::from_raw (its premise also needs its own policy literal
-# `Unmetered` to name no ledger, which is library code, not the caller's promise).
+# clause scripts/charge_closure.stated_safety_clauses finds. Box::from_raw is
+# not one of them (its premise also needs its own policy literal `Unmetered` to
+# name no ledger, which is library code, not the caller's promise): it is a
+# KANI_TRUST_ROWS row below.
 TRUST_BOUNDARY_ROWS = {
     ('src/boxed/owned.rs', 'Box', 'from_raw_parts'): 'public-unsafe-caller',
     ('src/vec/ownership.rs', 'Vec', 'from_raw_parts'): 'public-unsafe-caller',
@@ -625,6 +626,56 @@ TRUST_ROW_TEXT = {
              'len:Checked::new(len),cap:unsafe{crate::capacity::Capacity::from_validated_raw(capacity)},policy,limit,'
              'marker:PhantomData,}}'),
 }
+
+
+# Issue #16 unit 2 (owner approval of 2026-12-08): a credit row whose premise is
+# the charge promise of the public unsafe caller (the TRUST_DOCS clause, marked
+# stated on the source) together with one library fact proved by actual-Rust
+# Kani. Reported as instantiated-kani+trust; the row-level rule is separate
+# from rule C of scripts/local_acceptance.py (contract-level, core-semantics).
+# Box::from_raw: the caller promises storage without a budget charge; the
+# library's policy literal `Unmetered` names no ledger (the pinned impl and the
+# harness of scripts/policy_spec.py, SIMPLE[('Unmetered', 'budget')]).
+KANI_TRUST_ROWS = {
+    ('src/boxed/owned.rs', 'Box', 'from_raw'): dict(
+        item='public-unsafe-caller', contracts=('transferred_credit',),
+        text='pubunsafefnfrom_raw(ptr:*mutT)->Self{unsafe{Self::from_raw_parts(NonNull::new_unchecked(ptr),Unmetered)}}',
+        fact=('Unmetered', 'budget')),
+}
+
+
+def kani_trust_row(contract, site, verified):
+    """INSTANTIATED_TRUST for a KANI_TRUST_ROWS credit row whose # Safety clause is marked stated
+    and whose Kani fact (policy determinism, with its control) is verified, else None."""
+    if site is None:
+        return None
+    key = (site.get('file'), re.sub(r'\s+', '', site.get('context', '')).split('<')[0], site.get('function'))
+    if key not in KANI_TRUST_ROWS or contract not in KANI_TRUST_ROWS[key]['contracts']:
+        return None
+    if TRUST_DOC + key[0] + '|' + key[2] not in verified or not policy_determinism(verified):
+        return None
+    return 'instantiated-kani+trust'
+
+
+def check_kani_trust_rows(root, rows=None):
+    """Refuse a KANI_TRUST_ROWS entry unless its item is public-unsafe-caller with a TRUST_DOCS
+    clause, its function is a `pub unsafe fn` with exactly the pinned text, its contracts are
+    credit contracts, and its Kani fact is a pinned simple policy of scripts/policy_spec.py.
+    Returns key -> item."""
+    import charge_closure as cc
+    import local_acceptance
+    import policy_spec
+    rows = KANI_TRUST_ROWS if rows is None else rows
+    assert not set(rows) & set(TRUST_BOUNDARY_ROWS), 'a row is both trust-boundary and instantiated-kani+trust'
+    for key, row in rows.items():
+        file, _, name = key
+        assert row['item'] == 'public-unsafe-caller' and (file, name) in cc.TRUST_DOCS, ('mixed row without a TRUST_DOCS clause', key)
+        assert set(row['contracts']) <= set(cc.CONTRACTS), ('mixed row of a non-credit contract', key)
+        assert row['fact'] in policy_spec.SIMPLE, ('mixed row whose Kani fact is not a pinned policy harness', key)
+        assert row['text'].startswith('pubunsafefn' + name + '('), ('not a public unsafe fn', key)
+        source = local_acceptance.compact((Path(root) / file).read_text())
+        assert source.count(row['text']) == 1, ('mixed row function changed', key)
+    return {key: row['item'] for key, row in rows.items()}
 
 
 def trust_row(contract, site, verified):
@@ -679,6 +730,7 @@ def check_trusted(root, rows=(), table=None):
         assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
             ('trust-boundary row outside its public unsafe fn', contract, site)
     check_trusted_rows(root)
+    check_kani_trust_rows(root)
     return {name: TRUST_BOUNDARY[name] for name in table}
 
 
@@ -1060,6 +1112,8 @@ def disposition(contract, verified, closure=None, site=None):
         return RELAXED
     if basis is None and trust_row(contract, site, verified):
         return TRUSTED
+    if basis is None and kani_trust_row(contract, site, verified):
+        return INSTANTIATED_TRUST
     owned = charge_basis(contract, site, verified) if basis is None else None
     if owned:
         return owned

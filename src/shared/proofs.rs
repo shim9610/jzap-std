@@ -397,3 +397,7 @@ mod credit;
 // Issue #16 unit 6: the closure harnesses of the allocation guard (scripts/allocation_closure.py).
 #[path = "allocation_proofs.rs"]
 mod allocation;
+
+// Issue #16 unit 6: the composition of the credit and allocation closures (scripts/handle_closure.py).
+#[path = "handle_proofs.rs"]
+mod handle;

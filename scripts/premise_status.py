@@ -900,6 +900,18 @@ def allocation_basis(contract, site, verified):
 
 
 
+# Issue #16 unit 6, the composition of the credit and allocation closures (owner decisions
+# 699434f, 07fe4e4 and cffb6b5): rows of scripts/handle_closure.ROWS. Every handle can be one a
+# user rebuilt by the public unsafe from_raw, so the rows take the +trust form.
+HANDLE = 'pinned-handle-induction'
+HANDLE_TRUST = 'pinned-handle-induction+trust'
+
+
+def handle_basis(contract, site, verified):
+    import handle_closure
+    return handle_closure.basis(contract, site, verified)
+
+
 TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
 
 
@@ -1452,10 +1464,10 @@ STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
 NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
-               CREDIT, CREDIT_TRUST)
+               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST)
 
 
 def premise(contract):
@@ -1502,6 +1514,9 @@ def disposition(contract, verified, closure=None, site=None):
     guard = allocation_basis(contract, site, verified) if basis is None else None
     if guard:
         return guard
+    handle = handle_basis(contract, site, verified) if basis is None else None
+    if handle:
+        return handle
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

@@ -635,6 +635,10 @@ def main():
     from premise_status import ALLOCATION_CHECKED
     allocation_closure.check(ROOT);allocation_closure.check_rows(ROOT)
     verified|={ALLOCATION_CHECKED}|{'kani-control:'+c['name'] for c in shared['allocation_closure'].get('kani_controls',[]) if c['detected']}
+    # Issue #16 unit 6: the composition of the two closures (pinned-handle-induction).
+    import handle_closure
+    handle_closure.check_sources(ROOT);handle_closure.check_initialization(ROOT);handle_closure.check_rows(ROOT)
+    verified|={handle_closure.HANDLE_CHECKED}|{'kani-control:'+c['name'] for c in shared['handle_closure'].get('kani_controls',[]) if c['detected']}
     # The owner-credit contracts proved over the product local ledger: the
     # contract predicates of the direct target ledger-refinement are the
     # projection's clauses (the solver run is direct:ledger-refinement).

@@ -551,6 +551,55 @@ fn closure_adopting_constructor_establishes_the_invariant_for_unit_storage() {
 // The retain loop runs under its loop contract (`--cfg jzap_loop_contracts`,
 // `-Z loop-contracts`): every length, a callback that keeps, removes or fails
 // on every call, no bound on the number of turns.
+// Issue #16, unit 4 (owner decision of 2026-12-08): the reservation result of
+// `grow` at the reservation idiom of each growth function, as the local facts
+// of the entry callers of tools/memory-proof/deque.verus.rs. Each case runs the
+// real product reservation on an arbitrary closed owner and asserts the facts
+// that hold where the function continues.
+fn closure_reservation_case<L: LengthPolicy>(limit: L) {
+    // try_push_back, try_push_front (and the `_mut` forms).
+    let mut owner = closure_deque::<(), _, _>(Unmetered, limit);
+    let (len, max) = (owner.len(), owner.max_len());
+    if !(len == owner.capacity() && owner.grow(1, false).is_err()) {
+        assert!(owner.len() == len && owner.len() < owner.capacity());
+        kani::cover!(len > 0);
+    }
+    closure_exit(&owner, max);
+    // try_insert_mut.
+    let mut owner = closure_deque::<(), _, _>(Unmetered, limit);
+    let (len, index) = (owner.len(), kani::any::<usize>());
+    if !(index > owner.len()) && owner.try_reserve(1).is_ok() {
+        assert!(owner.len() == len && index <= owner.len() && owner.len() < owner.capacity());
+        kani::cover!(index > 0);
+    }
+    closure_exit(&owner, max);
+    // try_extend_copy.
+    let mut owner = closure_deque::<(), _, _>(Unmetered, limit);
+    let (len, count) = (owner.len(), kani::any::<usize>());
+    if count != 0 && owner.try_reserve(count).is_ok() {
+        assert!(owner.len() == len && count > 0);
+        assert!(
+            len.checked_add(count)
+                .is_some_and(|end| end <= owner.capacity())
+        );
+        kani::cover!(len > 0);
+    }
+    closure_exit(&owner, max);
+    // try_resize (the bitwise branch).
+    let mut owner = closure_deque::<(), _, _>(Unmetered, limit);
+    let (len, new_len) = (owner.len(), kani::any::<usize>());
+    if !(new_len <= owner.len()) && owner.try_reserve(sub(new_len, owner.len())).is_ok() {
+        assert!(owner.len() == len && owner.len() < new_len && new_len <= owner.capacity());
+        kani::cover!(len > 0);
+    }
+    closure_exit(&owner, max);
+}
+#[kani::proof]
+fn closure_reservation_establishes_the_local_facts() {
+    closure_reservation_case(LengthLimit::new(kani::any()));
+    closure_reservation_case(Unlimited);
+}
+
 #[cfg(jzap_loop_contracts)]
 mod loops {
     use super::*;

@@ -44,6 +44,12 @@ proof fn paired_raw(s:RawStorage,cap:usize,size:usize)
 spec fn ring_head(head:usize,cap:usize,size:usize)->bool {
     if size==0 || cap==0 { head==0 } else { head<cap }
 }
+// The invariant of the Drain guard (issue #16, guard induction): the span
+// lies inside the drained range `start..end`, and the range and the retained
+// tail lie inside the capacity. The owner it borrows has length `start`.
+spec fn drain_guard(start:usize,end:usize,tail:usize,cap:usize,span:crate::span::Span)->bool {
+ span.wf() && start<=span@.front && span@.back<=end && end as int+tail as int<=cap as int
+}
 // A comparison or predicate oracle without a precondition: the value at
 // `index` of an arbitrary sequence (2, "equal", or false past its end).
 fn reply_of(o:&[u8],index:usize)->u8 {
@@ -812,22 +818,22 @@ fn deque_into_vec_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,
 // drain: the range validated by `slice::geometry::range` (through
 // `vec::edit::checked_range`, whose endpoints `start` and `end` are arbitrary
 // here), the span, the retained tail and the published prefix length.
-fn deque_drain_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,start:usize,end:usize)->(out:Option<(usize,usize,usize)>)
+fn deque_drain_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,start:usize,end:usize)->(out:Option<(usize,usize,usize,crate::span::Span)>)
  requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
- ensures out.is_some() ==> out.unwrap().0<=out.unwrap().1 && out.unwrap().1 as int+out.unwrap().2 as int==len as int
-  && out.unwrap().0<=cap,
+ ensures out.is_some() ==> out.unwrap().0<=len && out.unwrap().1 as int+out.unwrap().2 as int==len as int
+  && drain_guard(out.unwrap().0,out.unwrap().1,out.unwrap().2,cap,out.unwrap().3),
 {
  let (start,end)=match crate::slice::geometry::range(start,end,len) {
   Ok(checked) => checked,
   Err(_) => {return None;}
  };
- let _span=match crate::span::Span::try_new(start,end) {
+ let span=match crate::span::Span::try_new(start,end) {
   Ok(span) => span,
   Err(_) => {return None;}
  };
  let tail=crate::arithmetic::bounded::wrapping_sub(len,end);
- // `self.len = Checked::new(start)`.
- Some((start,end,tail))
+ // `self.len = Checked::new(start)`, then the Drain literal.
+ Some((start,end,tail,span))
 }
 // new and empty: the constructor words `head = 0`, `len = 0` and the capacity
 // of `Capacity::empty(limit)` (`usize::MAX` is the limit of `new`). No premise.
@@ -837,6 +843,142 @@ fn deque_empty_owner(limit:usize,size:usize)->(out:(usize,usize,usize))
  let cap=crate::capacity::logical_capacity(size,0,limit);
  assert(cap as int*size as int==0) by(nonlinear_arith) requires cap==0 || size==0;
  (0,0,cap)
+}
+// The growth functions, at the point where each continues after its
+// reservation (issue #16, owner decision of 2026-12-08). The local facts are
+// the reservation results, proved on the product by the actual-Rust Kani
+// harness `closure_reservation_establishes_the_local_facts` at `T = ()`.
+//
+// try_push_back and try_push_back_mut (local fact: len < cap).
+fn deque_push_back_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:(usize,usize))
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),len<cap,
+ ensures out.1==len+1,out.1<=cap,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_push_back_caller(s,head,len,cap,size==0)
+}
+// try_push_front (local fact: len < cap).
+fn deque_push_front_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:(usize,usize))
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),len<cap,
+ ensures out.1==len+1,out.1<=cap,ring_head(out.0,cap,size),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_push_front_caller(s,head,len,cap,size==0)
+}
+// try_push_front_mut: `self.try_push_front(value)?`, then the reference to the
+// published head (local fact of the push: len < cap).
+fn deque_push_front_mut_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),len<cap,
+ ensures out<cap,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ let pushed=deque_push_front_caller(s,head,len,cap,size==0);
+ deque_front_caller(s,pushed.0,pushed.1,cap,size==0)
+}
+// try_insert_mut (local facts: index <= len, len < cap).
+fn deque_insert_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,index:usize)->(out:(usize,usize))
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),index<=len,len<cap,
+ ensures out.1==len+1,ring_head(out.0,cap,size),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_insert_caller(s,head,index,len,cap,size==0)
+}
+// try_extend_copy (local facts: count > 0, len + count <= cap). `source` is
+// the borrowed `values: &[T]` argument (rule C).
+fn deque_extend_copy_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,source:RawStorage,count:usize)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+  raw_valid(source),source.cap==count,same_element(source,s),apart(source,s),
+  count>0,len as int+count as int<=cap,
+ ensures out==len+count,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_extend_copy_caller(s,source,head,len,count,cap,size==0)
+}
+// try_resize, the bitwise branch (local facts: len < new_len, new_len <= cap).
+// `value` is the one-element storage of the borrowed `value: &T` argument.
+fn deque_resize_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,value:RawStorage,new_len:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+  raw_valid(value),value.cap==1,same_element(value,s),apart(value,s),
+  len<new_len,new_len<=cap,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if size!=0 {
+  deque_resize_copy_caller(s,value,head,len,new_len,cap);
+ }
+}
+// The Drain guard (issue #16, guard induction). Each caller requires the
+// closed invariant of the borrowed owner, whose length is `start`, the
+// pairing and `drain_guard`, and ensures `drain_guard` of the span it leaves.
+//
+// Drain::next: `self.span.next().map(|i| unsafe { self.owner.slot(i).read() })`.
+fn deque_drain_next_guard(s:RawStorage,head:usize,start:usize,end:usize,tail:usize,cap:usize,limit:usize,size:usize,span:&mut crate::span::Span)->(out:Option<usize>)
+ requires start<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),drain_guard(start,end,tail,cap,*old(span)),
+ ensures drain_guard(start,end,tail,cap,*final(span)),
+{
+ let length=crate::arithmetic::bounded::wrapping_add(end,tail);
+ proof { closed_ring(s,head,length,cap,limit,size); }
+ match span.next() {
+  Some(i) => Some(deque_get_caller(s,head,i,length,cap,size==0)),
+  None => None,
+ }
+}
+// Drain::next_back: `self.span.next_back().map(|i| unsafe { self.owner.slot(i).read() })`.
+fn deque_drain_next_back_guard(s:RawStorage,head:usize,start:usize,end:usize,tail:usize,cap:usize,limit:usize,size:usize,span:&mut crate::span::Span)->(out:Option<usize>)
+ requires start<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),drain_guard(start,end,tail,cap,*old(span)),
+ ensures drain_guard(start,end,tail,cap,*final(span)),
+{
+ let length=crate::arithmetic::bounded::wrapping_add(end,tail);
+ proof { closed_ring(s,head,length,cap,limit,size); }
+ match span.next_back() {
+  Some(i) => Some(deque_get_caller(s,head,i,length,cap,size==0)),
+  None => None,
+ }
+}
+// Debug for Drain: a copy of the span is walked with `next`; `turns` is the
+// arbitrary number of entries the formatter asks for.
+fn deque_drain_fmt_guard(s:RawStorage,head:usize,start:usize,end:usize,tail:usize,cap:usize,limit:usize,size:usize,span:crate::span::Span,turns:usize)
+ requires start<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),drain_guard(start,end,tail,cap,span),
+{
+ let length=crate::arithmetic::bounded::wrapping_add(end,tail);
+ proof { closed_ring(s,head,length,cap,limit,size); }
+ let mut remaining=span;
+ let mut turn=0usize;
+ while turn<turns
+  invariant drain_guard(start,end,tail,cap,remaining),length==end+tail,ring(head,length,cap,size==0),raw_valid(s),s.cap==cap,
+  decreases turns-turn,
+ {
+  turn=turn+1;
+  match remaining.next() {
+   Some(i) => {let _slot=deque_get_caller(s,head,i,length,cap,size==0);}
+   None => {break;}
+  }
+ }
+}
+// Drop for Drain and its Finish guard: `self.span.clear()` for values that need
+// no drop, the remaining values taken with `next`, then the shorter side moved
+// into the hole and the length published. `turns` bounds the values a
+// destructor lets the loops take before it unwinds.
+fn deque_drain_finish_guard(s:RawStorage,head:usize,start:usize,end:usize,tail:usize,cap:usize,limit:usize,size:usize,span:&mut crate::span::Span,needs_drop:bool,turns:usize)->(out:(usize,usize))
+ requires start<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),drain_guard(start,end,tail,cap,*old(span)),
+ ensures drain_guard(start,end,tail,cap,*final(span)),out.1==start+tail,out.1<=cap,ring_head(out.0,cap,size),
+{
+ let length=crate::arithmetic::bounded::wrapping_add(end,tail);
+ proof { closed_ring(s,head,length,cap,limit,size); }
+ if !needs_drop {
+  span.clear();
+ }
+ let mut turn=0usize;
+ while turn<turns
+  invariant drain_guard(start,end,tail,cap,*span),length==end+tail,ring(head,length,cap,size==0),raw_valid(s),s.cap==cap,
+  decreases turns-turn,
+ {
+  turn=turn+1;
+  match span.next() {
+   Some(i) => {let _slot=deque_get_caller(s,head,i,length,cap,size==0);}
+   None => {break;}
+  }
+ }
+ deque_drain_drop_caller(s,head,start,end,tail,length,cap,size==0)
 }
 }
 fn main() {}

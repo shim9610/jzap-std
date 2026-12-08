@@ -234,6 +234,7 @@ CLOSURE = {
               'vec::metadata_proofs::closure_resize_callers_preserve_the_invariant'],
     'layout': ['layout::proofs::closure_slice_capacity_matches_the_slice_layout'],
     'deque-closure': ['deque::proofs::closure::closure_' + name for name in (
+        'reservation_establishes_the_local_facts',
         'empty_constructors_establish_the_invariant',
         'capacity_constructors_establish_the_invariant',
         'reserve_preserves_the_invariant',
@@ -976,6 +977,11 @@ CONTROLS = [
      '        let new = if exact {\n            needed\n        } else {',
      '        let new = if exact {\n            sub(needed, 1)\n        } else {',
      'deque::proofs::closure::closure_reserve_preserves_the_invariant'),
+    # Issue #16, unit 4 (2026-12-08): the reservation result used as a local fact.
+    ('closure-deque-reservation-result', 'deque-closure', 'src/deque.rs',
+     '        let new = if exact {\n            needed\n        } else {',
+     '        let new = if exact {\n            sub(needed, 1)\n        } else {\n            return Ok(());\n            #[allow(unreachable_code)]',
+     'deque::proofs::closure::closure_reservation_establishes_the_local_facts'),
     ('closure-deque-push-back-length', 'deque-closure', 'src/deque.rs',
      '        self.len = Checked::new(add(len, 1));',
      '        self.len = Checked::new(add(len, 2));',

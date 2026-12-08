@@ -1005,7 +1005,7 @@ STATED = {
     **_stated(f'Ring premises (ring(head, len, cap), reservation results, target capacities) are stated; '
               f'{MIGRATION}:2644-2652',
               ['deque_append_caller', 'deque_clone_slice_caller', 'deque_clone_slices_caller',
-               'deque_contiguous_caller', 'deque_copy_ring_caller',
+               'deque_contiguous_caller',
                'deque_drain_drop_caller', 'deque_extend_copy_caller', 'deque_front_caller', 'deque_get_caller',
                'deque_grow_caller', 'deque_insert_caller', 'deque_normalize_caller', 'deque_pop_back_caller',
                'deque_pop_front_caller', 'deque_push_back_caller', 'deque_push_front_caller',
@@ -1050,6 +1050,8 @@ TRUSTED = 'trust-boundary'
 INSTANTIATED_LOCAL = 'instantiated-kani+local'
 # Rule C of issue #16 (approved by the owner on 2026-11-29), its own name.
 INSTANTIATED_TRUST = 'instantiated-kani+trust'
+# Guard induction of issue #16 (unit 4; drafted for the owner on 2026-12-08), its own name.
+INSTANTIATED_GUARD = 'instantiated-kani+guard'
 import local_acceptance as _local
 _LOCAL_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant and the storage pairing of rule B (closed in '
                    'scripts/owner_closure.py, BinaryHeap a wrapper of Vec), local facts discharged at every row by '
@@ -1091,10 +1093,10 @@ PROVED = 'solver-and-source-connected'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
-DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP,
+DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
                 RELAXED, OWNERSHIP, OWNERSHIP_TRUST, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST)
+NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST)
 
 
 def premise(contract):
@@ -1144,7 +1146,7 @@ def disposition(contract, verified, closure=None, site=None):
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
         return INSTANTIATED
-    if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST):
+    if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD):
         owners = PREMISES[contract]['owners']
         assert closure is not None and all(closure.get(o, {}).get('closed') is True for o in owners), \
             (status + ' contract whose owner is not closed', contract)

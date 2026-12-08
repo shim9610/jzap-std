@@ -16,7 +16,7 @@ def is_copy_capability_site(row):
      ''.join(d.get('value','').split())=='core::marker::PhantomData')
 REVIEWED={'src/collections/hash_map/entropy.rs': '7e9b67ebd9570ce03a519651ca288ed6fef887303451497c946ba330a192f1b5', 'src/collections/hash_map.rs': 'e716aec2b177e9871e5f9a7690e9f6b0c564626f40f411515bae744e53fbc8de', 'src/collections/hash_map/entry.rs': 'fe8ebb8355e09961fdf316689d8727ff7fa88f1129c6437c74cc397f4b5e5bef', 'src/collections/hash_map/geometry.rs': 'a9c60a1831f2c3a35d9c06e292bc58f807f75baf28f8bba4e42f9bfd77304dbe', 'src/collections/hash_map/group.rs': 'c160a1de2f4c5892b704664c07dbe789782a46148223fd45262007b8ee579ab7', 'src/collections/hash_map/hash.rs': '115669968d99257578fea88fcdd1db51430557403b5fcbea5ab6014b5ca3a11d', 'src/collections/hash_map/iter.rs': '1fe28417666310b6324f33ac09be3fedcb8c79a5e431399238aacb32e8bd85c5', 'src/collections/hash_map/raw.rs': 'f65c41bea2f9477860bef500e138a2744cead854ce66300bb7b79bb61d739a03'}
 # Product function -> maintained caller in tools/memory-proof/hash-map.verus.rs.
-RAW={('empty','metadata_init','RawTable'):'hash_empty_owner','allocate':'hash_allocate_caller','try_clone_copy':'hash_allocation_caller','allocation':'hash_allocation_caller',
+RAW={('empty','metadata_init','RawTable'):'hash_empty_owner',('load','unsafe_fn','Vacancy'):'hash_probe_caller','allocate':'hash_allocate_caller','try_clone_copy':'hash_allocation_caller','allocation':'hash_allocation_caller',
  ('drop','metadata_init'):'hash_allocation_caller',('drop','unsafe_block','Owner'):'hash_allocation_caller',('drop','unsafe_block','Storage'):'hash_allocation_caller',
  'slot':'hash_slot_caller','control':'hash_set_control_caller','set_control':'hash_set_control_caller',
  'find':'hash_probe_caller','vacant':'hash_probe_caller','matching':'hash_probe_caller','find_insert':'hash_find_insert_caller',
@@ -142,6 +142,21 @@ def entropy_calls(root=ROOT):
  for call in calls:assert text.count(call)==1,('HashMap entropy call changed',call)
  assert text.count('unsafe{')==len(calls),('HashMap entropy source has an unpinned unsafe block',text.count('unsafe{'))
  return calls
+# Owner decision of 2026-12-08: the NEON rows. The whole bodies of the two
+# reductions and every call of them, with the comparison that makes the lanes.
+NEON_FILE='src/collections/hash_map/group.rs'
+NEON_BODIES={'fn neon_mask(':'usecore::arch::aarch64::{vaddv_u8,vandq_u8,vcombine_u8,vcreate_u8,vget_high_u8,vget_low_u8,};unsafe{letweights=vcreate_u8(u64::from_le_bytes([1,2,4,8,16,32,64,128]));letbits=vandq_u8(lanes,vcombine_u8(weights,weights));letlow=vaddv_u8(vget_low_u8(bits));lethigh=vaddv_u8(vget_high_u8(bits));u16::from_le_bytes([low,high])}',
+ 'fn neon_nibbles(':'usecore::arch::aarch64::{vget_lane_u64,vreinterpret_u64_u8,vreinterpretq_u16_u8,vshrn_n_u16,};unsafe{letpacked=vshrn_n_u16::<4>(vreinterpretq_u16_u8(lanes));vget_lane_u64::<0>(vreinterpret_u64_u8(packed))}'}
+NEON_CALLS={'neon_mask(':['neon_mask(unsafe{vceqq_u8(vld1q_u8(ptr),vdupq_n_u8(tag))})','neon_mask(unsafe{vcltzq_s8(vld1q_s8(ptr.cast()))})'],
+ 'neon_nibbles(':['letlanes=unsafe{vcltzq_s8(vld1q_s8(ptr.cast()))};neon_nibbles(lanes).trailing_zeros()asusize/4']}
+def neon_calls(root=ROOT):
+ raw=(Path(root)/NEON_FILE).read_text();text=re.sub(r'\s+','',re.sub(r'//[^\n]*','',raw))
+ for head,expected in NEON_BODIES.items():assert body(raw,head)==expected,('HashMap NEON reduction changed',head)
+ for name,calls in NEON_CALLS.items():
+  for call in calls:assert text.count(call)==1,('HashMap NEON call changed',call)
+  # One definition and the pinned calls; no other use of the reduction.
+  assert text.count(name)==len(calls)+1,('HashMap NEON reduction has an unpinned call',name)
+ return sorted(NEON_BODIES)
 def body(text,head):
  # Brace-matched function body, comments removed, whitespace removed.
  start=text.index(head);i=text.index('{',text.index(')',start));depth=0;j=i
@@ -166,7 +181,7 @@ def correspondence(root=ROOT):
   for part in parts:assert part in text,('HashMap product caller changed',name,part)
   # RawTable::vacant's fallback, followed by hash_probe_caller.
  assert 'letindex=group::first_vacant(self.ctrl.as_ptr());return(index<self.buckets()).then_some(index);' in body(raw,'pub(crate) fn vacant(')
- entropy_calls(root)
+ entropy_calls(root);neon_calls(root)
  for (file,anchor,head),expected in POSITION_BODIES.items():
   text=(root/'src/collections'/('hash_map/'+file if file!='hash_map.rs' else file)).read_text();text=text[text.index(anchor):]
   assert body(text,head)==expected,('HashMap position caller changed',file,anchor,head)
@@ -205,6 +220,8 @@ def check(root=ROOT):
   if row['file']==ENTROPY_FILE:
    assert row['kind']=='unsafe_block' and fn in ENTROPY_CALLS,('unreviewed entropy site',row)
    contract='hash_entropy_caller'
+  # Auto-trait impls and the move of into_iter state ownership, not a layout fact.
+  if row['kind']=='unsafe_impl' or (row['file'].endswith('/iter.rs') and fn=='into_iter'):contract='hash_auto_trait_owner'
   if row['kind']=='unsafe_block':contract=POSITION.get((row['file'].split('/')[-1],fn,row['context'].split('<')[0].strip()),contract)
   key=(row['file'].split('/')[-1],fn,row['context'].split('<')[0].strip())
   if row['kind']=='metadata_write' or (row['kind']=='unsafe_block' and key[:2]!=('raw.rs','run')):contract=CREDIT.get(key,contract)

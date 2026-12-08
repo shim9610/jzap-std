@@ -131,7 +131,8 @@ class ReplayTests(unittest.TestCase):
         import verify_string
         from premise_status import TRUSTED, check_trusted, disposition
         self.assertEqual(verify_string.CONTRACTS[('src/string/convert.rs', 'from_raw_parts')], ['string_raw_parts_caller'])
-        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller', 'hash_entropy_caller': 'entropy-source'})
+        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller', 'hash_entropy_caller': 'entropy-source',
+                          'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics'})
         self.assertEqual(disposition('string_raw_parts_caller', {'string_raw_parts_caller'}), TRUSTED)
         self.assertNotEqual(disposition('string_raw_parts_caller', set()), TRUSTED)
         site = dict(file='src/string/convert.rs', function='from_raw_parts', context='String < P , L >')
@@ -186,6 +187,38 @@ class ReplayTests(unittest.TestCase):
                 check_trusted(tmp)
             model.write_text(text)
             check_trusted(tmp)
+        # The NEON rows: the pinned reductions, their calls and the one-spec requires.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            group = Path(tmp) / 'src/collections/hash_map/group.rs'
+            source = group.read_text()
+            for old, new in (('[1, 2, 4, 8, 16, 32, 64, 128]', '[1, 2, 4, 8, 16, 32, 64, 129]'),
+                             ('let lanes = unsafe { vcltzq_s8(vld1q_s8(ptr.cast())) };', 'let lanes = unsafe { vld1q_u8(ptr) };'),
+                             ('        unsafe { vmaxvq_u8(vld1q_u8(ptr)) == EMPTY }',
+                              '        neon_nibbles(unsafe { vld1q_u8(ptr) }) != 0')):
+                self.assertEqual(source.count(old), 1)
+                group.write_text(source.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, 'NEON'):
+                    check_trusted(tmp)
+            group.write_text(source)
+            model = Path(tmp) / 'tools/memory-proof/hash-map.verus.rs'
+            text = model.read_text()
+            old = '    requires neon_comparison_pair(lo, hi),\n'
+            self.assertEqual(text.count(old), 1)
+            model.write_text(text.replace(old, '    requires neon_comparison_pair(lo, hi), lo == hi,\n'))
+            with self.assertRaisesRegex(AssertionError, 'not exactly its item'):
+                check_trusted(tmp)
+            model.write_text(text.replace('(lo == 0 || lo == 255) && (hi', '(lo == 0 || lo == 254) && (hi'))
+            with self.assertRaisesRegex(AssertionError, 'spec changed'):
+                check_trusted(tmp)
+            model.write_text(text)
+            check_trusted(tmp)
+        lane = dict(file='src/collections/hash_map/group.rs', function='neon_mask', context='', kind='unsafe_block')
+        check_trusted(ROOT, [(lane, 'hash_neon_mask_octet'), (dict(lane, function='neon_nibbles'), 'hash_neon_nibble_pair')])
+        for other, contract in ((lane, 'hash_neon_nibble_pair'), (dict(lane, function='matching'), 'hash_neon_mask_octet')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned calls'):
+                check_trusted(ROOT, [(other, contract)])
         call = dict(file='src/collections/hash_map/entropy.rs', function='read_urandom', context='', kind='unsafe_block')
         check_trusted(ROOT, [(call, 'hash_entropy_caller')])
         self.assertEqual(disposition('hash_entropy_caller', {'hash_entropy_caller'}), TRUSTED)
@@ -769,7 +802,8 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect'} | vec)
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'})
-        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller', 'hash_entropy_caller': 'entropy-source'})
+        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller', 'hash_entropy_caller': 'entropy-source',
+                          'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)

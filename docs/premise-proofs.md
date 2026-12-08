@@ -8777,3 +8777,15 @@ text.
 Each unit adds the item to the "Trust boundary" section and to
 `premise_status.TRUST_BOUNDARY_ITEMS` with these words, and reports the rows
 moved.
+
+#### Unit 3: the exhaustive case split may use more than one bounded word (coordinator, reported to the owner, 2026-12-08)
+
+A merge harness with the separator index fixed still ran out of memory (unit
+3's report at `6403739`). The admitted form "exhaustive case split of a local
+step" may split over several bounded words together (here the separator index
+and the two occupancies), under the same three conditions: the words and
+their full joint range are stated in the statement file and checked exactly,
+each case assumes only its case values beside the pinned assumptions, and a
+missing case is refused by a control. The case list is generated, not written
+by hand, and the checker compares it with the generated range. Pooling the
+children with a weaker frame stays not admitted.

@@ -8536,7 +8536,7 @@ them, and the fixture writes the two words itself.
 ### Decisions for the owner
 
 1. **Credit induction for handles (groups L, C, the `LocalCount` rows of K,
-   the `Rc` rows under `src/budget*`; about 70 rows at `Rc`).** Approve a basis
+   the `Rc` rows under `src/budget*`; about 65 rows at `Rc`).** Approve a basis
    for "a live handle holds one credit of its block", in the manner of
    `pinned-ownership-induction`: the sites that create or retire a `Strong` or
    `Weak` and the calls of the counter writers pinned by the scanner, each
@@ -8551,10 +8551,11 @@ them, and the fixture writes the two words itself.
    model, rows in functions that hold the guard, and Kani's own pointer checks
    of the real constructor as the discharge at a `core` callee.
 3. **Arc.** Either a trusted fact for the two `AtomicCount` words in the
-   manner of `relaxed-projection`, or the Arc rows of K (13) stay stated with
+   manner of `relaxed-projection`, or the Arc rows of K (14) stay stated with
    the Loom and reduced-count evidence they have today.
 4. **Rows of K that hold for every word** (`load`, `new`, `initial_weak`,
-   `live_count`, `external_weaks`, `take_last`, `unique`, `publish`; 17 rows).
+   `live_count`, `external_weaks`, `take_last`, `unique`, `publish` of both
+   counters and `observed_live_word`; 17 rows).
    They are bound to `shared_count_credit` and `shared_cyclic_publish`, whose
    `requires` they do not need. Rebinding them to contracts without a
    `requires`, or admitting them to `instantiated-kani@method`, is a rule

@@ -11295,3 +11295,27 @@ Reported to the owner as applied by the unit beyond the record's wording: the
 two `Vec<u8>` suffix-guard rows of `try_write_fmt`, which decision 3 keeps
 stated, are rebound to the stated contract `extend_operation`; they stay
 stated.
+
+#### Unit 6, composition: owner decision on question B, `from_raw` sources (2026-12-08)
+
+Every handle rebuilt by `Strong::from_raw` / `Weak::from_raw` is also a
+handle of the induction. Sources: (1) a user call of the public `unsafe fn
+from_raw`; (2) the library callers that take a pointer from `into_raw` of a
+live handle of the same block and rebuild it with a type change
+(`into_slice`, `into_bytes`, `try_into_array`, the two `assume_init`,
+`downcast`, `decrement_strong_count`); (3) the library's macros expanded at a
+user site (`rc_unsize`, `rc_weak_unsize`, `pin_rc_unsize`).
+
+The coordinator proposed: (1) is the caller's promise stated in the `# Safety`
+section, so those rows take the `+trust` form with the existing item
+`public-unsafe-caller`; (2) and (3) are library code, so no trust: each cast
+is pinned on the source, and a Kani harness rebuilds the handle through the
+real cast and reads the payload through the new handle, checking its place
+and extent, at stated instantiations, with a product-defect control per cast
+(a wrong length, a wrong offset). The owner's answer, in the owner's words:
+"ㅇㅇ 인정해 진행해" (yes, accepted, go ahead).
+
+Scope: only the listed library callers and macros; a new caller or macro
+fails the check until it has its own pin and harness. The rows report the
+instantiations of those harnesses. Conditions 1 to 5 of `699434f` and the
+decision on question A (`07fe4e4`) are unchanged.

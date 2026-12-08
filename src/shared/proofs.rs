@@ -393,3 +393,7 @@ fn actual_owned_cyclic_publication_and_failure_refund() {
 // Issue #16 unit 6: the credit closure harnesses for Rc (scripts/credit_closure.py).
 #[path = "credit_proofs.rs"]
 mod credit;
+
+// Issue #16 unit 6: the closure harnesses of the allocation guard (scripts/allocation_closure.py).
+#[path = "allocation_proofs.rs"]
+mod allocation;

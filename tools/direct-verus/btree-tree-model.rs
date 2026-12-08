@@ -227,6 +227,49 @@ pub proof fn insert_root_keeps_valid(t: Tree, h: nat, path: Seq<nat>)
     }
 }
 
+// The premises of the insertion rows, as consequences of the invariant at
+// every level of the path. `level` counts from the leaves, as the packed
+// cursor height of the product does; `top` is the height of the whole tree.
+// At each level: the edge is inside the twelve slots (`edge<=11`), the node
+// count is closed (`count<=11`), the split point is the product's and leaves
+// room in both halves, and a node that has a parent lies below the top with
+// a parent index inside the parent's slots (`level<height`,
+// `parent_index<=11`). `btree_commit_split_caller`, `btree_plan_caller`,
+// `btree_commit_fit_caller`, `btree_actual_insert` and `btree_actual_split`
+// state these as `requires`.
+pub open spec fn insert_premises(t: Tree, level: nat, top: nat, path: Seq<nat>) -> bool
+    decreases level,
+{
+    let e = path[0];
+    e <= 11 && t.count <= 11 && level <= top
+        && (t.count < 11 ==> e <= t.count && t.count + 1 <= 11)
+        && (t.count == 11 ==> 4 <= splitpoint(e) <= 6
+            && (e <= splitpoint(e) || e - (splitpoint(e) + 1) <= 10 - splitpoint(e)))
+        && (level > 0 ==> level - 1 < top && e <= t.count
+            && insert_premises(t.kids[e as int], (level - 1) as nat, top, path.subrange(1, path.len() as int)))
+}
+
+pub proof fn insert_premises_hold(t: Tree, level: nat, top: nat, root: bool, path: Seq<nat>)
+    requires valid(t, level, root), path_ok(t, level, path), level <= top,
+    ensures insert_premises(t, level, top, path),
+    decreases level,
+{
+    if level > 0 {
+        insert_premises_hold(t.kids[path[0] as int], (level - 1) as nat, top, false,
+            path.subrange(1, path.len() as int));
+    }
+}
+
+/// The fast path of `try_insert_at`/`commit_fit`: a leaf with room takes the
+/// pair and no ancestor changes its count or children sequence length.
+pub proof fn fit_changes_one_leaf(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), path_ok(t, h, path), h == 0, t.count < 11,
+    ensures ins(t, h, path) == Ins::Fit(m_insert(t, path[0], None)),
+        valid(m_insert(t, path[0], None), h, root),
+{
+    ins_keeps_valid(t, h, root, path);
+}
+
 // Part C, solver-checked half: a node snapshot is abstracted to a model node
 // by naming the subtree below each child address. The node-local statements
 // that the Kani harnesses assert imply the model operations.

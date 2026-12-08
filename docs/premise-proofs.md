@@ -9163,6 +9163,43 @@ assumptions are pinned, and `--open` reruns them. Removal (merge, the steals,
 whether a smaller neighbourhood (a fixed separator index per harness, the two
 children as one pooled object, a machine with more memory) verifies is open.
 
+#### Continuation: one separator index, and the insertion premises as model theorems
+
+After the coordinating session recorded "Unit 3: exhaustive case split of a
+local step" (one merge harness per separator index `0..=10`, applied by it and
+reported to the owner; pooling the children and leaving removal out are not
+admitted), a single case was probed first.
+
+| Run (alone, 15 GB machine) | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| leaf merge with the separator index fixed to 3 (probe; the committed harness keeps the free index) | out of memory | 92 s | 13.6 GB |
+
+Measured sizes: 221,280 program steps, 13,765 verification conditions (6,317
+after simplification); symbolic execution 11 s, SSA conversion 21 s,
+post-processing 37 s; the process died in the SAT solver before CBMC printed
+the variable and clause counts. For comparison the split harness, which
+verifies in 3 GB, has 113,622 steps, 1,718,587 variables and 9,074,397
+clauses. So the per-index split does not make the merge neighbourhood fit, and
+merge stops here as instructed; the frame was not weakened. The eleven case
+harnesses were not written.
+
+Insertion work that needed no decision, in the model (24 verified, 0 errors):
+
+| Theorem | Statement |
+| --- | --- |
+| `insert_premises_hold` | from `valid` and a path inside the counts, at every level of the path: the edge is at most 11, the count at most 11, an insert happens only with `count < 11` and `edge <= count`, a split only at `count == 11` with the product split point in 4..=6 and the edge inside the chosen half, and a node that has a parent lies below the top with its parent index inside the parent's counts. These are the `requires` of `btree_commit_split_caller`, `btree_plan_caller`, `btree_commit_fit_caller`, `btree_actual_insert` and `btree_actual_split`, except `height < usize::BITS`, which is a word of the map and not of the tree model |
+| `fit_changes_one_leaf` | the fast path (`try_insert_at`, `commit_fit`): a leaf with room becomes `m_insert` of itself and the tree stays valid |
+
+`try_insert_at` and `commit_fit` joined the projected bodies of the checker.
+`bulk_push` (the third caller of `node::insert`) builds the rightmost spine and
+needs its own model operation; it is not projected, so `btree_actual_insert`
+still has an uncovered caller. Added control: `model-without-count-bound`
+(`valid` without `count <= 11`: Verus reports 2 errors). The Kani harnesses,
+the statement file and every product file are unchanged since the campaign
+above, so Kani was not rerun for this step; the Verus side and all text
+controls were (`btree_local.py --verus --controls`: pass, 6 Verus controls
+detected, 7 text controls refused).
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner

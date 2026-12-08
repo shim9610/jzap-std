@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: '288e6c655629251505245e773f98e6e4c6dc62ff637851989961dd707a51e057',
     HARNESSES: '3025f806ceb75d9fdd4806b901fbca295f3f22863fd4cca2e9941f71b256b50c',
-    MODEL: 'c6b1f73d2e591c3e1643b647a55bd514bfca27964577cd0392a253c795221df3',
+    MODEL: 'dd2b189863c266d28b6a4218bb3fc726c0fe45388fc8aa6d795d466c0703fe80',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -89,7 +89,7 @@ STATEMENTS = {
 # outcome is reported. `--open` reruns them and records the outcome again.
 OPEN = {
     'merge-leaves': dict(harness='local_merge_of_leaves_keeps_the_node_condition', assumes=['height==0'],
-                         recorded='out-of-memory (13.6 GB peak on a 15 GB machine, CBMC post-processing, 2026-12-08)'),
+                         recorded='out-of-memory (13.6 GB peak on a 15 GB machine, 2026-12-08), also with the separator index fixed to 3'),
     'merge-internal': dict(harness='local_merge_of_internal_nodes_keeps_the_node_condition', assumes=['height>0'],
                            recorded='not run (the leaf case does not fit; the unsplit harness ran out of memory)'),
 }
@@ -101,10 +101,12 @@ HELPER_ASSUMES = {'pooled': ['count<=11']}
 # Product bodies that the model composes and that no harness runs as a whole:
 # reviewed text (btree_callers.BODIES), the projection part of the connection.
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
+             ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
              ('node.rs', '', 'fn splitpoint(')]
 # Theorems of part B that must be present in the verified model.
-THEOREMS = ['ins_keeps_valid', 'insert_root_keeps_valid', 'split_refines', 'insert_refines', 'node_ok_is_model_node']
-MINIMUM_VERIFIED = 21
+THEOREMS = ['ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
+            'split_refines', 'insert_refines', 'node_ok_is_model_node']
+MINIMUM_VERIFIED = 24
 
 
 def strip(text):
@@ -371,6 +373,7 @@ VERUS_CONTROLS = [
     ('model-without-occupancy-of-split', MODEL, '    requires valid(t, h, root), t.count == 11, 4 <= mid <= 6,',
      '    requires valid(t, h, root), 4 <= mid <= 6,'),
     ('model-invariant-floor-raised', MODEL, 't.count <= 11 && (root || t.count >= 5)', 't.count <= 11 && (root || t.count >= 6)'),
+    ('model-without-count-bound', MODEL, 't.count <= 11 && (root || t.count >= 5)', '(root || t.count >= 5)'),
     ('predicate-skips-last-edge', FACTS, '    while i <= n.count {', '    while i < n.count {'),
 ]
 

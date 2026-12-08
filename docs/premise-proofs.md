@@ -9383,6 +9383,17 @@ Merge in the model (37 verified, 0 errors in all):
 | `merge_keeps_loose` | at every height, `m_merge(p, i)` of a `loose` parent whose two children fit in one node is `loose` (the parent's occupancy floor is the caller's next step) |
 | `merge_refines` | `spec_merge_post` implies `m_merge` on the abstracted nodes. Beside the statement it takes the bookkeeping of the abstraction as hypotheses: the two children and the merged child are abstracted from their snapshots, and every other sibling keeps its subtree. The last one holds when the parent's children are distinct nodes, which the node-local condition does not state; so this lemma is not registered as the refinement of a part A row |
 
+Final campaign on this tree (`btree_local.py --kani --verus --controls`, run
+alone, default solver): `status: pass`, `complete: true`. Kani, every cover
+satisfied: split 121 s / 3.0 GB, insert 185 s / 4.0 GB, root-link 15 s,
+merge-leaves 238 s / 4.2 GB, steal-left-leaves 131 s, steal-right-leaves
+166 s (the last two not above 4.2 GB). Verus: 37 verified, 0 errors.
+Controls: 7 Kani product mutations detected (new:
+`steal-left-keeps-the-left-count`, `steal-right-keeps-the-right-count`), 8
+Verus weakenings detected (new: `model-merge-of-an-overfull-pair`), 7 text
+defects refused. `OPEN` holds three harnesses (internal merge, internal
+steals), which the campaign does not run.
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner

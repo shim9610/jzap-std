@@ -11198,3 +11198,41 @@ unit prepares a case generator and a runner (each case a separate run, a
 resumable result file, the exact commands and tool versions), runnable on any
 number of machines. Starting a paid run needs the owner's explicit go ahead
 at that time; it is not started by this record.
+
+#### Unit 6: owner decision on the composition of the credit and allocation closures (2026-12-08)
+
+The 13 rows of group (a) (the payload of a block reached through an existing
+handle: `shared_value_caller` in `try_unwrap`, `into_inner`, `get_mut`,
+`drop_slow`, `as_ref`, `try_make_mut` and the cyclic constructors;
+`shared_payload_extent` and `shared_prefix_driver` in `try_init_slice_in`;
+the byte copy of `try_make_mut`) need "the block this handle points to holds
+the payload at the place and layout its guard built". Two approved bases each
+give half: the credit closure (`pinned-credit-induction+trust`: a live handle
+keeps the block allocated) and the allocation closure (`Allocation` as an
+owner: at construction the block's payload place and layout are right).
+
+The coordinator proposed joining them, and the owner approved it, in the
+owner's words: "가로 진행해" (go with option a). Conditions, all required:
+
+1. **Writer set of the handle pointer.** A scanner pins every write of the
+   pointer field of `Strong`/`Weak` (and of any handle type the rows use);
+   each written value is either the result of `Allocation::finish` on a
+   guard of the allocation closure, or a copy of the pointer of another live
+   handle of the same block. Any other source fails the check. This is the
+   same kind of pinned writer-set induction as `pinned-ownership-induction`.
+2. **Liveness.** The credit closure is checked on the same source (its
+   marker and Kani controls in the verified set), so the block is not freed
+   while a handle is live.
+3. **Initialization.** For the cyclic constructors, where `Weak` handles
+   exist before the payload is written, a row closes only if the credit
+   closure shows that a strong count above zero implies the payload is
+   initialized; otherwise the row stays stated.
+4. **Controls.** Product-defect controls (a handle pointer from another
+   source; a pointer offset; a cyclic read before initialization) must be
+   refused or detected.
+5. **Report.** The rows are reported under their own basis name (proposed
+   `pinned-handle-induction`, with `+trust` if any row inherits a trust item
+   from the credit closure), counted separately, never as a solver proof.
+
+No product change; any `cfg(kani)` addition needs the machine-code identity
+check.

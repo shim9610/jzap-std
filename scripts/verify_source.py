@@ -234,6 +234,7 @@ CLOSURE = {
               'vec::metadata_proofs::closure_resize_callers_preserve_the_invariant'],
     'layout': ['layout::proofs::closure_slice_capacity_matches_the_slice_layout'],
     'deque-closure': ['deque::proofs::closure::closure_' + name for name in (
+        'reservation_establishes_the_local_facts',
         'empty_constructors_establish_the_invariant',
         'capacity_constructors_establish_the_invariant',
         'reserve_preserves_the_invariant',
@@ -315,10 +316,20 @@ EXTRA = {
         'shrink_preserves_the_invariant_of_every_sized_owner',
         'push_growth_preserves_the_invariant_of_every_sized_owner',
         'capacity_constructors_establish_the_invariant_of_every_sized_owner',
-    )], cfgs=['jzap_closure_stubs'], stubbing=True)],
+    )], cfgs=['jzap_closure_stubs'], stubbing=True),
+        # Issue #16, Vec and Box local premises (rule A): the local facts of
+        # resized_owner and push_growth_caller at the call of the product callee,
+        # each by a precondition stub of that callee.
+        dict(harnesses=['vec::growth_proofs::sized::local::closure_' + name for name in (
+            'resize_callers_establish_the_local_facts',
+            'push_establishes_the_local_facts',
+        )], cfgs=['jzap_closure_stubs'], stubbing=True)],
     'deque-closure': [dict(harnesses=[
         'deque::proofs::closure::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner',
-    ], cfgs=['jzap_closure_stubs'], stubbing=True)],
+    ], cfgs=['jzap_closure_stubs'], stubbing=True),
+        # Issue #16, unit 4 (owner decision of 2026-12-08): the Drain guard invariant on the product guard.
+        dict(harnesses=['deque::iter::guard_proofs::guard_' + name for name in (
+            'constructor_establishes_the_invariant', 'steps_preserve_the_invariant', 'drop_restores_the_owner_invariant')])],
     # Issue #16, unit 7 (rule A): the local facts of the heap entry callers at
     # the call, each by a precondition stub of the callee at the row.
     'heap-closure': [dict(harnesses=['collections::binary_heap::proofs::closure::local::closure_' + name for name in (
@@ -792,6 +803,16 @@ CONTROLS = [
      '        let back = self.len.get();\n        self.len = Checked::new(0);',
      '        let back = self.len.get();\n        self.len = Checked::new(usize::MAX);',
      'vec::ownership::panic_proofs::closure_iter_default_establishes_the_pair_invariant'),
+    # Issue #16, Vec and Box local premises: the pair invariant of the iterator
+    # with its owner (the pair owner IntoIter of scripts/owner_closure.py).
+    ('closure-vec-iter-pair-constructor-span', 'owner-metadata', 'src/vec/ownership.rs',
+     '            span: crate::span::Span::full(back),',
+     '            span: crate::span::Span::full(usize::MAX),',
+     'vec::ownership::panic_proofs::closure_into_iter_preserves_the_invariant'),
+    ('closure-vec-iter-pair-step-back', 'owner-metadata', 'src/span.rs',
+     '        let next = Checked::new(wrapping_sub(self.back.get(), 1));\n        self.back = next;',
+     '        let next = Checked::new(wrapping_sub(self.back.get(), 1));\n        self.back = Checked::new(usize::MAX);',
+     'vec::ownership::panic_proofs::closure_iter_steps_preserve_the_pair_invariant'),
     ('closure-vec-resize-capacity', 'vec-layout-growth', 'src/vec.rs',
      'crate::capacity::Capacity::try_new(cap)?;',
      'crate::capacity::Capacity::try_new(cap.wrapping_add(1))?;',
@@ -908,6 +929,24 @@ CONTROLS = [
      'Self::new_in(policy);\n        result.try_reserve_exact(capacity)?;',
      'Self::new_in(policy);\n        let _ = capacity;',
      'vec::growth_proofs::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner'),
+    # Issue #16, Vec and Box local premises (rule A): a product caller that hands
+    # the callee a capacity or words outside the local facts fails the stub.
+    ('local-vec-resize-shrink-below-length', 'vec-layout-growth', 'src/vec.rs',
+     'let cap = self.len.get().max(minimum_capacity);',
+     'let cap = self.len.get().min(minimum_capacity);',
+     'vec::growth_proofs::sized::local::closure_resize_callers_establish_the_local_facts'),
+    ('local-vec-resize-grow-above-limit', 'vec-layout-growth', 'src/vec.rs',
+     'required_len(self.len.get(), additional, self.max_len())?;\n        self.grow_to(needed, exact)',
+     'required_len(self.len.get(), additional, usize::MAX)?;\n        self.grow_to(needed, exact)',
+     'vec::growth_proofs::sized::local::closure_resize_callers_establish_the_local_facts'),
+    ('local-vec-resize-grow-byte-bound', 'vec-layout-growth', 'src/vec.rs',
+     '            mem::size_of::<T>(),\n            exact,',
+     '            0,\n            exact,',
+     'vec::growth_proofs::sized::local::closure_resize_callers_establish_the_local_facts'),
+    ('local-vec-push-growth-words', 'vec-layout-growth', 'src/vec.rs',
+     '(self.ptr, self.cap, self.len.get(), self.max_len());',
+     '(self.ptr, self.cap, self.max_len(), self.len.get());',
+     'vec::growth_proofs::sized::local::closure_push_establishes_the_local_facts'),
     ('closure-vec-witness-length', 'clone', 'src/vec.rs',
      '                    source.len(),\n                )\n            };\n            self.len = Checked::new(needed);',
      '                    source.len(),\n                )\n            };\n            self.len = Checked::new(needed.wrapping_add(1));',
@@ -976,6 +1015,28 @@ CONTROLS = [
      '        let new = if exact {\n            needed\n        } else {',
      '        let new = if exact {\n            sub(needed, 1)\n        } else {',
      'deque::proofs::closure::closure_reserve_preserves_the_invariant'),
+    # Issue #16, unit 4 (2026-12-08): the reservation result used as a local fact.
+    ('closure-deque-reservation-result', 'deque-closure', 'src/deque.rs',
+     '        let new = if exact {\n            needed\n        } else {',
+     '        let new = if exact {\n            sub(needed, 1)\n        } else {\n            return Ok(());\n            #[allow(unreachable_code)]',
+     'deque::proofs::closure::closure_reservation_establishes_the_local_facts'),
+    # Issue #16, unit 4: product defects of the Drain guard.
+    ('guard-deque-drain-tail', 'deque-closure', 'src/deque/iter.rs',
+     '        let tail = sub(self.len(), end);',
+     '        let tail = sub(self.len(), start);',
+     'deque::iter::guard_proofs::guard_constructor_establishes_the_invariant'),
+    ('guard-deque-next-from-back', 'deque-closure', 'src/deque/iter.rs',
+     '        self.span.next().map(|i| {',
+     '        self.span.next_back().map(|i| {',
+     'deque::iter::guard_proofs::guard_steps_preserve_the_invariant'),
+    ('guard-deque-next-back-from-front', 'deque-closure', 'src/deque/iter.rs',
+     '        self.span.next_back().map(|i| {',
+     '        self.span.next().map(|i| {',
+     'deque::iter::guard_proofs::guard_steps_preserve_the_invariant'),
+    ('guard-deque-finish-length', 'deque-closure', 'src/deque/iter.rs',
+     '                d.owner.len = Checked::new(add(d.start, d.tail));',
+     '                d.owner.len = Checked::new(add(d.end, d.tail));',
+     'deque::iter::guard_proofs::guard_drop_restores_the_owner_invariant'),
     ('closure-deque-push-back-length', 'deque-closure', 'src/deque.rs',
      '        self.len = Checked::new(add(len, 1));',
      '        self.len = Checked::new(add(len, 2));',

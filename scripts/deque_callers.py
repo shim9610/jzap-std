@@ -108,6 +108,10 @@ BODIES={
   'Self{ptr:NonNull::dangling(),cap:Capacity::empty(limit.max_len()),head:Checked::new(0),len:Checked::new(0),policy,limit,marker:PhantomData,}',
  ('capacity.rs', '', 'pub(crate) const fn empty('):
   'Self{count:Checked::new(logical_capacity(mem::size_of::<T>(),0,limit)),element:PhantomData,}',
+ ('deque/iter.rs', "for Drain<'_, T, P, L>\n{", 'fn fmt('):
+  'letmutremaining=self.span;f.debug_list().entries(core::iter::from_fn(||{remaining.next().map(|i|{unsafe{&*self.owner.slot(i)}})})).finish()',
+ ('deque/iter.rs', "> Drop for Drain<'_, T, P, L> {", 'fn drop('):
+  "structFinish<'a,'b,T,P:AllocationPolicy,L:LengthPolicy>(&'amutDrain<'b,T,P,L>);impl<T,P:AllocationPolicy,L:LengthPolicy>DropforFinish<'_,'_,T,P,L>{fndrop(&mutself){forvalueinself.0.by_ref(){drop(value)}letd=&mutself.0;letremoved=sub(d.end,d.start);ifremoved!=0{unsafe{ifd.start<d.tail{d.owner.copy_ring(d.owner.physical(0),d.owner.physical(removed),d.start,true,);ifmem::size_of::<T>()!=0{d.owner.head=Checked::new(geometry::physical(d.owner.head.get(),removed,d.owner.capacity(),))}}elseifd.tail!=0{d.owner.copy_ring(d.owner.physical(d.end),d.owner.physical(d.start),d.tail,false,)}}}d.owner.len=Checked::new(add(d.start,d.tail));}}if!mem::needs_drop::<T>(){self.span.clear();}letguard=Finish(self);forvalueinguard.0.by_ref(){drop(value)}",
 }
 # Maintained caller -> text its specification and body must contain (product
 # calls, or the premise for callers that only state a range).
@@ -157,7 +161,19 @@ CALLERS={
  'deque_rotate_left_entry':['closed_ring(s,head,len,cap,limit,size)', 'ifn>len{returnhead;}ifn==0||n==len||size==0{returnhead;}', 'letright=crate::arithmetic::bounded::wrapping_sub(len,n);ifn>right{returndeque_rotate_right_entry(s,head,len,cap,limit,size,right);}', 'deque_rotate_caller(s,head,n,len,cap,false)'],
  'deque_rotate_right_entry':['closed_ring(s,head,len,cap,limit,size)', 'ifn>len{returnhead;}ifn==0||n==len||size==0{returnhead;}', 'letleft=crate::arithmetic::bounded::wrapping_sub(len,n);ifn>left{returndeque_rotate_left_entry(s,head,len,cap,limit,size,left);}', 'deque_rotate_caller(s,head,n,len,cap,true)'],
  'deque_into_vec_entry':['closed_ring(s,head,len,cap,limit,size)', 'deque_normalize_caller(s,head,len,cap,size==0)', 'representation_caller(s)'],
- 'deque_drain_entry':['crate::slice::geometry::range(start,end,len)', 'crate::span::Span::try_new(start,end)', 'crate::arithmetic::bounded::wrapping_sub(len,end)', 'Some((start,end,tail))'],
+ 'deque_drain_entry':['crate::slice::geometry::range(start,end,len)', 'crate::span::Span::try_new(start,end)', 'crate::arithmetic::bounded::wrapping_sub(len,end)', 'Some((start,end,tail,span))'],
+ # The growth functions after their reservation (owner decision of 2026-12-08).
+ 'deque_push_back_entry':['closed_ring(s,head,len,cap,limit,size)', 'deque_push_back_caller(s,head,len,cap,size==0)'],
+ 'deque_push_front_entry':['closed_ring(s,head,len,cap,limit,size)', 'deque_push_front_caller(s,head,len,cap,size==0)'],
+ 'deque_push_front_mut_entry':['closed_ring(s,head,len,cap,limit,size)', 'deque_push_front_caller(s,head,len,cap,size==0)', 'deque_front_caller(s,pushed.0,pushed.1,cap,size==0)'],
+ 'deque_insert_entry':['closed_ring(s,head,len,cap,limit,size)', 'deque_insert_caller(s,head,index,len,cap,size==0)'],
+ 'deque_extend_copy_entry':['closed_ring(s,head,len,cap,limit,size)', 'deque_extend_copy_caller(s,source,head,len,count,cap,size==0)'],
+ 'deque_resize_entry':['closed_ring(s,head,len,cap,limit,size)', 'ifsize!=0{deque_resize_copy_caller(s,value,head,len,new_len,cap);}'],
+ # The Drain guard (guard induction).
+ 'deque_drain_next_guard':['closed_ring(s,head,length,cap,limit,size)', 'crate::arithmetic::bounded::wrapping_add(end,tail)', 'matchspan.next(){Some(i)=>Some(deque_get_caller(s,head,i,length,cap,size==0)),None=>None,}', 'deque_get_caller(s,head,i,length,cap,size==0)'],
+ 'deque_drain_next_back_guard':['closed_ring(s,head,length,cap,limit,size)', 'crate::arithmetic::bounded::wrapping_add(end,tail)', 'matchspan.next_back(){Some(i)=>Some(deque_get_caller(s,head,i,length,cap,size==0)),None=>None,}', 'deque_get_caller(s,head,i,length,cap,size==0)'],
+ 'deque_drain_fmt_guard':['closed_ring(s,head,length,cap,limit,size)', 'crate::arithmetic::bounded::wrapping_add(end,tail)', 'letmutremaining=span;', 'remaining.next()', 'deque_get_caller(s,head,i,length,cap,size==0)'],
+ 'deque_drain_finish_guard':['closed_ring(s,head,length,cap,limit,size)', 'crate::arithmetic::bounded::wrapping_add(end,tail)', 'if!needs_drop{span.clear();}', 'span.next()', 'deque_get_caller(s,head,i,length,cap,size==0)', 'deque_drain_drop_caller(s,head,start,end,tail,length,cap,size==0)'],
  'deque_empty_owner':['crate::capacity::logical_capacity(size,0,limit)', '(0,0,cap)'],
  'deque_resize_copy_caller':['crate::arithmetic::bounded::wrapping_sub(new_len,len)', 'deque_physical(head,len,cap,false)', 'crate::deque::geometry::split(tail,extra,cap)', 'crate::arithmetic::bounded::wrapping_add(tail,i)', 'offset_storage(s,at)', 'distinct_nonoverlap_caller(value,s,0,at,1)', 'offset_storage(s,i)', 'distinct_nonoverlap_caller(value,s,0,i,1)'],
 }
@@ -167,7 +183,7 @@ RESTATED_MAINTAINED='ifzst{0}else{crate::deque::geometry::allocated_physical(hea
 # Unsafe site (file name, function, context type or None for any) -> maintained
 # caller. Sites not listed keep only their Kani harness.
 SITES={
- ('deque.rs', 'slot', None):'deque_get_caller',
+ ('deque.rs', 'slot', None):'deque_slot_caller',
  ('deque.rs', 'get', None):'deque_get_entry',
  ('deque.rs', 'get_mut', None):'deque_get_entry',
  ('deque.rs', 'as_slices', None):'deque_segments_entry',
@@ -176,10 +192,10 @@ SITES={
  ('deque.rs', 'drop', 'Tail'):'deque_segments_entry',
  ('deque.rs', 'front', None):'deque_front_entry',
  ('deque.rs', 'front_mut', None):'deque_front_entry',
- ('deque.rs', 'try_push_front_mut', None):'deque_front_caller',
- ('deque.rs', 'try_push_back', None):'deque_push_back_caller',
- ('deque.rs', 'try_push_back_mut', None):'deque_push_back_caller',
- ('deque.rs', 'try_push_front', None):'deque_push_front_caller',
+ ('deque.rs', 'try_push_front_mut', None):'deque_push_front_mut_entry',
+ ('deque.rs', 'try_push_back', None):'deque_push_back_entry',
+ ('deque.rs', 'try_push_back_mut', None):'deque_push_back_entry',
+ ('deque.rs', 'try_push_front', None):'deque_push_front_entry',
  ('deque.rs', 'pop_front', None):'deque_pop_front_entry',
  ('deque.rs', 'pop_back', None):'deque_pop_back_entry',
  ('deque.rs', 'truncate', None):'deque_truncate_entry',
@@ -189,7 +205,7 @@ SITES={
  ('deque.rs', 'grow', None):'deque_grow_caller',
  ('edit.rs', 'copy_ring', None):'deque_copy_ring_caller',
  ('edit.rs', 'swap', None):'deque_swap_entry',
- ('edit.rs', 'try_insert_mut', None):'deque_insert_caller',
+ ('edit.rs', 'try_insert_mut', None):'deque_insert_entry',
  ('edit.rs', 'remove', None):'deque_remove_entry',
  ('edit.rs', 'rotate_left', None):'deque_rotate_left_entry',
  ('edit.rs', 'rotate_right', None):'deque_rotate_right_entry',
@@ -203,17 +219,17 @@ SITES={
  ('traits.rs', 'clone_to', None):'deque_clone_slices_caller',
  ('traits.rs', 'try_clone_from', None):'deque_clone_slices_caller',
  ('traits.rs', 'write_clone_slice', None):'deque_clone_slice_caller',
- ('iter.rs', 'drop', 'Finish'):'deque_drain_drop_caller',
+ ('iter.rs', 'drop', 'Finish'):'deque_drain_finish_guard',
  ('iter.rs', 'fold', 'IntoIter'):'deque_segments_entry',
  ('deque.rs', 'drop', 'Allocation'):'deque_deallocate_caller',
  ('deque.rs', 'into_vec', None):'deque_into_vec_entry',
  ('deque.rs', 'try_from_std_in', None):'deque_raw_parts_caller',
- ('traits.rs', 'try_extend_copy', None):'deque_extend_copy_caller',
- ('traits.rs', 'try_resize', None):'deque_resize_copy_caller',
+ ('traits.rs', 'try_extend_copy', None):'deque_extend_copy_entry',
+ ('traits.rs', 'try_resize', None):'deque_resize_entry',
  ('iter.rs', 'drain', None):'deque_drain_entry',
  ('deque.rs', 'new', None):'deque_empty_owner',
  ('deque.rs', 'empty', None):'deque_empty_owner',
- ('iter.rs', 'next', 'Drain'):'deque_get_caller',
- ('iter.rs', 'next_back', 'Drain'):'deque_get_caller',
- ('iter.rs', 'fmt', 'Drain'):'deque_get_caller',
+ ('iter.rs', 'next', 'Drain'):'deque_drain_next_guard',
+ ('iter.rs', 'next_back', 'Drain'):'deque_drain_next_back_guard',
+ ('iter.rs', 'fmt', 'Drain'):'deque_drain_fmt_guard',
 }

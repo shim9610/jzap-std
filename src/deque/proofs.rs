@@ -2,7 +2,7 @@
 use super::*;
 // Closure harnesses of the owner invariant (issue #16, unit 4).
 #[path = "closure_proofs.rs"]
-mod closure;
+pub(in crate::deque) mod closure;
 // Charge harnesses of the VecDeque owner (issue #16, unit 2, step 6).
 #[path = "charge_proofs.rs"]
 mod charge;

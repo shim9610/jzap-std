@@ -109,6 +109,20 @@ ESTABLISHED = {
              'shared_increment_caller', 'shared_clone_weak_caller', 'scratch_admitted_length_caller',
              'btree_initial_state', 'ledger_new', 'c_full', 'c_first_kept', 'c_try_prefix',
              'e_try_range', 'initialized_box_prefix', 'external_count_before_allocation']),
+    # Issue #16 unit 6, question 4 (applied by precedent on 2026-12-08; docs/premise-proofs.md,
+    # "Applied by precedent"): the counter kernels of src/shared/count.rs that hold for every word.
+    **_rows('no-premise', 'The maintained function has no requires clause (tools/memory-proof/shared.verus.rs): '
+            'load, new, initial_weak, live_count, external_weaks, take_last, unique and publish of LocalCount '
+            'restated over an arbitrary loaded word (the AtomicCount bodies stay stated); the product bodies '
+            'are pinned by shared_bindings.PHASES and the rows routed by shared_bindings.TOTAL_KERNELS '
+            '(check_total_kernels)',
+            ['shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller']),
+    **_rows('no-premise', 'hash_empty_owner has no requires (tools/memory-proof/hash-map.verus.rs; issue #16 unit 5). '
+            'Its one row is the struct literal of RawTable::empty (src/collections/hash_map/raw.rs), whose '
+            'whole text scripts/hash_map_bindings.py pins (PRODUCT): mask, len and growth are the literal 0, '
+            'and the contract states only that these words are zero and that len + growth is the capacity '
+            'of the zero mask (the product raw::capacity_for)',
+            ['hash_empty_owner']),
     **_rows('no-premise', 'deque_empty_owner has no requires (tools/memory-proof/deque.verus.rs; checked by '
             'local_acceptance.check_deque): the constructor words of VecDeque::new and VecDeque::empty '
             '(head 0, length 0 and the capacity of Capacity::empty through the product kernel '
@@ -368,6 +382,29 @@ OWNERSHIP = 'pinned-ownership-induction'
 # instantiated-kani+trust; the owner rule of 2026-12-01.
 OWNERSHIP_TRUST = 'pinned-ownership-induction+trust'
 CHARGE_CHECKED = 'charge-closure:checked'
+# Issue #16 unit 6: pinned-credit-induction (owner decision 1 of 2026-12-08) and its +trust form
+# (question 6, applied by the precedent of pinned-ownership-induction+trust). A row of
+# scripts/credit_closure.ROWS has it only while the closure is checked on this source
+# (CREDIT_CHECKED, added by the certificate after credit_closure.check passes), every harness of
+# the closure and every Kani product-defect control is in the verified set. Rows in functions
+# generic in the counter list the instantiation C = LocalCount (question 7, by the precedent of
+# instantiated-kani); Arc is not covered.
+CREDIT = 'pinned-credit-induction'
+CREDIT_TRUST = 'pinned-credit-induction+trust'
+CREDIT_CHECKED = 'credit-closure:checked'
+
+
+def credit_basis(contract, site, verified):
+    """CREDIT or CREDIT_TRUST when the row meets every condition of the basis, else None."""
+    import credit_closure as cc
+    if site is None or CREDIT_CHECKED not in verified:
+        return None
+    if not cc.row(contract, site):
+        return None
+    needed = [*('kani:' + cc.qualify(h) for h in cc.HARNESSES), *('kani-control:' + c[0] for c in cc.KANI_CONTROLS)]
+    if not all(x in verified for x in needed):
+        return None
+    return CREDIT_TRUST if cc.TRUST_DOCS else CREDIT
 OWNERSHIP_TARGETS = ('direct:local-budget', 'direct:concurrent-budget')
 REFINEMENT_FACTS = ('direct:ledger-refinement', 'ledger-refinement:checked')
 
@@ -598,13 +635,36 @@ TRUST_BOUNDARY_ITEMS = {
     'public-unsafe-caller': 'The caller of a public unsafe fn meets its documented contract',
     'std-adoption': 'Values adopted from std satisfy the std invariants',
     'returning-callback': 'User callbacks return and satisfy the stated trait laws',
+    # Owner decision of 2026-12-08 (issue #16 unit 5, question 4).
+    'entropy-source': 'The operating system and C library calls of the entropy source behave as documented',
 }
 # contract -> item of TRUST_BOUNDARY_ITEMS. Considered at step 9 and left
 # stated: raw_parts_owner (its rows are the literal of Vec::from_raw_parts,
 # also reached from library callers in src/deque.rs), adopted_owner (also
 # requires the budget invariant), capacity_bytes (Capacity::from_validated_raw
 # is pub(crate), not a public unsafe contract).
-TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
+# Issue #16, Vec and Box local premises: raw_parts_owner binds the literal of the
+# public unsafe Vec::from_raw_parts. Its `# Safety` section states the three
+# words and the layout (the owner's rule restated on 2026-12-01: a requirement
+# stated there is the caller's obligation), and each library call of the
+# function is a site of the Vec closure, which must be closed (TRUST_TEXT).
+TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
+                  # Issue #16 unit 6: the one unsafe block of each public unsafe count function of
+                  # Strong (src/shared.rs); its premise is the caller's documented contract.
+                  'shared_raw_increment_caller': 'public-unsafe-caller',
+                  'shared_raw_decrement_caller': 'public-unsafe-caller',
+                  # Issue #16 unit 6, question 5 (applied by precedent on 2026-12-08): NonNull::new_unchecked
+                  # of a pointer read out of a NonNull; the Rust guarantee that a NonNull is not null.
+                  'shared_non_null_caller': 'core-semantics',
+                  # Issue #16 unit 5: the seven unsafe blocks of src/collections/hash_map/entropy.rs.
+                  'hash_entropy_caller': 'entropy-source',
+                  # Owner decision of 2026-12-08: the lane values of the NEON intrinsics (src/collections/hash_map/group.rs).
+                  'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics',
+                  # Issue #16 unit 4, question 4 (owner decision of 2026-12-08): the storage start of the
+                  # Vec that std hands over in VecDeque::try_from_std_in ("a value handed over by std").
+                  'deque_raw_parts_caller': 'std-adoption',
+                  # Issue #16, Vec and Box local premises: the literal of Vec::from_raw_parts.
+                  'raw_parts_owner': 'public-unsafe-caller'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -708,7 +768,162 @@ TRUST_TEXT = {
               'len<=cap&&cap<=limit&&raw_valid(s)&&s.cap==cap&&s.size==1&&s.align==1'),
         file='src/string/convert.rs', impl='String', function='from_raw_parts',
         signature='pubunsafefnfrom_raw_parts(ptr:NonNull<u8>,len:usize,cap:usize,policy:P,limit:L,)->Self{'),
+    # `safety_clause`: the clause the `# Safety` section of the function must state.
+    # `owner`: the closure owner whose sites include every library call of the
+    # function; the basis holds only while scripts/owner_closure.py reports it closed.
+    'raw_parts_owner': dict(
+        model='tools/memory-proof/owner-state.verus.rs',
+        requires=['vec_raw_parts_contract(len,cap,limit,size)'],
+        spec=('spec fn vec_raw_parts_contract(',
+              'specfnvec_raw_parts_contract(len:usize,cap:usize,limit:usize,size:usize)->bool{'
+              'len<=cap&&cap<=limit&&byte_valid(cap,size)'),
+        file='src/vec/ownership.rs', impl='Vec', function='from_raw_parts',
+        signature='pubunsafefnfrom_raw_parts(ptr:NonNull<T>,len:usize,capacity:usize,policy:P,limit:L,)->Self{',
+        safety_clause='valid array layout, len <= capacity <= limit.', owner='Vec'),
+    # Issue #16 unit 6. `safety` is the function's whole `# Safety` section with its
+    # signature line, as source text: the documented contract the spec writes out.
+    # `body` is the whole function (whitespace removed): the pointer is the caller's.
+    **{name: dict(
+        model='tools/memory-proof/shared.verus.rs',
+        requires=['shared_raw_credit_contract(h,strong)'],
+        spec=('spec fn shared_raw_credit_contract(',
+              'specfnshared_raw_credit_contract(h:RawStorage,strong:usize)->bool{raw_valid(h)&&strong>=1'),
+        file='src/shared.rs', impl='Strong', function=function, signature=signature, safety=safety, body=body)
+       for name, function, signature, safety, body in (
+           ('shared_raw_increment_caller', 'try_increment_strong_count',
+            'pubunsafefntry_increment_strong_count(ptr:NonNull<Control<C,P,T>>)->Result<(),Error>{',
+            '    /// # Safety\n'
+            '    /// ptr names a live allocation of this exact type with an existing strong\n'
+            '    /// credit. Success creates one additional credit; failure changes nothing.\n'
+            '    pub unsafe fn try_increment_strong_count(',
+            'pubunsafefntry_increment_strong_count(ptr:NonNull<Control<C,P,T>>)->Result<(),Error>{'
+            'let(strong,weak)=unsafe{counts(ptr)};ifstrong.upgrade(weak)?{Ok(())}else{Err(Error::InvalidStructure)}}'),
+           ('shared_raw_decrement_caller', 'decrement_strong_count',
+            'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){',
+            '    /// # Safety\n'
+            '    /// ptr owns one live strong credit of this exact type, which is consumed.\n'
+            '    pub unsafe fn decrement_strong_count(',
+            'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){drop(unsafe{Self::from_raw(ptr)});}'))},
+    # Issue #16 unit 6, question 5. `rows` names the pinned row table: (file, function, block) -> the
+    # statement that reads the operand out of a NonNull, directly before the block.
+    # Issue #16 unit 4: the whole function is pinned, and `adopts` are the std
+    # conversion and the three words read from its result, inside that body.
+    'deque_raw_parts_caller': dict(
+        model='tools/memory-proof/deque.verus.rs',
+        requires=['std_adopted_storage(s)'],
+        spec=('spec fn std_adopted_storage(', 'specfnstd_adopted_storage(s:RawStorage)->bool{raw_valid(s)'),
+        file='src/deque.rs', impl='VecDeque', function='try_from_std_in',
+        signature='pubfntry_from_std_in(source:alloc::collections::VecDeque<T>,policy:P,limit:L,)'
+                  '->Result<Self,Rejected<alloc::collections::VecDeque<T>>>{',
+        adopts=('letmutvec=mem::ManuallyDrop::new(alloc::vec::Vec::from(source));',
+                'Vec::from_raw_parts(NonNull::new_unchecked(vec.as_mut_ptr()),vec.len(),cap,policy,limit,)'),
+        body='pubfntry_from_std_in(source:alloc::collections::VecDeque<T>,policy:P,limit:L,)->Result<Self,Rejected<alloc::collections::VecDeque<T>>>{letcap=ifmem::size_of::<T>()==0{limit.max_len()}else{source.capacity()};ifsource.len()>limit.max_len()||cap>limit.max_len(){returnErr(Rejected{value:source,error:Error::Capacity,});}let(_,layout)=matchCapacity::<T>::try_new(cap){Ok(x)=>x,Err(error)=>{returnErr(Rejected{value:source,error,});}};{letreservation=matchpolicy.budget().reserve(layout.size()){Ok(r)=>r,Err(error)=>{returnErr(Rejected{value:source,error,});}};ifletSome(r)=reservation{r.commit().retain()}}letmutvec=mem::ManuallyDrop::new(alloc::vec::Vec::from(source));letowner=unsafe{Vec::from_raw_parts(NonNull::new_unchecked(vec.as_mut_ptr()),vec.len(),cap,policy,limit,)};Ok(Self::from_vec(owner))}'),
+    'shared_non_null_caller': dict(
+        model='tools/memory-proof/shared.verus.rs',
+        requires=['shared_non_null_source(address)'],
+        spec=('spec fn shared_non_null_source(', 'specfnshared_non_null_source(address:usize)->bool{address!=0'),
+        rows='NON_NULL_ROWS'),
+    # `calls`: the rows are the pinned call blocks of scripts/hash_map_bindings.ENTROPY_CALLS
+    # (free functions of one file) instead of the body of one public unsafe fn.
+    'hash_entropy_caller': dict(
+        model='tools/memory-proof/hash-map.verus.rs',
+        requires=['entropy_source_contract(length,written)'],
+        spec=('spec fn entropy_source_contract(',
+              'specfnentropy_source_contract(length:usize,written:isize)->bool{written<=length'),
+        file='src/collections/hash_map/entropy.rs', calls='entropy_calls',
+        functions=('sys_getrandom', 'read_urandom', 'os_seed')),
+    'hash_neon_mask_octet': dict(
+        model='tools/memory-proof/hash-map.verus.rs', proof=True,
+        requires=['neon_weighted_octet(a,b,c,d,e,f,g,h)'],
+        spec=('spec fn neon_weighted_octet(',
+              'specfnneon_weighted_octet(a:u8,b:u8,c:u8,d:u8,e:u8,f:u8,g:u8,h:u8)->bool{a&1==a&&b&2==b&&c&4==c&&d&8==d'
+              '&&e&16==e&&f&32==f&&g&64==g&&h&128==h'),
+        file='src/collections/hash_map/group.rs', calls='neon_calls', functions=('neon_mask',)),
+    'hash_neon_nibble_pair': dict(
+        model='tools/memory-proof/hash-map.verus.rs', proof=True,
+        requires=['neon_comparison_pair(lo,hi)'],
+        spec=('spec fn neon_comparison_pair(',
+              'specfnneon_comparison_pair(lo:u8,hi:u8)->bool{(lo==0||lo==255)&&(hi==0||hi==255)'),
+        file='src/collections/hash_map/group.rs', calls='neon_calls', functions=('neon_nibbles',)),
 }
+
+
+def safety_section(root, file, name):
+    """The doc comment of the one `pub unsafe fn name` of `file`, from its `# Safety` heading on."""
+    lines = (Path(root) / file).read_text().splitlines()
+    heads = [i for i, line in enumerate(lines) if re.match(r'\s*pub unsafe fn ' + re.escape(name) + r'\s*[(<]', line)]
+    assert len(heads) == 1, ('not the public unsafe fn of the item', file, name)
+    i = heads[0] - 1
+    while i >= 0 and lines[i].strip().startswith('#['):
+        i -= 1
+    doc = []
+    while i >= 0 and lines[i].strip().startswith('///'):
+        doc.insert(0, lines[i].strip()[3:].strip())
+        i -= 1
+    return ' '.join(doc[doc.index('# Safety'):]) if '# Safety' in doc else ''
+
+
+def _proof_requires(root, name, model):
+    """The conjuncts of the `requires` of a maintained `proof fn`."""
+    import local_acceptance
+    text = (Path(root) / model).read_text()
+    heads = list(re.finditer(r'\nproof\s+fn\s+' + name + r'\s*\(', text))
+    assert len(heads) == 1, ('maintained lemma missing or duplicated', name)
+    rest = text[heads[0].end():]
+    m = re.search(r'\brequires\b(.*?)(?:\bensures\b|$)', rest[:rest.index('\n{')], re.S)
+    assert m, ('maintained lemma without requires', name)
+    return local_acceptance.conjuncts_of(local_acceptance.compact(m.group(1)))
+
+
+# Issue #16 unit 6, owner decision on question 2 of 2026-12-08 (docs/premise-proofs.md, "Allocation
+# as an owner"): rows of scripts/allocation_closure.ROWS are instantiated-kani (the guard's own
+# invariant) or instantiated-kani+local (a local fact discharged at the row's callee by the Kani
+# run of the real function), under the three widenings limited to the owner Allocation<C, P>. A
+# row has the basis only while the closure is checked on this source (ALLOCATION_CHECKED, added
+# by the certificate after allocation_closure.check and check_rows pass) and every harness and
+# every Kani product-defect control of the closure is in the verified set.
+ALLOCATION_CHECKED = 'allocation-closure:checked'
+
+
+def allocation_basis(contract, site, verified):
+    """INSTANTIATED or INSTANTIATED_LOCAL for a row of the allocation closure, else None."""
+    import allocation_closure as ac
+    if site is None or ALLOCATION_CHECKED not in verified:
+        return None
+    entry = ac.row(contract, site)
+    if entry is None:
+        return None
+    needed = [*('kani:' + ac.qualify(h) for h in ac.HARNESSES), *('kani-control:' + c[0] for c in ac.KANI_CONTROLS)]
+    if not all(x in verified for x in needed):
+        return None
+    return entry['basis']
+
+
+
+TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
+
+
+def check_total_kernels(root, rows=()):
+    """Issue #16 unit 6, question 4: the four contracts have no requires, and each of their rows is a
+    whole body of a LocalCount method routed by shared_bindings.TOTAL_KERNELS (AtomicCount rows stay
+    stated: owner decision on question 3)."""
+    import shared_bindings
+    text = (Path(root) / 'tools/memory-proof/shared.verus.rs').read_text()
+    assert set(shared_bindings.TOTAL_KERNELS.values()) == set(TOTAL_KERNEL_CONTRACTS), 'total kernel contracts changed'
+    for name in TOTAL_KERNEL_CONTRACTS:
+        heads = list(re.finditer(r'\nfn\s+' + name + r'\s*\(', text))
+        assert len(heads) == 1, ('maintained caller missing or duplicated', name)
+        rest = text[heads[0].end():]
+        head = rest[:rest.index('\n{')]
+        assert not re.search(r'\brequires\b', head) and re.search(r'\bensures\b', head), ('total kernel contract with a requires', name)
+        assert premise(name) == dict(ESTABLISHED[name]) and premise(name)['basis'] == 'no-premise', ('not a no-premise contract', name)
+    for site, contract in rows:
+        if contract not in TOTAL_KERNEL_CONTRACTS:
+            continue
+        context = re.sub(r'\s+', '', site.get('context', ''))
+        assert site.get('file') == 'src/shared/count.rs' and site.get('kind') == 'body' and context == 'LocalCount' \
+            and shared_bindings.TOTAL_KERNELS.get(site.get('function')) == contract, ('total kernel row outside its method', contract, site)
+    return TOTAL_KERNEL_CONTRACTS
 
 
 def check_trusted(root, rows=(), table=None):
@@ -718,7 +933,8 @@ def check_trusted(root, rows=(), table=None):
     assert set(table) == set(TRUST_BOUNDARY), ('trust-boundary contract without a pinned text', sorted(TRUST_BOUNDARY))
     for name, row in table.items():
         assert TRUST_BOUNDARY[name] in TRUST_BOUNDARY_ITEMS, ('trust-boundary item outside the fixed list', name)
-        conjuncts = local_acceptance.requires(root, name, row['model'])
+        conjuncts = _proof_requires(root, name, row['model']) if row.get('proof') \
+            else local_acceptance.requires(root, name, row['model'])
         assert conjuncts == row['requires'], ('trust-boundary requires is not exactly its item', name, conjuncts)
         text = (Path(root) / row['model']).read_text()
         head, expected = row['spec']
@@ -726,17 +942,64 @@ def check_trusted(root, rows=(), table=None):
         start = text.index(head)
         assert local_acceptance.compact(text[start:text.index('\n}\n', start)]) == expected, \
             ('trust-boundary spec changed', name)
+        if 'rows' in row:
+            # A Rust guarantee about an operand (core-semantics): every pinned block follows
+            # the pinned statement that reads its operand out of a NonNull.
+            assert TRUST_BOUNDARY[name] == 'core-semantics', ('row-pinned trust contract of another item', name)
+            import shared_bindings
+            pinned = getattr(shared_bindings, row['rows'])
+            assert pinned, ('trust-boundary contract without pinned rows', name)
+            for (file, function, block), origin in pinned.items():
+                assert 'NonNull::new_unchecked(' in block and 'from_raw' not in block, ('not a bare NonNull::new_unchecked block', block)
+                assert re.search(r'=(?:NonNull::slice_from_raw_parts\(|Self::into_raw\(this\)|__ptr\.as_ptr\(\))', origin), \
+                    ('operand is not read out of a NonNull', origin)
+                source = local_acceptance.compact((Path(root) / file).read_text())
+                body = block[len('unsafe'):] if block.startswith('unsafe') else block
+                found = re.findall(re.escape(origin) + r'(?:letptr=)?unsafe' + re.escape(body), source)
+                assert len(found) == 1, ('pinned NonNull row changed', file, function, block)
+            continue
+        if row.get('calls'):
+            import hash_map_bindings
+            assert row['file'] in (hash_map_bindings.ENTROPY_FILE, hash_map_bindings.NEON_FILE)
+            getattr(hash_map_bindings, row['calls'])(root)
+            continue
+        assert TRUST_BOUNDARY[name] in ('public-unsafe-caller', 'std-adoption'), ('signature-pinned trust contract of another item', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
+        if TRUST_BOUNDARY[name] == 'std-adoption':
+            # The adopted words come from the pinned std conversion inside the pinned whole body.
+            assert row.get('adopts') and all(text in row.get('body', '') for text in row['adopts']), \
+                ('std-adoption contract without its pinned std conversion', name)
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
+        if 'safety_clause' in row:
+            assert row['safety_clause'] in safety_section(root, row['file'], row['function']), \
+                ('the # Safety section does not state the trusted requirement', name)
+        # Optional pins (issue #16 unit 6): the documented contract and the whole body.
+        if 'safety' in row:
+            assert (Path(root) / row['file']).read_text().count(row['safety']) == 1, \
+                ('documented contract of the public unsafe fn changed', name)
+        if 'body' in row:
+            assert source.count(row['body']) == 1, ('public unsafe fn body changed', name)
     for site, contract in rows:
         if contract not in table:
             continue
         row = table[contract]
+        if 'rows' in row:
+            import shared_bindings
+            key = (site.get('file'), site.get('function'), shared_bindings.compact(site.get('expression')))
+            assert key in getattr(shared_bindings, row['rows']), ('trust-boundary row outside its pinned rows', contract, site)
+            continue
+        if row.get('calls'):
+            import hash_map_bindings
+            assert site.get('file') == row['file'] and site.get('kind') == 'unsafe_block' \
+                and site.get('function') in row['functions'] and not site.get('context', '').strip(), \
+                ('trust-boundary row outside its pinned calls', contract, site)
+            continue
         context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
         assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
             ('trust-boundary row outside its public unsafe fn', contract, site)
     check_trusted_rows(root)
     check_kani_trust_rows(root)
+    check_total_kernels(root, rows)
     return {name: TRUST_BOUNDARY[name] for name in table}
 
 
@@ -780,6 +1043,15 @@ OWNER_INVARIANT = {
                                 'T = u8, u64, [u64; 200] and a 64-aligned 64-byte type for the capacity paths '
                                 '(try_reserve, try_reserve_exact, grow, reserve_length, try_shrink_to, the capacity '
                                 'constructors), with the storage functions stubbed']),
+    # Issue #16, Vec and Box local premises: the pair owner vec::IntoIter (scripts/owner_closure.py,
+    # PAIRS). The harness invariant closure_iter_invariant (front <= back <= owner.cap, owner.len == 0)
+    # with the Vec invariant of its owner implies this text.
+    'IntoIter': dict(requires='{front}<={back}<={cap},byte_valid({cap},size)',
+                     files=('src/vec/ownership.rs',),
+                     instantiations=['T = () for the literal of Vec::into_iter, the two cursor steps, the whole-value '
+                                     'exchange of try_clone_from and every method of the iterator (zero-sized element, '
+                                     'Unmetered, LengthLimit of any word and Unlimited), on a Vec closed by '
+                                     'scripts/owner_closure.py; every other use of the two fields is a pinned read']),
 }
 _BUFFER_EVIDENCE = ('scripts/owner_closure.py reports Buffer closed at the zero-sized element (constructor new, the '
                     'writes of reserve, push, append and finish, the lends of collect and collect_rest, each under '
@@ -793,7 +1065,12 @@ _VEC_EVIDENCE = ('scripts/owner_closure.py reports Vec closed at the zero-sized 
                  'closed with the retain loop contract approved on 2026-11-28); the maintained requires is the Vec '
                  'invariant len <= cap <= limit with the byte bound, which is vacuous at T = () and asserted by the '
                  'sized capacity harnesses')
-_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE}
+_ITER_EVIDENCE = ('scripts/owner_closure.py reports the pair owner IntoIter (src/vec/ownership.rs) closed at the zero-sized '
+                  'element: its one literal, its two cursor transitions and its whole-value exchange each under a closure '
+                  'harness that assumes only the pair invariant and the Vec invariant and asserts both on every exit, every '
+                  'other use of its two private fields a pinned read, and Vec closed; the maintained requires is the pair '
+                  'invariant front <= back <= cap with the byte bound of the Vec capacity')
+_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE, 'IntoIter': _ITER_EVIDENCE}
 INSTANTIATED_KANI = {
     'buffer_reserve': dict(owner='Buffer', maintained='tools/memory-proof/owner-state.verus.rs',
                            words=dict(len='len', cap='cap'), call_requires=()),
@@ -803,6 +1080,37 @@ INSTANTIATED_KANI = {
                           words=dict(len='len', cap='cap'), call_requires=()),
     'buffer_collect': dict(owner='Buffer', maintained='tools/memory-proof/operation-closure.verus.rs',
                            words=dict(len='initial', cap='initial_cap'), call_requires=('cb', 'alloc')),
+    # Issue #16, Vec and Box local premises: Buffer::append, restated without a limit.
+    # Issue #16, Vec and Box local premises: the methods of the Vec iterator.
+    'owned_iterator_cursor': dict(owner='IntoIter', maintained='tools/memory-proof/wrapping-memory.verus.rs',
+                                  words=dict(front='front', back='back', cap='cap'), call_requires=()),
+    # Owner decision of 2026-12-08 (question 1): the Vec invariant of two owners, the text compared
+    # once per listed owner word; every row still in Vec<T, P, L>.
+    'append_owner': dict(owner='Vec', maintained='tools/memory-proof/owner-state.verus.rs',
+                         words=[dict(s='destination'), dict(s='source')], call_requires=()),
+    'exchanged_owners': dict(owner='Vec', maintained='tools/memory-proof/owner-state.verus.rs',
+                             words=[dict(s='a'), dict(s='b')], call_requires=()),
+    # Applied by precedent on 2026-12-08 (question 2; the rule text and buffer_collect): exactly the
+    # Vec invariant plus call_requires of the callbacks. `callbacks` lists whole conjunct texts.
+    'initialized_operation': dict(owner='Vec', maintained='tools/memory-proof/operation-closure.verus.rs',
+                                  words=dict(s='s'), call_requires=('cb',)),
+    'complete_splice': dict(owner='Vec', maintained='tools/memory-proof/operation-closure.verus.rs',
+                            words=dict(s='original'), call_requires=('cb', 'alloc')),
+    'retained_in_owner': dict(owner='Vec', maintained='tools/memory-proof/edit-loops.verus.rs', form='expanded',
+                              words=dict(len='len', cap='cap', limit='limit'), call_requires=(),
+                              callbacks=('forall|i:usize|call_requires(cb,(i,))',)),
+    'dedup_in_owner': dict(owner='Vec', maintained='tools/memory-proof/edit-loops.verus.rs', form='expanded',
+                           words=dict(len='len', cap='cap', limit='limit'), call_requires=(),
+                           callbacks=('forall|i:usize,j:usize|call_requires(cb,(i,j))',)),
+    # Owner decision of 2026-12-08 (question 3): the contract is an actual-Rust Kani harness that
+    # scripts/owner_closure.py finds admissible (owner only from a pinned fixture helper, no other
+    # assumption, registered in a certificate group); every row in Vec<T, P, L>.
+    'kani:suffix_guard_restores_every_admitted_original_length': dict(
+        owner='Vec', harness='vec::cursor_proofs::suffix_guard_restores_every_admitted_original_length'),
+    'kani:within_capacity_push_preserves_every_numeric_owner': dict(
+        owner='Vec', harness='vec::cursor_proofs::within_capacity_push_preserves_every_numeric_owner'),
+    'buffer_append': dict(owner='Buffer', maintained='tools/memory-proof/operation-closure.verus.rs',
+                          words=dict(len='len', cap='cap'), call_requires=()),
     # Vec (issue #16, unit 4 step E): requires exactly the Vec invariant, every row in Vec<T, P, L>.
     **{name: dict(owner='Vec', maintained='tools/memory-proof/' + file, words=dict(s=s), call_requires=())
        for name, file, s in (('checked_owner_length', 'owner-state.verus.rs', 's'),
@@ -815,6 +1123,15 @@ INSTANTIATED_KANI = {
                           ('insertion_before_moves', 'wrapping-memory.verus.rs'),
                           ('internal_copy_before_append', 'wrapping-memory.verus.rs'),
                           ('drain_constructor', 'operation-closure.verus.rs'))},
+    # Issue #16, Vec and Box local premises: the maintained requires restated as
+    # exactly the Vec invariant, every row in Vec<T, P, L> (docs/premise-proofs.md).
+    **{name: dict(owner='Vec', maintained='tools/memory-proof/owner-state.verus.rs', words=dict(s='s'),
+                  call_requires=()) for name in ('owner_bulk_commit',)},
+    **{name: dict(owner='Vec', maintained='tools/memory-proof/wrapping-memory.verus.rs', form='expanded',
+                  words=dict(len='len', cap='cap', limit='limit'), call_requires=())
+       for name in ('checked_index_before_access', 'removal_before_moves', 'swap_remove_before_moves',
+                    'spare_view_before_slice', 'owned_resize_in_owner', 'clone_within_owner',
+                    'owned_iterator_constructor')},
 }
 
 
@@ -831,12 +1148,41 @@ def maintained_requires(root, contract):
     return re.sub(r'\s+', '', m.group(1))
 
 
+_CALLBACK = re.compile(r'forall\|\w+:usize(?:,\w+:usize)*\|call_requires\(\*?\w+,\(\w+(?:,\w+)*,?\)\)')
+
+
 def expected_requires(contract):
     row = INSTANTIATED_KANI[contract]
-    text = OWNER_INVARIANT[row['owner']][row.get('form', 'requires')].format(**row['words'])
+    form = OWNER_INVARIANT[row['owner']][row.get('form', 'requires')]
+    # One owner word mapping, or a list of two (owner decision of 2026-12-08): the invariant
+    # text once per listed owner, on distinct words.
+    words = row['words'] if isinstance(row['words'], list) else [row['words']]
+    assert 1 <= len(words) <= 2 and len({tuple(sorted(w.items())) for w in words}) == len(words), \
+        ('instantiated-kani contract over repeated or too many owners', contract)
+    text = ','.join(form.format(**w) for w in words)
     for callback in row['call_requires']:
         text += ',forall|i:usize|call_requires(*' + callback + ',(i,))'
+    for conjunct in row.get('callbacks', ()):
+        # Only a call_requires of a callback may stand beside the invariant.
+        assert _CALLBACK.fullmatch(conjunct), ('listed conjunct is not a call_requires of a callback', contract, conjunct)
+        text += ',' + conjunct
     return text + ','
+
+
+def check_harness_contract(root, contract, row, closure, groups=None):
+    """Owner decision of 2026-12-08: a `kani:` contract is instantiated-kani only when its harness
+    is registered in a certificate group and admissible by scripts/owner_closure.py as a writer
+    harness (its owner only from a pinned fixture helper, no other assumption, no owner built or
+    stored by the harness), and the fixture helpers it uses belong to its owner alone."""
+    import owner_closure
+    harness = row['harness']
+    assert contract == 'kani:' + harness.rsplit('::', 1)[1], ('harness contract of another harness', contract)
+    groups = owner_closure.harness_groups() if groups is None else groups
+    assert harness in groups, ('harness contract is not in a group that the certificate runs', contract)
+    uses = set()
+    reason = owner_closure.admissible(Path(root), harness, 'write', {}, uses=uses)
+    assert reason is None, ('harness contract is not admissible', contract, reason)
+    assert uses == {row['owner']}, ('harness contract takes its owner from the fixture of another owner', contract, sorted(uses))
 
 
 def check_instantiated(root, closure, rows=(), verified=None, groups=None):
@@ -849,6 +1195,10 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
         owner = row['owner']
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
+        if 'harness' in row:
+            check_harness_contract(root, contract, row, closure, groups)
+            listed[contract] = OWNER_INVARIANT[owner]['instantiations']
+            continue
         actual = maintained_requires(root, contract)
         assert actual == expected_requires(contract), \
             ('maintained requires is not exactly the owner invariant', contract, actual, expected_requires(contract))
@@ -862,6 +1212,10 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
             ('instantiated-kani row outside a function of the owner generic in its element', contract, site)
     # trust-boundary (issue #16, unit 9): exactly one fixed item, checked; not listed.
     check_trusted(root, rows)
+    for contract, row in TRUST_TEXT.items():
+        if 'owner' in row:
+            assert closure is not None and closure.get(row['owner'], {}).get('closed') is True, \
+                ('trust-boundary contract whose library callers are sites of an owner that is not closed', contract)
     # Rule A (instantiated-kani+local), checked separately and listed under its name.
     if _LOCAL_ROWS:
         for contract, instantiations in _local.check(root, closure, rows, verified, groups).items():
@@ -877,21 +1231,27 @@ STATED = {
     **_stated(f'Vec/Buffer owner premises (len <= cap <= limit, owner_valid, byte_valid, the Drain/hole '
               f'invariants, the range validator result, the reservation result) are requires of the '
               f'maintained function; {MIGRATION}:1882-1886, 1949-1951',
-              ['adopted_owner', 'append_owner', 'boxed_to_owner',
-               'exchanged_owners',
-               'buffer_span', 'checked_index_before_access',
+              ['adopted_owner', 'boxed_to_owner',
+               'buffer_span',
                'clone_within_operation', 'commit_reserved_owner',
-               'compaction_before_move', 'compaction_before_element', 'complete_splice',
+               'compaction_before_move', 'compaction_before_element',
                'cursor_before_read', 'dedup_loop', 'extend_operation',
                'extract_next_loop', 'extraction_before_move', 'hole_move', 'hole_restore',
-               'initialized_operation', 
                'owned_resize_operation', 'prefix_storage_connection',
-               'removal_before_moves', 'reservation_before_bulk_write', 'resized_owner',
-               'retained_loop', 'spare_view_before_slice', 'splice_fill_loop',
+               'reservation_before_bulk_write',
+               'retained_loop', 'splice_fill_loop',
                'splice_operation', 'stage_operation',
-               'swap_remove_before_moves', 'vectored_owner', 'owner_remaining_limit',
+               'vectored_owner', 'owner_remaining_limit',
                'owner_spare_capacity', 'drain_before_tail_restore',
                'span_clear_caller', 'span_next_caller', 'span_next_back_caller', 'span_remaining_caller']),
+    # Issue #16 (Vec and Box local premises): the one row that the split of
+    # checked_index_before_access leaves outside Vec<T, P, L>.
+    **_stated('The release of the owner storage by the local guard `Allocation` inside `Drop for Vec` '
+              '(src/vec.rs): the guard copies the pointer, the capacity layout and the accounting of the '
+              'owner when it is built. The row is in the guard\'s own drop, not in a function of '
+              'Vec<T, P, L>, so the Vec closure does not reach it and no closure pins the guard words to '
+              'the owner (tools/memory-proof/wrapping-memory.verus.rs, owner_storage_release)',
+              ['owner_storage_release']),
     # A directly verified function does not discharge its own requires. The two
     # stores below follow a guard inside such a function, so the modular call
     # cannot wrap; the function's numeric requires still has to be met by its
@@ -913,12 +1273,6 @@ STATED = {
               'staged_collection_extent (tools/direct-verus/vec-adapters.rs) restates the same '
               'requires',
               ['staged_collection_extent']),
-    **_stated('len <= cap <= limit and the byte bound are the public unsafe contract of '
-              'Vec::from_raw_parts (src/vec/ownership.rs). For an external caller it is a promise no '
-              'library proof establishes (trust boundary). The library also calls it itself '
-              '(src/deque.rs, src/vec/convenience.rs, src/string/convert.rs) and those calls are not '
-              'verified to meet it',
-              ['raw_parts_owner']),
     **_stated('Requires wf and read < original. compact_one (src/vec/compaction_driver.rs) is verified '
               'and establishes it, but VecDeque::try_retain_mut (src/deque/edit.rs) also calls '
               'keep_live/remove_live and is unverified Rust; caller_bindings.py does not see that '
@@ -931,10 +1285,8 @@ STATED = {
               'closure that calls previous_kept is unverified Rust',
               ['c_previous_kept']),
     **_stated('The Kani harness assumes the owner premise len <= cap <= limit '
-              '(src/vec/staging_proofs.rs:10, src/vec/cursor_proofs.rs:35, :46)',
-              ['kani:staging_push_preserves_every_admitted_word_owner',
-               'kani:suffix_guard_restores_every_admitted_original_length',
-               'kani:within_capacity_push_preserves_every_numeric_owner']),
+              '(src/vec/staging_proofs.rs:10); its rows are in the free function stage_push',
+              ['kani:staging_push_preserves_every_admitted_word_owner']),
     **_stated('Ghost ledger premises (wf, key membership, owns(l, c)) and the local budget invariant '
               'occupied + available <= limit with charge ownership for release are stated; the '
               'refinement of the model ledger by the local MemoryBudget ghost is proved by the direct '
@@ -984,9 +1336,9 @@ STATED = {
                'btree_state_take_caller', 'btree_view_child_caller', 'btree_view_index']),
     **_stated(f'Hash-table shape, credit and tag/ownership invariants are stated; '
               f'{MIGRATION}:2114-2132, 2312-2322',
-              ['hash_allocate_caller', 'hash_allocation_caller', 'hash_clear_run_caller', 'hash_clone_caller',
+              ['hash_auto_trait_owner', 'hash_allocate_caller', 'hash_allocation_caller', 'hash_clear_run_caller', 'hash_clone_caller',
                'hash_erase_caller', 'hash_find_insert_caller', 'hash_insert_at_caller', 'hash_layout_ranges',
-               'hash_neon_mask_octet', 'hash_neon_nibble_pair', 'hash_physical_duplicates',
+               'hash_physical_duplicates',
                'hash_probe_caller', 'hash_rehash_pending', 'hash_reset_caller', 'hash_resize_caller',
                'hash_retire_caller', 'hash_scan_caller', 'hash_set_control_caller', 'hash_slot_caller']),
     **_stated(f'Heap premises (raw_valid storage, slice length equals the heap length, at most '
@@ -1005,11 +1357,11 @@ STATED = {
     **_stated(f'Ring premises (ring(head, len, cap), reservation results, target capacities) are stated; '
               f'{MIGRATION}:2644-2652',
               ['deque_append_caller', 'deque_clone_slice_caller', 'deque_clone_slices_caller',
-               'deque_contiguous_caller', 'deque_copy_ring_caller',
+               'deque_contiguous_caller',
                'deque_drain_drop_caller', 'deque_extend_copy_caller', 'deque_front_caller', 'deque_get_caller',
                'deque_grow_caller', 'deque_insert_caller', 'deque_normalize_caller', 'deque_pop_back_caller',
                'deque_pop_front_caller', 'deque_push_back_caller', 'deque_push_front_caller',
-               'deque_raw_parts_caller', 'deque_remove_caller', 'deque_resize_copy_caller',
+               'deque_remove_caller', 'deque_drain_fmt_guard', 'deque_slot_caller', 'deque_resize_copy_caller',
                'deque_rotate_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
     **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '
@@ -1050,6 +1402,8 @@ TRUSTED = 'trust-boundary'
 INSTANTIATED_LOCAL = 'instantiated-kani+local'
 # Rule C of issue #16 (approved by the owner on 2026-11-29), its own name.
 INSTANTIATED_TRUST = 'instantiated-kani+trust'
+# Guard induction of issue #16 (unit 4; drafted for the owner on 2026-12-08), its own name.
+INSTANTIATED_GUARD = 'instantiated-kani+guard'
 import local_acceptance as _local
 _LOCAL_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant and the storage pairing of rule B (closed in '
                    'scripts/owner_closure.py, BinaryHeap a wrapper of Vec), local facts discharged at every row by '
@@ -1064,6 +1418,11 @@ _BORROWED_EVIDENCE = ('scripts/local_acceptance.py: the Scratch invariant len <=
 _SCRATCH_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant (and, for the copy, the storage pairing of rule B), '
                      'closed in scripts/owner_closure.py with ScratchBuf a wrapper of Vec; the maintained callers '
                      'tools/memory-proof/scratch.verus.rs, whole product bodies pinned in scripts/scratch_callers.py')
+_VEC_LOCAL_EVIDENCE = ('scripts/local_acceptance.py (issue #16, Vec and Box local premises): the Vec invariant, closed in '
+                       'scripts/owner_closure.py; the local facts of the capacity handed to Vec::resize_storage and of the '
+                       'words handed to grow_for_push, discharged by actual-Rust Kani precondition-stub harnesses that run '
+                       'every product function calling the callee (src/vec/growth_proofs.rs, module sized::local; the '
+                       'product call table is pinned)')
 _DEQUE_EVIDENCE = ('scripts/local_acceptance.py: the closed VecDeque invariant (len <= cap <= limit, the byte bound and '
                    'the head conjunct) and the storage pairing of rule B, closed in scripts/owner_closure.py jointly with '
                    'Vec by actual-Rust Kani harnesses at T = () (the sized head stores are not executed there); the entry '
@@ -1075,7 +1434,8 @@ _TRUST_EVIDENCE = (' Rule C (approved 2026-11-29): the source premises of the co
 _LOCAL_ROWS = {name: dict(status=_local.basis(name), basis=_local.basis(name), owner=_local.owners(row)[0],
                           owners=_local.owners(row), instantiations=_local.instantiations(row),
                           trust=sorted(set(row.get('trust', {}).values())),
-                          evidence=(_DEQUE_EVIDENCE if row.get('area') == 'deque' else _BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
+                          evidence=(_DEQUE_EVIDENCE if row.get('area') == 'deque' else _BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch'
+                                    else _VEC_LOCAL_EVIDENCE if row.get('area') == 'vec' else _LOCAL_EVIDENCE)
                           + (_TRUST_EVIDENCE if row.get('trust') else ''))
                for name, row in _local.CONTRACTS.items()}
 _INSTANTIATED_ROWS = {name: dict(status=INSTANTIATED, basis=INSTANTIATED, owner=row['owner'],
@@ -1091,10 +1451,11 @@ PROVED = 'solver-and-source-connected'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
-DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, STATED_NOT_PROVED, UNPROVED)
+DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST)
+NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
+               CREDIT, CREDIT_TRUST)
 
 
 def premise(contract):
@@ -1135,6 +1496,12 @@ def disposition(contract, verified, closure=None, site=None):
     owned = charge_basis(contract, site, verified) if basis is None else None
     if owned:
         return owned
+    credit = credit_basis(contract, site, verified) if basis is None else None
+    if credit:
+        return credit
+    guard = allocation_basis(contract, site, verified) if basis is None else None
+    if guard:
+        return guard
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':
@@ -1144,12 +1511,15 @@ def disposition(contract, verified, closure=None, site=None):
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
         return INSTANTIATED
-    if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST):
+    if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD):
         owners = PREMISES[contract]['owners']
         assert closure is not None and all(closure.get(o, {}).get('closed') is True for o in owners), \
             (status + ' contract whose owner is not closed', contract)
         return status
     if status == TRUSTED:
+        owner = TRUST_TEXT[contract].get('owner')
+        assert owner is None or (closure is not None and closure.get(owner, {}).get('closed') is True), \
+            ('trust-boundary contract whose library callers are sites of an owner that is not closed', contract)
         return TRUSTED
     return STATED_NOT_PROVED
 

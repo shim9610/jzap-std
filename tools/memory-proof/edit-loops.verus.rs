@@ -95,6 +95,27 @@ fn extracted_element(s: &E, cap: usize, size: usize, index: usize) -> (r: usize)
     index
 }
 
+// Issue #16 (Vec and Box local premises; applied by precedent on 2026-12-08):
+// the rows of Vec::try_retain_mut and Vec::try_dedup_by, entered with exactly
+// the Vec invariant and `call_requires` of the user callback.
+fn retained_in_owner<F: Fn(usize) -> Result<bool, ()>>(
+    len: usize, cap: usize, limit: usize, size: usize, cb: F) -> (r: (bool, usize))
+    requires len <= cap <= limit, byte_valid(cap, size),
+        forall|i: usize| call_requires(cb, (i,)),
+    ensures r.1 <= len, r.1 <= cap,
+{
+    retained_loop(len, cap, size, cb)
+}
+
+fn dedup_in_owner<F: Fn(usize, usize) -> Result<bool, ()>>(
+    len: usize, cap: usize, limit: usize, size: usize, cb: F) -> (r: (bool, usize))
+    requires len <= cap <= limit, byte_valid(cap, size),
+        forall|i: usize,j: usize| call_requires(cb, (i,j)),
+    ensures r.1 <= len, r.1 <= cap,
+{
+    dedup_loop(len, cap, size, cb)
+}
+
 // Codes: 0 exhausted, 1 transferred element, 2 predicate error and stopped scan.
 fn extract_next_loop<F: Fn(usize) -> Result<bool, ()>>(
     state: &mut E, cap: usize, size: usize, cb: F) -> (r: (u8, usize))

@@ -84,7 +84,7 @@ WRITES={
  ('src/boxed/buffer.rs','reserve'):('buffer_reserve',['self.ptr=ptr.cast()','self.cap=Checked::new(proposed)','self.layout=layout']),
  ('src/boxed/buffer.rs','finish'):('buffer_finish',['self.ptr=ptr.cast()','self.layout=layout']),
  ('src/boxed/buffer.rs','push'):('buffer_push',['self.len=Checked::new(needed)']),
- ('src/boxed/buffer.rs','append'):('reservation_before_bulk_write',['self.len=Checked::new(needed)']),
+ ('src/boxed/buffer.rs','append'):('buffer_append',['self.len=Checked::new(needed)']),
  ('src/boxed/text.rs','try_next'):('utf8_byte_cursor',['self.len=character.encode_utf8(&mutself.bytes).len()','self.position=0','self.position=wrapping_add(self.position,1)']),
  ('src/compaction.rs','keep_next'):('c_keep_next',['self.read=next_read','self.write=next_write']),
  ('src/compaction.rs','remove_next'):('c_remove_next',['self.read=next']),
@@ -98,29 +98,29 @@ WRITES={
  ('src/span.rs','next'):('kani:both_transitions_preserve_order_and_exact_length',['self.front=next']),
  ('src/span.rs','next_back'):('kani:both_transitions_preserve_order_and_exact_length',['self.back=next']),
  ('src/vec.rs','resize_storage'):('resized_owner',['self.ptr=ptr.cast()','self.cap=capacity']),
- ('src/vec.rs','try_push'):('resized_owner',['self.ptr=ptr','self.cap=cap']),
- ('src/vec.rs','grow_for_push'):('resized_owner',['*ptr=new.cast()','*cap=capacity']),
+ ('src/vec.rs','try_push'):('push_growth_caller',['self.ptr=ptr','self.cap=cap']),
+ ('src/vec.rs','grow_for_push'):('push_growth_caller',['*ptr=new.cast()','*cap=capacity']),
  ('src/vec.rs','try_insert'):('insertion_before_moves',['self.len=Checked::new(needed)']),
  ('src/vec.rs','pop'):('shortened_owner',['self.len=next']),
  ('src/vec.rs','remove'):('removal_before_moves',['self.len=next']),
  ('src/vec.rs','swap_remove'):('swap_remove_before_moves',['self.len=next']),
  ('src/vec.rs','truncate'):('shortened_owner',['self.len=next']),
- ('src/vec.rs','try_extend_copy'):('commit_reserved_owner',['self.len=Checked::new(needed)']),
- ('src/vec.rs','try_extend_cloned'):('commit_reserved_owner',['self.len=Checked::new(needed)']),
+ ('src/vec.rs','try_extend_copy'):('owner_bulk_commit',['self.len=Checked::new(needed)']),
+ ('src/vec.rs','try_extend_cloned'):('owner_bulk_commit',['self.len=Checked::new(needed)']),
  ('src/vec.rs','try_append'):('append_owner',['self.len=Checked::new(needed)','other.len=Checked::new(0)']),
  ('src/vec.rs','try_split_off'):('split_owner',['tail.len=Checked::new(len)','self.len=Checked::new(at)']),
  ('src/vec.rs','try_resize_with_init'):('initialized_operation',['guard.owner.len=next']),
  ('src/vec.rs','try_clone'):('empty_owner',['copy.len=Checked::new(0)']),
  ('src/vec/convenience.rs','push_within_capacity'):('kani:within_capacity_push_preserves_every_numeric_owner',['self.len=next']),
  ('src/vec/convenience.rs','try_set_len'):('checked_owner_length',['self.len=Checked::new(new_len)']),
- ('src/vec/convenience.rs','try_extend_from_within'):('clone_within_operation',['guard.owner.len=next']),
+ ('src/vec/convenience.rs','try_extend_from_within'):('clone_within_owner',['guard.owner.len=next']),
  ('src/vec/convenience.rs','try_extend_copy_from_within'):('internal_copy_before_append',['self.len=Checked::new(needed)']),
- ('src/vec/convenience.rs','try_resize_owned'):('owned_resize_operation',['guard.owner.len=next','guard.owner.len=next']),
+ ('src/vec/convenience.rs','try_resize_owned'):('owned_resize_in_owner',['guard.owner.len=next','guard.owner.len=next']),
  ('src/vec/convenience.rs','try_into_array'):('owner_to_array',['self.len=Checked::new(0)']),
  ('src/vec/convenience.rs','try_from_array_in'):('array_import',['result.len=Checked::new(N)']),
  ('src/vec/convenience.rs','try_write_vectored'):('vectored_owner',['total=(total+Checked::new(part.len())).map_err(|_|Error::Capacity)?','destination=unsafe{destination.add(part.len())}','self.len=Checked::new(needed)']),
- ('src/vec/edit.rs','try_retain_mut'):('retained_loop',['g.owner.len=Checked::new(g.state.written())']),
- ('src/vec/edit.rs','try_dedup_by'):('dedup_loop',['g.owner.len=Checked::new(g.state.written())']),
+ ('src/vec/edit.rs','try_retain_mut'):('retained_in_owner',['g.owner.len=Checked::new(g.state.written())']),
+ ('src/vec/edit.rs','try_dedup_by'):('dedup_in_owner',['g.owner.len=Checked::new(g.state.written())']),
  ('src/vec/edit.rs','try_drain'):('drain_constructor',['self.len=Checked::new(start)']),
  ('src/vec/edit.rs','try_extract_if'):('e_try_range',['self.len=Checked::new(0)']),
  ('src/vec/edit.rs','restore_tail'):('hole_restore',['self.owner.len=Checked::new(crate::arithmetic::bounded::wrapping_add(self.owner.len.get(),self.tail_len,))','self.tail_len=0']),
@@ -129,7 +129,7 @@ WRITES={
  ('src/vec/edit.rs','stage_push'):('kani:staging_push_preserves_every_admitted_word_owner',['extra.len=next']),
  ('src/vec/staging_driver.rs','run'):('staged_collection_loop',['len=new_len','cap=new_cap','pending=value']),
  ('src/vec/edit.rs','stage_excess'):('stage_operation',['self.drain.tail_start=next_tail.get()','self.drain.owner.len=next_len','extra.len=Checked::new(0)']),
- ('src/vec/ownership.rs','into_iter'):('cursor_before_read',['self.len=Checked::new(0)']),
+ ('src/vec/ownership.rs','into_iter'):('owned_iterator_constructor',['self.len=Checked::new(0)']),
 }
 
 
@@ -393,8 +393,8 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
     assert not [r for r in rows if r['kind']=='compaction_driver_import'], 'unbound compaction driver import'
     entries=[r for r in rows if r['kind']=='compaction_driver_reference']
     expected_entries={
-        ('try_retain_mut','super::compaction_driver::run::<false,E,_,_>'):'retained_loop',
-        ('try_dedup_by','super::compaction_driver::run::<false,E,_,_>'):'dedup_loop',
+        ('try_retain_mut','super::compaction_driver::run::<false,E,_,_>'):'retained_in_owner',
+        ('try_dedup_by','super::compaction_driver::run::<false,E,_,_>'):'dedup_in_owner',
         ('next','super::compaction_driver::extract_next::<E,_,_>'):'extract_next_loop',
         ('stage_excess','super::staging_driver::run'):'staged_collection_loop',
     }
@@ -572,12 +572,14 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif ctor=='SuffixGuard':
             assert actual==dict(owner='self',original='original'),items
             assert fn in ('try_resize_with_init','try_extend_fallible','try_extend_from_within','try_resize_owned','try_write_fmt'),items
-            contract='kani:suffix_guard_restores_every_admitted_original_length'
+            # Owner decision of 2026-12-08: the harness contract is for rows in Vec<T, P, L>. The guard of
+            # Vec<u8>::try_write_fmt is bound to the stated model of that function, with its Writer rows.
+            contract='extend_operation' if fn=='try_write_fmt' else 'kani:suffix_guard_restores_every_admitted_original_length'
         elif ctor=='Compact':
             assert fn in ('try_retain_mut','try_dedup_by'),items
             expected='Compaction::full(original)' if fn=='try_retain_mut' else 'Compaction::first_kept(original)'
             assert actual==dict(owner='self',state=expected),('compaction initial state',items)
-            contract='retained_loop' if fn=='try_retain_mut' else 'dedup_loop'
+            contract='retained_in_owner' if fn=='try_retain_mut' else 'dedup_in_owner'
         elif ctor=='Drain':
             assert actual==dict(owner='self',span='span',tail_start='end',tail_len='tail_len') and fn=='try_drain',items
             contract='drain_constructor'
@@ -590,7 +592,8 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif ctor=='IntoIter':
             assert fn=='into_iter',items
             assert actual==dict(owner='self',span='crate::span::Span::full(back)') or actual==dict(ptr='ptr.cast()',span='crate::span::Span::full(ptr.len())',layout='layout',policy='policy',marker='PhantomData'),items
-            contract='cursor_before_read'
+            # Issue #16: the Vec iterator literal is inside Vec<T, P, L> and needs only the Vec invariant.
+            contract='owned_iterator_constructor' if 'owner' in actual else 'cursor_before_read'
         elif ctor=='CharBytes':
             assert actual==dict(iter='source.try_into_iter().map_err(InitError::Initialize)?',bytes='[0;4]',position='0',len='0'),items
             contract='utf8_byte_cursor'
@@ -734,7 +737,11 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif f=='src/vec/edit.rs' and fn=='fill':contract='splice_fill_loop'
         elif f=='src/vec/edit.rs':
             contract='extraction_before_move' if row['context'].startswith('ExtractIf') else 'compaction_before_move' if row['context'].startswith('Compact') else 'cursor_before_read'
-        elif f in ('src/vec/ownership.rs','src/boxed/slice.rs') and fn in ('next','next_back','drop','as_slice','as_mut_slice'):contract='cursor_before_read'
+        # Issue #16: the methods of the Vec iterator have their own contract, the pair invariant of that iterator.
+        elif f=='src/vec/ownership.rs' and fn in ('next','next_back','drop','as_slice','as_mut_slice'):
+            assert compact(row['context']).startswith('IntoIter<T,'),('unbound iterator method',row)
+            contract='owned_iterator_cursor'
+        elif f=='src/boxed/slice.rs' and fn in ('next','next_back','drop','as_slice','as_mut_slice'):contract='cursor_before_read'
         elif f=='src/vec/ownership.rs' and fn=='try_clone_in':contract='prefix_storage_connection'
         elif f=='src/storage.rs':contract='allocation_credit' if fn=='allocate_impl' else 'released_credit' if fn=='deallocate' else 'reallocation_credit'
         elif f=='src/capacity.rs':contract='capacity_bytes'
@@ -742,6 +749,8 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif f in ('src/clone.rs','src/init.rs','src/init/prefix.rs'):contract='prefix_storage_connection'
         elif f in ('src/boxed.rs','src/boxed/owned.rs','src/boxed/slice.rs'):contract='boxed_to_owner'
         elif f=='src/boxed/buffer.rs':contract='buffer_finish' if fn=='finish' else 'buffer_collect'
+        # Issue #16: the release in the local guard `Allocation` of `Drop for Vec` is not in a function of Vec<T, P, L>.
+        elif f=='src/vec.rs' and fn=='drop' and compact(row['context']).startswith('Allocation'):contract='owner_storage_release'
         elif f in ('src/vec.rs','src/vec/convenience.rs'):contract='checked_index_before_access' if fn=='try_extend_cloned' and 'copy_nonoverlapping' in row['expression'] else 'initialized_operation' if fn in ('try_extend_cloned','try_clone_in') else 'spare_view_before_slice' if fn in ('spare_capacity_mut','split_at_spare_mut') else 'checked_index_before_access'
         else:raise AssertionError(('unbound unsafe caller',row))
         bindings.append(dict(site=row,contract=proof(contract),role='typed-memory-boundary'))

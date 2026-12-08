@@ -1,10 +1,14 @@
 //! Original nonallocating owner transitions over the complete numeric envelope.
+use super::query_proofs::closure_owner;
 use super::*;
 
-fn push<L: LengthPolicy>(length: usize, capacity: usize, policy: L) {
-    let mut owner = super::query_proofs::numeric_unit_owner(length, capacity, policy);
+// Issue #16 (owner decision of 2026-12-08): both harnesses are contracts of
+// product rows. Each takes its owner from the pinned closure fixture
+// `closure_owner` (any owner under the Vec invariant) and assumes nothing else.
+fn push<L: LengthPolicy>(policy: L) {
+    let mut owner = closure_owner::<(), _, _>(Unmetered, policy);
+    let (length, capacity, limit) = (owner.len(), owner.capacity(), owner.max_len());
     let pointer = owner.as_slice().as_ptr();
-    let limit = owner.max_len();
     match owner.push_within_capacity(()) {
         Ok(place) => {
             assert!(length < capacity);
@@ -29,28 +33,23 @@ fn push<L: LengthPolicy>(length: usize, capacity: usize, policy: L) {
 
 #[kani::proof]
 fn within_capacity_push_preserves_every_numeric_owner() {
-    let length: usize = kani::any();
-    let capacity: usize = kani::any();
-    let limit: usize = kani::any();
-    kani::assume(length <= capacity && capacity <= limit);
-    push(length, capacity, LengthLimit::new(limit));
-    push(length, capacity, Unlimited);
+    push(LengthLimit::new(kani::any()));
+    push(Unlimited);
 }
 
 #[kani::proof]
 fn suffix_guard_restores_every_admitted_original_length() {
+    // Every `original`: the guard truncates, so a word above the length leaves the owner as it is.
     let original: usize = kani::any();
-    let initialized: usize = kani::any();
-    let capacity: usize = kani::any();
-    let limit: usize = kani::any();
-    kani::assume(original <= initialized && initialized <= capacity && capacity <= limit);
-    let mut owner =
-        super::query_proofs::numeric_unit_owner(initialized, capacity, LengthLimit::new(limit));
+    let mut owner = closure_owner::<(), _, _>(Unmetered, LengthLimit::new(kani::any()));
+    let (initialized, capacity, limit) = (owner.len(), owner.capacity(), owner.max_len());
     let pointer = owner.as_slice().as_ptr();
     drop(SuffixGuard {
         owner: &mut owner,
         original,
     });
-    assert!(owner.len() == original && owner.capacity() == capacity && owner.max_len() == limit);
+    assert!(owner.len() == original.min(initialized));
+    assert!(owner.capacity() == capacity && owner.max_len() == limit);
     assert!(owner.as_slice().as_ptr() == pointer);
+    kani::cover!(original < initialized);
 }

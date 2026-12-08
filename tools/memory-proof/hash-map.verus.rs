@@ -74,9 +74,15 @@ fn hash_group_index(mask: usize, pos: usize)
 // lanes with 1, 2, ..., 128 makes their horizontal sum equivalent
 // to setting the corresponding bits. The second octet uses the same
 // reduction and supplies the mask's high byte.
+// Trust boundary (owner decision of 2026-12-08, item "the compiler, core and
+// alloc behave as documented"): `vandq_u8` of the lanes with the weights
+// 1, 2, ..., 128 leaves each lane of an octet within its own bit.
+spec fn neon_weighted_octet(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) -> bool {
+    a & 1 == a && b & 2 == b && c & 4 == c && d & 8 == d
+    && e & 16 == e && f & 32 == f && g & 64 == g && h & 128 == h
+}
 proof fn hash_neon_mask_octet(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8)
-    requires a & 1 == a, b & 2 == b, c & 4 == c, d & 8 == d,
-        e & 16 == e, f & 32 == f, g & 64 == g, h & 128 == h,
+    requires neon_weighted_octet(a, b, c, d, e, f, g, h),
     ensures
         a as int + b as int + c as int + d as int + e as int + f as int + g as int + h as int <= 255,
         a.wrapping_add(b).wrapping_add(c.wrapping_add(d)).wrapping_add(
@@ -94,8 +100,13 @@ proof fn hash_neon_mask_octet(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h
 }
 // SHRN by four on a little-endian pair of 0x00/0xff comparison bytes
 // places one nibble per lane, preserving the lane order.
+// Trust boundary (same item): each lane of a NEON comparison result
+// (`vcltzq_s8`) is 0x00 or 0xff.
+spec fn neon_comparison_pair(lo: u8, hi: u8) -> bool {
+    (lo == 0 || lo == 255) && (hi == 0 || hi == 255)
+}
 proof fn hash_neon_nibble_pair(lo: u8, hi: u8)
-    requires lo == 0 || lo == 255, hi == 0 || hi == 255,
+    requires neon_comparison_pair(lo, hi),
     ensures ((((lo as u16) | ((hi as u16) << 8)) >> 4) as u8)
         == ((if lo == 0 { 0u8 } else { 15u8 }) | (if hi == 0 { 0u8 } else { 240u8 })),
 {
@@ -148,6 +159,38 @@ fn hash_buckets(mask: usize) -> (buckets: usize)
     ensures buckets == if mask == 0 { 0int } else { mask + 1 },
 {
     if mask == 0 { 0 } else { add(mask, 1) }
+}
+
+// RawTable::empty: the words of the literal, with no premise. A table without
+// an allocation has no bucket, so no group is loaded and no slot is addressed,
+// and its vacancy credit is the capacity of the zero mask with no tombstone.
+fn hash_empty_owner() -> (out: (usize, usize, usize))
+    ensures out.0 == 0, out.1 == 0, out.2 == 0,
+        out.1 + out.2 == capacity_of(out.0),
+{
+    let mask = 0usize;
+    let buckets = hash_buckets(mask);
+    assert(buckets == 0);
+    let capacity = raw::capacity_for(mask);
+    assert(capacity == 0);
+    (mask, 0, 0)
+}
+
+// Trust boundary (owner decision of 2026-12-08): the operating system and C
+// library calls of the entropy source behave as documented. Each call of
+// entropy.rs is given the pointer and the length of one live writable buffer
+// (or a static path, or the descriptor `open` returned), and a call that
+// reports a byte count has written at most `length` bytes. Nothing inside the
+// library can establish this; it is the whole premise of the seven rows.
+spec fn entropy_source_contract(length: usize, written: isize) -> bool {
+    written <= length
+}
+fn hash_entropy_caller(length: usize, written: isize) -> (out: Option<usize>)
+    requires entropy_source_contract(length, written),
+    ensures match out { Some(count) => count <= length, None => written < 0 },
+{
+    // sys_getrandom and read_urandom: `usize::try_from(written)`.
+    if written < 0 { None } else { Some(written as usize) }
 }
 
 // RawTable::allocation: the reconstructed layout equals the admitted one.
@@ -547,6 +590,17 @@ proof fn hash_clone_publication(initialized:Set<int>,index:int)
 proof fn hash_mirror_padding(buckets:nat,index:nat,mirror:nat)
  requires buckets>=4,index<buckets,16<=mirror<buckets+16,
  ensures index<buckets+16,mirror<buckets+16,
+{}
+// The `unsafe impl Send`/`Sync` rows of HashMap and its iterators, and the
+// move of `HashMap::into_iter`. Their premise is ownership, not a number:
+// every slot and control byte a value reaches through its raw pointer is
+// granted by what the type states it owns or borrows (the table it holds, or
+// the `&'a` or `&'a mut` borrow of its marker), so the bounds of the impl are
+// the bounds of that owner or borrow. The premise is stated here and proved
+// nowhere (issue #16 unit 5).
+proof fn hash_auto_trait_owner(reach:Set<int>,granted:Set<int>,slot:int)
+ requires reach.subset_of(granted), reach.contains(slot),
+ ensures granted.contains(slot),
 {}
 proof fn hash_source_error_prefix(len:nat,accepted:nat)
  ensures len<=len+accepted,

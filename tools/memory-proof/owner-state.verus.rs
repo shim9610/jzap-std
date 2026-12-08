@@ -16,10 +16,15 @@ fn empty_owner(limit:usize,size:usize)->(r:OwnerState)
     OwnerState { len,cap,limit }
 }
 
-// The public unsafe contract of `Vec::from_raw_parts`: the caller promises the
-// three words. No library proof establishes a caller's promise.
+// The public unsafe contract of `Vec::from_raw_parts`, as its `# Safety`
+// section states it ("valid array layout, len <= capacity <= limit"): the
+// caller promises the three words. No library proof establishes a caller's
+// promise; each library call of the function is a site of the Vec closure.
+spec fn vec_raw_parts_contract(len:usize,cap:usize,limit:usize,size:usize)->bool {
+    len<=cap && cap<=limit && byte_valid(cap,size)
+}
 fn raw_parts_owner(len:usize,cap:usize,limit:usize,size:usize)->(r:OwnerState)
-    requires len<=cap<=limit,byte_valid(cap,size),
+    requires vec_raw_parts_contract(len,cap,limit,size),
     ensures owner_valid(r,size),r.len==len,r.cap==cap,r.limit==limit,
 {
     OwnerState { len,cap,limit }
@@ -49,6 +54,18 @@ fn commit_reserved_owner(s:OwnerState,size:usize,additional:usize,accepted:bool)
     proof {memory_span(next.cap,size,next.len as int,additional as int);}
     next.len=RESERVED_COMMIT;
     Some(next)
+}
+
+// Issue #16 (Vec and Box local premises): the rows of Vec::try_extend_copy and
+// Vec::try_extend_cloned, which are inside Vec<T, P, L>. The dispatch row of
+// src/clone.rs stays bound to commit_reserved_owner.
+fn owner_bulk_commit(s:OwnerState,size:usize,additional:usize,accepted:bool)
+    ->(r:Option<OwnerState>)
+    requires owner_valid(s,size),
+    ensures match r {Some(next)=>owner_valid(next,size) && next.limit==s.limit
+        && next.len as int==s.len as int+additional as int,None=>true},
+{
+    commit_reserved_owner(s,size,additional,accepted)
 }
 
 fn checked_owner_length(s:OwnerState,size:usize,new_len:usize)->(r:Option<OwnerState>)

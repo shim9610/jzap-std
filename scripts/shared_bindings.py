@@ -272,7 +272,33 @@ CALLERS={
  'shared_header_caller':['representation_caller(h)'],
  'shared_bytes_copy_caller':['shared_data_caller(a,offset,bytes)','distinct_nonoverlap_caller(source,a,0,offset,bytes)'],
  'shared_slice_copy_caller':['representation_caller(p)','distinct_nonoverlap_caller(source,p,0,0,len)'],
+ # Issue #16 unit 6: the two public unsafe count functions (trust-boundary).
+ 'shared_raw_increment_caller':['representation_caller(h)'],
+ 'shared_raw_decrement_caller':['representation_caller(h)'],
+ # Issue #16 unit 6, question 4 (applied by precedent): the counter kernels that hold for every word.
+ 'shared_count_read_caller':['word<=crate::shared::count::MAX_COUNT'],
+ 'shared_take_last_caller':['old!=1','Some(0)'],
+ 'shared_unique_caller':['strong==1&&weak==1'],
+ 'shared_publish_caller':['1'],
+ # Question 5 (applied by precedent): NonNull::new_unchecked of a pointer read from a NonNull.
+ 'shared_non_null_caller':['address'],
 }
+# Question 4: LocalCount method -> the contract without a requires.
+TOTAL_KERNELS={**{m:'shared_count_read_caller' for m in('load','new','initial_weak','live_count','external_weaks')},
+ 'take_last':'shared_take_last_caller','unique':'shared_unique_caller','publish':'shared_publish_caller'}
+# Question 5: (file, function, block) -> the statement in the same function (or macro) that reads
+# the operand out of a NonNull. Blocks that also call from_raw are not listed.
+NON_NULL_ROWS={
+ ('src/shared/value.rs','control','unsafe{NonNull::new_unchecked(p.as_ptr()as*mutControl<C,P,[T]>)}'):'letp=NonNull::slice_from_raw_parts(base.cast::<T>(),self.len());',
+ ('src/shared/value.rs','control','unsafe{NonNull::new_unchecked(p.as_ptr()as*mutControl<C,P,str>)}'):'letp=NonNull::slice_from_raw_parts(base,self.len());',
+ ('src/shared/value.rs','control','unsafe{NonNull::new_unchecked(p.as_ptr()as*mutControl<C,P,Self>)}'):'letp=NonNull::slice_from_raw_parts(base,self.to_bytes_with_nul().len());',
+ ('src/shared/value.rs','native_shape','{NonNull::new_unchecked(p.as_ptr()as*mutControl<C,P,Self>)}'):'letp=NonNull::slice_from_raw_parts(base,($bytes)(self).len());',
+ ('src/shared/value.rs','uninit_slice','unsafe{NonNull::new_unchecked(raw.as_ptr()as*mutControl<C,P,[MaybeUninit<T>]>)}'):'letraw=NonNull::slice_from_raw_parts(a.ptr.cast::<MaybeUninit<T>>(),len);',
+ ('src/shared/value.rs','assume_init','unsafe{NonNull::new_unchecked(raw.as_ptr()as*mutControl<C,P,[T]>)}'):'letraw=Self::into_raw(this);',
+ ('src/shared/unsize.rs','rc_weak_unsize','{core::ptr::NonNull::new_unchecked(__p)}'):'let__p:*mut$crate::shared::Control<$crate::shared::count::LocalCount,_,$target>=__ptr.as_ptr();',
+ ('src/shared/unsize.rs','arc_weak_unsize','{core::ptr::NonNull::new_unchecked(__p)}'):'let__p:*mut$crate::shared::Control<$crate::shared::count::AtomicCount,_,$target>=__ptr.as_ptr();',
+}
+RAW_COUNT={'try_increment_strong_count':'shared_raw_increment_caller','decrement_strong_count':'shared_raw_decrement_caller'}
 def maintained_caller(row):
     """The maintained caller of one unsafe block or counter body, or None.
 
@@ -284,6 +310,8 @@ def maintained_caller(row):
     if row['kind']=='body':
         if file=='src/budget/concurrent.rs' and ctx=='ConcurrentMemoryBudget' and fn=='reserve':return 'concurrent_admit'
         if file!='src/shared/count.rs':return None
+        # LocalCount only: the AtomicCount rows stay stated (owner decision on question 3, 2026-12-08).
+        if ctx=='LocalCount' and fn in TOTAL_KERNELS:return TOTAL_KERNELS[fn]
         # The three numeric kernels carry their own contracts on the product source.
         if ctx=='' and fn in('admitted_count','retired_state','retired_bytes'):return 'direct:shared-numeric'
         if fn in('retire',):return 'shared_source_retirement'
@@ -294,6 +322,10 @@ def maintained_caller(row):
             return {'increment':'shared_increment_caller','upgrade':'shared_increment_caller','clone_strong':'shared_buffered_clone_caller',
                     'buffered_clone_strong':'shared_buffered_clone_caller','clone_weak':'shared_clone_weak_caller'}.get(fn)
         return None
+    # Issue #16 unit 6: the one unsafe block of each public unsafe count function;
+    # its premise is the caller's documented contract (premise_status.TRUST_TEXT).
+    if file=='src/shared.rs' and ctx.startswith('Strong') and fn in RAW_COUNT:return RAW_COUNT[fn]
+    if (file,fn,e) in NON_NULL_ROWS:return 'shared_non_null_caller'
     if 'prefix::initialize' in e or 'get_unchecked' in e:return 'shared_prefix_driver'
     if 'copy_nonoverlapping(' in e:
         return 'shared_slice_copy_caller' if '.cast::<T>()' in e else 'shared_bytes_copy_caller'

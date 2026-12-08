@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""Connection of the B-tree node-local Kani steps to the Verus tree model.
+
+Issue #16 unit 3 (docs/premise-proofs.md, "Unit 3: B-tree"). Direction
+approved by the owner on 2026-12-08; the rule text is a draft that awaits the
+owner's confirmation, so this script grants no basis and changes no row.
+
+Three parts are connected here:
+
+A. actual-Rust Kani harnesses (src/collections/btree_map/local_proofs.rs) run
+   the real node kernels on one node neighbourhood at a free height and assert
+   the node-local statements;
+B. the Verus entry tools/direct-verus/btree-tree-model.rs proves, on a
+   pointer-free tree, that the model operations keep the whole-tree invariant
+   at every height;
+C. the statements are one file, src/collections/btree_map/local_fact_proofs.rs,
+   compiled by both tools: Kani asserts the executable predicates, Verus
+   proves each predicate equal to its specification and proves that the
+   specification implies the model operation (`*_refines`).
+
+What this script checks is text: that both tools read the same statement
+file, that each harness runs the pinned real kernel and asserts exactly the
+pinned statements under exactly the pinned assumptions, that each `*_refines`
+lemma takes exactly the statement as its `requires`, and that the product
+bodies composed by the model are the reviewed ones. It is a review trigger,
+not a solver proof. `--kani` and `--verus` run the tools; `--controls` runs
+the deliberate defects of each part.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+FACTS = 'src/collections/btree_map/local_fact_proofs.rs'
+HARNESSES = 'src/collections/btree_map/local_proofs.rs'
+PROOFS = 'src/collections/btree_map/proofs.rs'
+MODEL = 'tools/direct-verus/btree-tree-model.rs'
+PREFIX = 'collections::btree_map::proofs::local::'
+OUT = ROOT / 'target/verification/btree-local'
+
+# sha256 of the comment-stripped, whitespace-free text of each file.
+PINS = {
+    FACTS: '4bf13bfa7c457d680f537a1eb3f0eca0b1d61f1315f42b12963b43c297fcffe2',
+    HARNESSES: '9a3a7567e91102686bdad6e71cb4df9e2094471295bd9dc999c4cf8fa31237c8',
+    MODEL: 'c6b1f73d2e591c3e1643b647a55bd514bfca27964577cd0392a253c795221df3',
+}
+
+# One entry per node-local statement. `kernel` is the product function the
+# harness runs (key of btree_callers.BODIES, whose whole body is pinned there);
+# `call` is the call text in the harness; `asserts` and `assumes` are the
+# exact assertion and assumption statements of the harness body, in order;
+# `spec` is the specification the executable predicate is proved equal to and
+# `refines` the model lemma that has exactly that specification as `requires`.
+STATEMENTS = {
+    'split': dict(
+        kernel=('node.rs', '', 'fn split<'), harness='local_split_keeps_the_node_condition',
+        call='node::split(node,mid,right,height)',
+        asserts=['node_ok(&old,internal)', 'split_post(&old,&left,&upper,mid,internal)',
+                 'upper.parent==0&&upper.parent_idx==0', 'unchanged(&counts(&mutpool),&before)'],
+        assumes=[], predicate='split_post', spec='spec_split_post(*old,*left,*right,mid,internal)',
+        refines='split_refines', requires='spec_split_post(old,left,right,mid,internal)', model='m_split'),
+    'insert': dict(
+        kernel=('node.rs', '', 'fn insert<'), harness='local_insert_keeps_the_node_condition',
+        call='node::insert(node,index,(),(),right)',
+        asserts=['node_ok(&old,internal)', 'insert_post(&old,&new,index,right_id,right_len,internal)',
+                 'unchanged(&counts(&mutpool),&before)'],
+        assumes=['count<11&&index<=count'], predicate='insert_post',
+        spec='spec_insert_post(*old,*new,i,right,right_count,internal)',
+        refines='insert_refines', requires='spec_insert_post(old,new,i,right,right_count,internal)', model='m_insert'),
+    'root-link': dict(
+        kernel=('node.rs', '', 'unsafe fn set_child<'), harness='local_root_link_gives_the_node_condition',
+        call='node::set_child(root,0,child)',
+        asserts=['node_ok(&new,true)', 'new.count==0&&new.kids[0]==id(child)&&new.kid_count[0]==child_count',
+                 'new.parent==0&&new.parent_idx==0', 'unchanged(&counts(&mutpool),&before)'],
+        assumes=['height>0&&child_count<=11'], predicate='node_ok', spec='spec_node_ok(*n,internal)',
+        refines='node_ok_is_model_node', requires='spec_node_ok(n,internal)', model='abs'),
+}
+# Assumptions of the fixture helpers, each the bound of a header word that the
+# node-local condition gives (a child's count is at most eleven).
+HELPER_ASSUMES = {'pooled': ['count<=11']}
+# Product bodies that the model composes and that no harness runs as a whole:
+# reviewed text (btree_callers.BODIES), the projection part of the connection.
+PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
+             ('node.rs', '', 'fn splitpoint(')]
+# Theorems of part B that must be present in the verified model.
+THEOREMS = ['ins_keeps_valid', 'insert_root_keeps_valid', 'split_refines', 'insert_refines', 'node_ok_is_model_node']
+MINIMUM_VERIFIED = 20
+
+
+def strip(text):
+    return re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', text))
+
+
+def digest(text):
+    return hashlib.sha256(strip(text).encode()).hexdigest()
+
+
+def item(text, head):
+    """Text of the one item that starts at `head`, through its closing brace."""
+    assert text.count(head) == 1, ('item head is not unique', head, text.count(head))
+    start = text.index(head)
+    depth = 0
+    for at in range(text.index('{', start), len(text)):
+        depth += (text[at] == '{') - (text[at] == '}')
+        if depth == 0:
+            return text[start:at + 1]
+    raise AssertionError(('unterminated item', head))
+
+
+def macro_arguments(body, name):
+    """Compacted arguments of every `name!(..)` statement of a compacted body."""
+    out = []
+    for match in re.finditer(re.escape(name) + r'\(', body):
+        depth = 1
+        at = match.end()
+        while depth:
+            depth += (body[at] == '(') - (body[at] == ')')
+            at += 1
+        out.append(body[match.end():at - 1])
+    return out
+
+
+def check(root=ROOT, pins=None, statements=None):
+    """Refuse (AssertionError) unless parts A, B and C are connected as pinned."""
+    root = Path(root)
+    pins = PINS if pins is None else pins
+    statements = STATEMENTS if statements is None else statements
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    from btree_callers import BODIES
+    from verify_edit_loops import block
+    texts = {name: (root / name).read_text() for name in (FACTS, HARNESSES, MODEL, PROOFS)}
+    for name, pin in pins.items():
+        assert digest(texts[name]) == pin, ('B-tree local connection: pinned text changed', name, digest(texts[name]))
+    # One statement file for both tools.
+    proofs = strip(texts[PROOFS])
+    assert '#[path="local_fact_proofs.rs"]modlocal_facts;#[path="local_proofs.rs"]modlocal;' in proofs, \
+        'the Kani proof module does not include the statement file'
+    model = strip(texts[MODEL])
+    assert '#[path="../../src/collections/btree_map/local_fact_proofs.rs"]pubmodfacts;' in model, \
+        'the Verus entry does not include the statement file'
+    assert (root / FACTS).resolve() == (root / MODEL).parent.joinpath('../../' + FACTS).resolve()
+    facts = strip(texts[FACTS])
+    harnesses = texts[HARNESSES]
+    assert 'kani::any_where' not in harnesses and 'kani::stub' not in harnesses, 'harness file narrows or stubs'
+    seen = 0
+    for helper, expected in HELPER_ASSUMES.items():
+        body = strip(item(harnesses, 'fn ' + helper + '('))
+        assert macro_arguments(body, 'kani::assume') == expected, ('fixture assumption changed', helper)
+        seen += len(expected)
+    rows = []
+    for name, row in statements.items():
+        body = strip(item(harnesses, 'fn ' + row['harness'] + '('))
+        assert '#[kani::proof]' in strip(harnesses[:harnesses.index('fn ' + row['harness'] + '(')])[-40:], \
+            ('not a Kani harness', name)
+        assert body.count(row['call']) == 1, ('harness does not run the pinned kernel call once', name)
+        assert macro_arguments(body, 'assert!') == row['asserts'], ('harness assertions changed', name,
+                                                                    macro_arguments(body, 'assert!'))
+        assert macro_arguments(body, 'kani::assume') == row['assumes'], ('harness assumptions changed', name,
+                                                                         macro_arguments(body, 'kani::assume'))
+        seen += len(row['assumes'])
+        assert macro_arguments(body, 'kani::cover!'), ('harness has no cover', name)
+        # The executable predicate is proved equal to its specification.
+        assert 'verus_spec(out=>ensuresout==' + row['spec'] + ',))]pubfn' + row['predicate'] + '(' in facts, \
+            ('predicate is not proved equal to its specification', name)
+        # The model lemma takes exactly the specification as its hypothesis.
+        lemma = strip(item(texts[MODEL], 'proof fn ' + row['refines'] + '('))
+        assert re.search(r'\)requires' + re.escape(row['requires']) + r',ensures', lemma), \
+            ('model lemma hypothesis is not exactly the statement', name)
+        assert row['model'] + '(' in lemma, ('model lemma does not conclude the model operation', name)
+        # The kernel the harness runs is the reviewed product body.
+        file, anchor, head = row['kernel']
+        source = (root / 'src/collections/btree_map' / file).read_text()
+        assert strip(block(source, head)) == BODIES[row['kernel']], ('product kernel body changed', name)
+        rows.append(dict(statement=name, harness=PREFIX + row['harness'], kernel=head, predicate=row['predicate'],
+                         refines=row['refines']))
+    assert len(macro_arguments(strip(harnesses), 'kani::assume')) == seen, 'unlisted assumption in the harness file'
+    for key in PROJECTED:
+        file, anchor, head = key
+        source = (root / 'src/collections' / ('btree_map/' + file if file != 'btree_map.rs' else file)).read_text()
+        assert strip(block(source, head)) == BODIES[key], ('projected product body changed', key)
+    for theorem in THEOREMS:
+        assert 'prooffn' + theorem + '(' in model, ('model theorem missing', theorem)
+    assert 'assume(' not in model and 'external_body' not in model and 'admit(' not in model, 'model has an unproved step'
+    return dict(statements=rows, projected=[' '.join(key) for key in PROJECTED], theorems=THEOREMS,
+                pins={name: digest(texts[name]) for name in pins})
+
+
+def text_controls(root=ROOT):
+    """Deliberate defects of part C on copies; each must be refused by `check`."""
+    results = []
+
+    def refused(name, change):
+        with tempfile.TemporaryDirectory(prefix='jzap-btree-local-') as tmp:
+            work = Path(tmp)
+            for part in (FACTS, HARNESSES, MODEL, PROOFS):
+                (work / part).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(Path(root) / part, work / part)
+            for file in ('node.rs',):
+                shutil.copyfile(Path(root) / 'src/collections/btree_map' / file, work / 'src/collections/btree_map' / file)
+            shutil.copyfile(Path(root) / 'src/collections/btree_map.rs', work / 'src/collections/btree_map.rs')
+            pins, statements = change(work)
+            try:
+                check(work, pins, statements)
+            except AssertionError as error:
+                results.append(dict(name=name, refused=True, reason=str(error.args[0])[:120]))
+            else:
+                results.append(dict(name=name, refused=False))
+
+    def edit(path, old, new):
+        text = path.read_text()
+        assert text.count(old) == 1, (path, old)
+        path.write_text(text.replace(old, new))
+
+    def repin(work):
+        return {name: digest((work / name).read_text()) for name in PINS}
+
+    def statement_changed(work):
+        edit(work / FACTS, '&& kids_moved(old, mid + 1, right, 0, 11 - mid))', ')')
+        return PINS, STATEMENTS
+    refused('statement-file-changed', statement_changed)
+
+    def assertion_dropped(work):
+        edit(work / HARNESSES, '        assert!(split_post(&old, &left, &upper, mid, internal));\n', '')
+        return repin(work), STATEMENTS
+    refused('harness-assertion-dropped', assertion_dropped)
+
+    def assumption_added(work):
+        edit(work / HARNESSES, '    let mid = node::splitpoint(edge);', '    let mid = node::splitpoint(edge);\n    kani::assume(height == 0);')
+        return repin(work), STATEMENTS
+    refused('harness-assumption-added', assumption_added)
+
+    def hypothesis_widened(work):
+        edit(work / MODEL, 'requires spec_split_post(old, left, right, mid, internal),',
+             'requires spec_split_post(old, left, right, mid, internal), mid == 5,')
+        return repin(work), STATEMENTS
+    refused('model-hypothesis-widened', hypothesis_widened)
+
+    def other_statement_file(work):
+        edit(work / MODEL, '#[path = "../../src/collections/btree_map/local_fact_proofs.rs"]',
+             '#[path = "../../src/collections/btree_map/local_fact_copy.rs"]')
+        return repin(work), STATEMENTS
+    refused('model-reads-another-statement-file', other_statement_file)
+
+    def kernel_changed(work):
+        edit(work / 'src/collections/btree_map/node.rs', '            fix(right, 0, n);\n        }\n        set_len(right, n);\n        set_len(node, mid);',
+             '            fix(right, 1, n);\n        }\n        set_len(right, n);\n        set_len(node, mid);')
+        return PINS, STATEMENTS
+    refused('product-kernel-changed', kernel_changed)
+
+    def projected_changed(work):
+        edit(work / 'src/collections/btree_map.rs', 'let mid = node::splitpoint(cur.index());', 'let mid = node::splitpoint(cur.height());')
+        return PINS, STATEMENTS
+    refused('projected-body-changed', projected_changed)
+    assert all(row['refused'] for row in results), results
+    return results
+
+
+def measured(command, log, env=None, cwd=ROOT):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    started = time.time()
+    with open(log, 'w') as stream:
+        result = subprocess.run(command, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT)
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    return result.returncode, Path(log).read_text(), round(time.time() - started, 1), round(max(peak, before) / 1024)
+
+
+def kani_command(manifest, harness):
+    return ['cargo', 'kani', '--manifest-path', str(manifest), '--lib', '--exact', '--harness', PREFIX + harness,
+            '-Z', 'unstable-options', '--cbmc-args', '--object-bits', '10']
+
+
+def run_kani(out=OUT):
+    """Each harness alone. A result other than a complete success is a failure."""
+    out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for name, row in STATEMENTS.items():
+        code, log, seconds, peak = measured(kani_command(ROOT / 'Cargo.toml', row['harness']), out / (name + '.kani.log'))
+        covers = re.findall(r'(\d+) of (\d+) cover properties satisfied', log)
+        passed = (code == 0 and 'VERIFICATION:- SUCCESSFUL' in log
+                  and 'Complete - 1 successfully verified harnesses, 0 failures, 1 total.' in log
+                  and covers and all(a == b for a, b in covers))
+        rows.append(dict(statement=name, harness=PREFIX + row['harness'], passed=bool(passed), seconds=seconds,
+                         peak_child_rss_mb=peak, covers=covers,
+                         outcome='pass' if passed else 'out-of-memory' if 'out of memory' in log else 'fail'))
+    return rows
+
+
+def verus_binary():
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    from verify_direct_verus import executable
+    return executable()
+
+
+def verus_command(entry):
+    return [verus_binary(), str(entry), '--crate-type', 'lib', '--crate-name', 'btree_tree_model', '--edition=2024',
+            '--no-cheating', '--output-json']
+
+
+def run_verus(out=OUT, entry=None, name='model'):
+    out.mkdir(parents=True, exist_ok=True)
+    code, log, seconds, peak = measured(verus_command(entry or ROOT / MODEL), out / (name + '.verus.json'))
+    try:
+        verdict = json.loads(log[log.index('{'):])['verification-results']
+    except (ValueError, KeyError):
+        verdict = dict(success=False, verified=0, errors=-1)
+    return dict(exit_code=code, seconds=seconds, peak_child_rss_mb=peak, verified=verdict.get('verified'),
+                errors=verdict.get('errors'), success=bool(code == 0 and verdict.get('success') and verdict.get('errors') == 0))
+
+
+# Part A defects: a changed product kernel in a copy; the named harness must
+# report a failed check (a compile error or a resource failure is not a detection).
+KANI_CONTROLS = [
+    ('split-links-from-edge-one', 'split', 'node.rs', '            fix(right, 0, n);\n        }\n        set_len(right, n);\n        set_len(node, mid);',
+     '            fix(right, 1, n);\n        }\n        set_len(right, n);\n        set_len(node, mid);'),
+    ('split-keeps-one-more-pair', 'split', 'node.rs', '        set_len(right, n);\n        set_len(node, mid);',
+     '        set_len(right, n);\n        set_len(node, add(mid, 1));'),
+    ('insert-skips-the-relink', 'insert', 'node.rs', '            fix(node, after, super::geometry::insert_span(n, i).2);',
+     '            fix(node, add(after, 1), super::geometry::insert_span(n, i).2);'),
+    ('root-link-wrong-index', 'root-link', 'node.rs', '        (*child.as_ptr()).parent_idx = i as u16;',
+     '        (*child.as_ptr()).parent_idx = add(i, 1) as u16;'),
+]
+# Part B and C defects: a weakened statement or model in a copy; Verus must
+# report at least one error (not a syntax or type error).
+VERUS_CONTROLS = [
+    ('statement-without-upper-children', FACTS, '            && spec_kids_moved(old, mid + 1, right, 0, 11 - mid))', '            )'),
+    ('statement-without-right-child', FACTS, '            && new.kids[i + 1] == right && new.kid_count[i + 1] == right_count\n', ''),
+    ('model-without-occupancy-of-split', MODEL, '    requires valid(t, h, root), t.count == 11, 4 <= mid <= 6,',
+     '    requires valid(t, h, root), 4 <= mid <= 6,'),
+    ('model-invariant-floor-raised', MODEL, 't.count <= 11 && (root || t.count >= 5)', 't.count <= 11 && (root || t.count >= 6)'),
+    ('predicate-skips-last-edge', FACTS, '    while i <= n.count {', '    while i < n.count {'),
+]
+
+
+def solver_controls(out=OUT, kani=True, verus=True):
+    out.mkdir(parents=True, exist_ok=True)
+    results = []
+    if kani:
+        for name, statement, file, old, new in KANI_CONTROLS:
+            with tempfile.TemporaryDirectory(prefix='jzap-btree-local-') as tmp:
+                work = Path(tmp)
+                shutil.copytree(ROOT / 'src', work / 'src')
+                shutil.copytree(ROOT / 'examples', work / 'examples')
+                for file_name in ('Cargo.toml', 'Cargo.lock'):
+                    shutil.copyfile(ROOT / file_name, work / file_name)
+                path = work / 'src/collections/btree_map' / file
+                text = path.read_text()
+                assert text.count(old) == 1, (name, 'mutation target is not unique')
+                path.write_text(text.replace(old, new))
+                code, log, seconds, peak = measured(
+                    kani_command(work / 'Cargo.toml', STATEMENTS[statement]['harness']), out / (name + '.kani.log'),
+                    env=dict(os.environ, CARGO_TARGET_DIR=str(ROOT / 'target/kani-btree-local-controls')))
+                detected = (code != 0 and 'VERIFICATION:- FAILED' in log and 'Failed Checks:' in log
+                            and 'error[E' not in log and 'out of memory' not in log and 'CBMC failed' not in log)
+                results.append(dict(name=name, part='A', tool='kani', detected=bool(detected), seconds=seconds,
+                                    peak_child_rss_mb=peak))
+    if verus:
+        for name, file, old, new in VERUS_CONTROLS:
+            with tempfile.TemporaryDirectory(prefix='jzap-btree-local-') as tmp:
+                work = Path(tmp)
+                for part in (FACTS, MODEL):
+                    (work / part).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / part, work / part)
+                text = (work / file).read_text()
+                assert text.count(old) == 1, (name, 'mutation target is not unique')
+                (work / file).write_text(text.replace(old, new))
+                row = run_verus(out, work / MODEL, name)
+                detected = row['exit_code'] != 0 and isinstance(row['errors'], int) and row['errors'] > 0
+                results.append(dict(name=name, part='C' if file == FACTS else 'B', tool='verus', detected=bool(detected),
+                                    errors=row['errors'], verified=row['verified'], seconds=row['seconds']))
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--kani', action='store_true', help='run each node-local harness alone')
+    parser.add_argument('--verus', action='store_true', help='run the tree model')
+    parser.add_argument('--controls', action='store_true', help='run the deliberate defects of the selected parts')
+    parser.add_argument('--pins', action='store_true', help='print the current digests and exit')
+    args = parser.parse_args()
+    if args.pins:
+        print(json.dumps({name: digest((ROOT / name).read_text()) for name in PINS}, indent=1))
+        return 0
+    report = dict(connection=check(), text_controls=text_controls() if args.controls else None)
+    if args.kani:
+        report['kani'] = run_kani()
+        assert all(row['passed'] for row in report['kani']), report['kani']
+    if args.verus:
+        report['verus'] = run_verus()
+        assert report['verus']['success'] and report['verus']['verified'] >= MINIMUM_VERIFIED, report['verus']
+    if args.controls and (args.kani or args.verus):
+        report['solver_controls'] = solver_controls(kani=args.kani, verus=args.verus)
+        assert all(row['detected'] for row in report['solver_controls']), report['solver_controls']
+    report['complete'] = bool(args.kani and args.verus and args.controls)
+    report['basis'] = 'none: the rule text awaits the owner (docs/premise-proofs.md, Unit 3)'
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
+    print(json.dumps({key: value for key, value in report.items() if key != 'connection'}, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

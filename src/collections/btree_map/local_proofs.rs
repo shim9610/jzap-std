@@ -1,0 +1,245 @@
+//! Issue #16 unit 3, part A: node-local steps of the real node kernels.
+//!
+//! Each harness builds one node neighbourhood on real allocations (the node,
+//! its children when it is internal, and the node an operation adds), with
+//! every header word that the kernel may not rely on left arbitrary, runs the
+//! real kernel once and asserts the statement of `local_fact_proofs.rs` on
+//! snapshots taken before and after. The node's height is a free `usize`:
+//! only `height > 0` decides the node kind, and the children are built for
+//! `height - 1`. Nothing outside the neighbourhood is allocated, so an access
+//! to any other node (a grandchild, the parent) fails in Kani; the header
+//! words of the neighbourhood that must not change are asserted equal.
+use super::super::node::{self, Link};
+use super::local_facts::{Node, insert_post, node_ok, split_post};
+use crate::budget::Unmetered;
+use core::ptr::{NonNull, addr_of_mut};
+
+type Ref = Link<(), ()>;
+
+fn id(node: Ref) -> usize {
+    node.as_ptr() as usize
+}
+
+/// Reads the header of `node` and, for an internal node, edges `0..=count`
+/// with the header words of the children they name.
+unsafe fn snapshot(node: Ref, internal: bool) -> Node {
+    // SAFETY: the harness owns the node; an internal node has its edges up to
+    // the stored count written by the fixture or by the kernel under test.
+    unsafe {
+        let mut out = Node {
+            id: id(node),
+            count: node::len(node),
+            parent: match (*node.as_ptr()).parent {
+                Some(parent) => id(parent),
+                None => 0,
+            },
+            parent_idx: usize::from((*node.as_ptr()).parent_idx),
+            kids: [0; 12],
+            kid_count: [0; 12],
+            linked: [false; 12],
+        };
+        if internal {
+            let mut i = 0;
+            while i < 12 && i <= out.count {
+                let child = node::child(node, i);
+                out.kids[i] = id(child);
+                out.kid_count[i] = node::len(child);
+                out.linked[i] = (*child.as_ptr()).parent == Some(node)
+                    && usize::from((*child.as_ptr()).parent_idx) == i;
+                i += 1;
+            }
+        }
+        out
+    }
+}
+
+/// A fresh node of the kind of `height` with an arbitrary count word.
+fn detached(height: usize, count: usize) -> Option<Ref> {
+    // The two kinds are allocated on separate paths, each with a fixed layout.
+    let node = if height > 0 {
+        node::allocate::<(), (), _>(1, &Unmetered).ok()?
+    } else {
+        node::allocate::<(), (), _>(0, &Unmetered).ok()?
+    };
+    // SAFETY: fresh node; the pairs are zero-sized, so any count is initialized.
+    unsafe { node::set_len(node, count) };
+    Some(node)
+}
+
+/// Header storage of the children of one neighbourhood. A kernel reads and
+/// writes only the header of a child, so a child is its header alone; every
+/// header of the pool is compared before and after the kernel (`counts`).
+/// The storage is untyped words (two per header of zero-sized pairs): CBMC
+/// 6.11 aborts on an array of structs that hold zero-sized arrays.
+type Pool = [u64; 26];
+const _: () = assert!(
+    size_of::<node::Leaf<(), ()>>() == 16 && align_of::<node::Leaf<(), ()>>() == 8
+);
+
+/// The header at `slot` of the pool.
+unsafe fn header(pool: *mut Pool, slot: usize) -> Ref {
+    // SAFETY: `slot < 13`, so the two words of the header are inside the pool.
+    unsafe { NonNull::new_unchecked(pool.cast::<u64>().add(slot * 2).cast()) }
+}
+
+/// Child `slot` of the pool: no parent, an arbitrary count of at most eleven.
+unsafe fn pooled(pool: *mut Pool, slot: usize) -> Ref {
+    let count: usize = kani::any();
+    kani::assume(count <= 11);
+    // SAFETY: `slot < 13`; header fields are written before any read.
+    unsafe {
+        let child = header(pool, slot);
+        addr_of_mut!((*child.as_ptr()).parent).write(None);
+        addr_of_mut!((*child.as_ptr()).parent_idx).write(0);
+        node::set_len(child, count);
+        child
+    }
+}
+
+/// The count words of all thirteen pool headers.
+unsafe fn counts(pool: *mut Pool) -> [usize; 13] {
+    let mut out = [0; 13];
+    let mut slot = 0;
+    while slot < 13 {
+        // SAFETY: every pool header was initialized by `neighbourhood`.
+        out[slot] = unsafe { node::len(header(pool, slot)) };
+        slot += 1;
+    }
+    out
+}
+
+/// Element-wise equality of two count snapshots.
+fn unchanged(after: &[usize; 13], before: &[usize; 13]) -> bool {
+    let mut slot = 0;
+    while slot < 13 {
+        if after[slot] != before[slot] {
+            return false;
+        }
+        slot += 1;
+    }
+    true
+}
+
+/// A node of `count` pairs at `height` under the node-local condition: when
+/// internal, edges `0..=count` name pool children `0..=count`. Every pool
+/// header is initialized. The node's own parent words are arbitrary and are
+/// not dereferenceable.
+unsafe fn neighbourhood(height: usize, count: usize, pool: *mut Pool) -> Option<Ref> {
+    let node = detached(height, count)?;
+    let mut slot = 0;
+    while slot < 13 {
+        // SAFETY: slot inside the pool.
+        let child = unsafe { pooled(pool, slot) };
+        if height > 0 && slot <= count {
+            // SAFETY: internal node, edge inside the twelve slots.
+            unsafe { node::set_child(node, slot, child) };
+        }
+        slot += 1;
+    }
+    let parent: usize = kani::any();
+    let parent_idx: u16 = kani::any();
+    // SAFETY: header words only; the address is never dereferenced.
+    unsafe {
+        (*node.as_ptr()).parent = NonNull::new(core::ptr::without_provenance_mut(parent));
+        (*node.as_ptr()).parent_idx = parent_idx;
+    }
+    Some(node)
+}
+
+/// `node::split` on a full node of any height keeps the node-local condition
+/// of both halves and moves exactly the upper children.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_split_keeps_the_node_condition() {
+    let height: usize = kani::any();
+    let edge: usize = kani::any();
+    let internal = height > 0;
+    let mid = node::splitpoint(edge);
+    let mut pool: Pool = [0; 26];
+    // SAFETY: the neighbourhood is the kernel's documented precondition.
+    unsafe {
+        let Some(node) = neighbourhood(height, 11, &mut pool) else {
+            return;
+        };
+        let Some(right) = detached(height, 0) else {
+            return;
+        };
+        let old = snapshot(node, internal);
+        let before = counts(&mut pool);
+        assert!(node_ok(&old, internal));
+        let _pair = node::split(node, mid, right, height);
+        let left = snapshot(node, internal);
+        let upper = snapshot(right, internal);
+        assert!(split_post(&old, &left, &upper, mid, internal));
+        assert!(upper.parent == 0 && upper.parent_idx == 0);
+        assert!(unchanged(&counts(&mut pool), &before));
+    }
+    kani::cover!(internal);
+    kani::cover!(!internal);
+}
+
+/// `node::insert` into a node that is not full, at any height and edge, keeps
+/// the node-local condition and links the new right child.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_insert_keeps_the_node_condition() {
+    let height: usize = kani::any();
+    let count: usize = kani::any();
+    let index: usize = kani::any();
+    kani::assume(count < 11 && index <= count);
+    let internal = height > 0;
+    let mut pool: Pool = [0; 26];
+    // SAFETY: the neighbourhood is the kernel's documented precondition.
+    unsafe {
+        let Some(node) = neighbourhood(height, count, &mut pool) else {
+            return;
+        };
+        // The inserted child is pool header twelve, which no edge names yet.
+        let right = if internal {
+            Some(header(&mut pool, 12))
+        } else {
+            None
+        };
+        let old = snapshot(node, internal);
+        let before = counts(&mut pool);
+        assert!(node_ok(&old, internal));
+        node::insert(node, index, (), (), right);
+        let new = snapshot(node, internal);
+        let (right_id, right_len) = match right {
+            Some(right) => (id(right), before[12]),
+            None => (0, 0),
+        };
+        assert!(insert_post(&old, &new, index, right_id, right_len, internal));
+        assert!(unchanged(&counts(&mut pool), &before));
+    }
+    kani::cover!(internal && index < count);
+    kani::cover!(!internal);
+}
+
+/// The new root of a root split: `node::set_child(root, 0, child)` on a fresh
+/// internal node gives the node-local condition at count zero.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_root_link_gives_the_node_condition() {
+    let height: usize = kani::any();
+    let child_count: usize = kani::any();
+    kani::assume(height > 0 && child_count <= 11);
+    let mut pool: Pool = [0; 26];
+    // SAFETY: fresh internal root and a live child of the level below.
+    unsafe {
+        let Some(root) = detached(height, 0) else {
+            return;
+        };
+        let Some(child) = neighbourhood(height - 1, child_count, &mut pool) else {
+            return;
+        };
+        let before = counts(&mut pool);
+        node::set_child(root, 0, child);
+        let new = snapshot(root, true);
+        assert!(node_ok(&new, true));
+        assert!(new.count == 0 && new.kids[0] == id(child) && new.kid_count[0] == child_count);
+        assert!(new.parent == 0 && new.parent_idx == 0);
+        assert!(unchanged(&counts(&mut pool), &before));
+    }
+    kani::cover!(height > 1);
+}

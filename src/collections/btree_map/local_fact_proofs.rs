@@ -1,0 +1,152 @@
+//! Node-local statements of issue #16 unit 3, over a pointer-free snapshot.
+//!
+//! This one file is compiled twice and never by a product build: by the
+//! actual-Rust Kani harnesses of `local_proofs.rs` (`cfg(kani)`), which assert
+//! these predicates on snapshots of real nodes around the real node kernels,
+//! and by the Verus entry `tools/direct-verus/btree-tree-model.rs`, which
+//! proves each predicate equal to its specification and takes the
+//! specifications as the hypotheses of the tree model.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// Header and edge words of one node, with the header words of its children.
+/// `id` and `kids` are addresses used as identities; zero is "none".
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub struct Node {
+    pub id: usize,
+    pub count: usize,
+    pub parent: usize,
+    pub parent_idx: usize,
+    pub kids: [usize; 12],
+    pub kid_count: [usize; 12],
+    pub linked: [bool; 12],
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+/// The node-local condition: a closed count, and for an internal node every
+/// edge `0..=count` names a child whose header points back at this slot.
+pub open spec fn spec_node_ok(n: Node, internal: bool) -> bool {
+    n.count <= 11 && (internal ==> (forall|i: int| 0 <= i <= n.count ==> #[trigger] n.kids[i] != 0)
+        && (forall|i: int| 0 <= i <= n.count ==> #[trigger] n.linked[i]))
+}
+pub open spec fn spec_same_header(a: Node, b: Node) -> bool {
+    a.id == b.id && a.parent == b.parent && a.parent_idx == b.parent_idx
+}
+pub open spec fn spec_kids_moved(src: Node, from: int, dst: Node, to: int, n: int) -> bool {
+    (forall|k: int| to <= k < to + n ==> #[trigger] dst.kids[k] == src.kids[k - to + from])
+        && (forall|k: int| to <= k < to + n ==> #[trigger] dst.kid_count[k] == src.kid_count[k - to + from])
+}
+pub open spec fn spec_split_post(old: Node, left: Node, right: Node, mid: usize, internal: bool) -> bool {
+    old.count == 11 && mid < 11 && left.count == mid && right.count == 10 - mid
+        && spec_same_header(old, left)
+        && (internal ==> spec_kids_moved(old, 0, left, 0, mid + 1)
+            && spec_kids_moved(old, mid + 1, right, 0, 11 - mid))
+        && spec_node_ok(left, internal) && spec_node_ok(right, internal)
+}
+pub open spec fn spec_insert_post(old: Node, new: Node, i: usize, right: usize, right_count: usize, internal: bool) -> bool {
+    old.count < 11 && i <= old.count && new.count == old.count + 1
+        && spec_same_header(old, new)
+        && (internal ==> spec_kids_moved(old, 0, new, 0, i + 1)
+            && new.kids[i + 1] == right && new.kid_count[i + 1] == right_count
+            && spec_kids_moved(old, i + 1, new, i + 2, old.count - i))
+        && spec_node_ok(new, internal)
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_node_ok(*n, internal),))]
+pub fn node_ok(n: &Node, internal: bool) -> bool {
+    if n.count > 11 {
+        return false;
+    }
+    if !internal {
+        return true;
+    }
+    let mut i = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant internal, n.count <= 11, i <= n.count + 1,
+            forall|j: int| 0 <= j < i ==> #[trigger] n.kids[j] != 0,
+            forall|j: int| 0 <= j < i ==> #[trigger] n.linked[j],
+        decreases n.count + 1 - i,
+    ))]
+    while i <= n.count {
+        if n.kids[i] == 0 || !n.linked[i] {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(n.kids[i as int] == 0 || !n.linked[i as int]);
+            }
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_same_header(*a, *b),))]
+pub fn same_header(a: &Node, b: &Node) -> bool {
+    a.id == b.id && a.parent == b.parent && a.parent_idx == b.parent_idx
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires from + n <= 12, to + n <= 12,
+    ensures out == spec_kids_moved(*src, from as int, *dst, to as int, n as int),
+))]
+pub fn kids_moved(src: &Node, from: usize, dst: &Node, to: usize, n: usize) -> bool {
+    let mut j = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant j <= n, from + n <= 12, to + n <= 12,
+            forall|k: int| to <= k < to + j ==> #[trigger] dst.kids[k] == src.kids[k - to + from],
+            forall|k: int| to <= k < to + j ==> #[trigger] dst.kid_count[k] == src.kid_count[k - to + from],
+        decreases n - j,
+    ))]
+    while j < n {
+        if dst.kids[to + j] != src.kids[from + j] || dst.kid_count[to + j] != src.kid_count[from + j] {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// `node::split(node, mid, right, height)`: `old` is the full node before,
+/// `left` the same node after, `right` the empty node that received the upper part.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_split_post(*old, *left, *right, mid, internal),))]
+pub fn split_post(old: &Node, left: &Node, right: &Node, mid: usize, internal: bool) -> bool {
+    if !(old.count == 11 && mid < 11 && left.count == mid && right.count == 10 - mid) {
+        return false;
+    }
+    if !same_header(old, left) {
+        return false;
+    }
+    if internal && !(kids_moved(old, 0, left, 0, mid + 1) && kids_moved(old, mid + 1, right, 0, 11 - mid)) {
+        return false;
+    }
+    node_ok(left, internal) && node_ok(right, internal)
+}
+
+/// `node::insert(node, i, k, v, right)`: `old` and `new` are the node before
+/// and after; `right` is the inserted child (address and count), if internal.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_insert_post(*old, *new, i, right, right_count, internal),))]
+pub fn insert_post(old: &Node, new: &Node, i: usize, right: usize, right_count: usize, internal: bool) -> bool {
+    if !(old.count < 11 && i <= old.count && new.count == old.count + 1) {
+        return false;
+    }
+    if !same_header(old, new) {
+        return false;
+    }
+    if internal
+        && !(kids_moved(old, 0, new, 0, i + 1)
+            && new.kids[i + 1] == right
+            && new.kid_count[i + 1] == right_count
+            && kids_moved(old, i + 1, new, i + 2, old.count - i))
+    {
+        return false;
+    }
+    node_ok(new, internal)
+}

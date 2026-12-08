@@ -16,7 +16,7 @@ def is_copy_capability_site(row):
      ''.join(d.get('value','').split())=='core::marker::PhantomData')
 REVIEWED={'src/collections/hash_map/entropy.rs': '7e9b67ebd9570ce03a519651ca288ed6fef887303451497c946ba330a192f1b5', 'src/collections/hash_map.rs': 'e716aec2b177e9871e5f9a7690e9f6b0c564626f40f411515bae744e53fbc8de', 'src/collections/hash_map/entry.rs': 'fe8ebb8355e09961fdf316689d8727ff7fa88f1129c6437c74cc397f4b5e5bef', 'src/collections/hash_map/geometry.rs': 'a9c60a1831f2c3a35d9c06e292bc58f807f75baf28f8bba4e42f9bfd77304dbe', 'src/collections/hash_map/group.rs': 'c160a1de2f4c5892b704664c07dbe789782a46148223fd45262007b8ee579ab7', 'src/collections/hash_map/hash.rs': '115669968d99257578fea88fcdd1db51430557403b5fcbea5ab6014b5ca3a11d', 'src/collections/hash_map/iter.rs': '1fe28417666310b6324f33ac09be3fedcb8c79a5e431399238aacb32e8bd85c5', 'src/collections/hash_map/raw.rs': 'f65c41bea2f9477860bef500e138a2744cead854ce66300bb7b79bb61d739a03'}
 # Product function -> maintained caller in tools/memory-proof/hash-map.verus.rs.
-RAW={'allocate':'hash_allocate_caller','try_clone_copy':'hash_allocation_caller','allocation':'hash_allocation_caller',
+RAW={('empty','metadata_init','RawTable'):'hash_empty_owner','allocate':'hash_allocate_caller','try_clone_copy':'hash_allocation_caller','allocation':'hash_allocation_caller',
  ('drop','metadata_init'):'hash_allocation_caller',('drop','unsafe_block','Owner'):'hash_allocation_caller',('drop','unsafe_block','Storage'):'hash_allocation_caller',
  'slot':'hash_slot_caller','control':'hash_set_control_caller','set_control':'hash_set_control_caller',
  'find':'hash_probe_caller','vacant':'hash_probe_caller','matching':'hash_probe_caller','find_insert':'hash_find_insert_caller',
@@ -86,7 +86,8 @@ POSITION_PARTS={('hash_map.rs','','pub fn try_insert('):['letslot=self.table.fin
  ('raw.rs','','fn run('):['self.table.set_control(index,EMPTY);self.table.len=Checked::new(sub(self.table.len.get(),1));ptr::drop_in_place(self.table.slot(index));','self.table.growth=Checked::new(sub(capacity_for(self.table.mask),self.table.len.get()));'],
  ('entry.rs','','pub fn try_insert_entry('):['letindex=self.map.insert_vacant(self.hash,self.key,value)?;Ok(OccupiedEntry{map:self.map,index,})']}
 # Maintained callers and the product kernels each must call.
-CALLERS={'hash_allocate_caller':['geometry::checked_sizes(size,alignment,buckets)','add(buckets,group::WIDTH)','sub(buckets,1)','raw::capacity_for(mask)','hash_controls_index(mask)'],
+CALLERS={'hash_empty_owner':['hash_buckets(mask)','raw::capacity_for(mask)','(mask,0,0)'],
+ 'hash_allocate_caller':['geometry::checked_sizes(size,alignment,buckets)','add(buckets,group::WIDTH)','sub(buckets,1)','raw::capacity_for(mask)','hash_controls_index(mask)'],
  'hash_allocation_caller':['geometry::checked_sizes(size,alignment,buckets)','add(mul(buckets,size),round)&!round','add(add(rebuilt,buckets),group::WIDTH)'],
  'hash_slot_caller':['geometry::checked_sizes(size,alignment,buckets)','add(index,1)','hash_slot_index(mask,index)'],
  'hash_slot_index':['storage_sub_condition(t.slots,(mask+1)asusize,(index+1)asusize)','storage_range_condition(t.slots,(mask-index)asusize,1)'],
@@ -111,7 +112,8 @@ CALLERS={'hash_allocate_caller':['geometry::checked_sizes(size,alignment,buckets
 RESTATED={'fn groups(':('hash_groups','ifself.mask<WIDTH{1}else{add(self.mask/WIDTH,1)}','ifmask<group::WIDTH{1}else{add(mask/group::WIDTH,1)}'),
  'pub(crate) fn buckets(':('hash_buckets','ifself.mask==0{0}else{add(self.mask,1)}','ifmask==0{0}else{add(mask,1)}')}
 # Product statements the maintained callers follow.
-PRODUCT={'allocate':['checked_layout(mem::size_of::<(K,V)>(),mem::align_of::<(K,V)>(),buckets)?','ptr::write_bytes(p,EMPTY,add(buckets,WIDTH))','letmask=sub(buckets,1);','growth:Checked::new(capacity_for(mask))'],
+PRODUCT={'empty':['Self{ctrl:NonNull::dangling(),mask:0,len:Checked::new(0),growth:Checked::new(0),marker:PhantomData,}'],
+ 'allocate':['checked_layout(mem::size_of::<(K,V)>(),mem::align_of::<(K,V)>(),buckets)?','ptr::write_bytes(p,EMPTY,add(buckets,WIDTH))','letmask=sub(buckets,1);','growth:Checked::new(capacity_for(mask))'],
  'checked_layout':['super::geometry::checked_sizes(size,alignment,buckets)?'],
  'allocation':['letalign=mem::align_of::<(K,V)>().max(WIDTH);letround=sub(align,1);letoffset=add(mul(buckets,mem::size_of::<(K,V)>()),round)&!round;letbytes=add(add(offset,buckets),WIDTH);'],
  'slot':['self.ctrl.as_ptr().cast::<(K,V)>().sub(add(index,1))'],

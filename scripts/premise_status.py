@@ -109,6 +109,12 @@ ESTABLISHED = {
              'shared_increment_caller', 'shared_clone_weak_caller', 'scratch_admitted_length_caller',
              'btree_initial_state', 'ledger_new', 'c_full', 'c_first_kept', 'c_try_prefix',
              'e_try_range', 'initialized_box_prefix', 'external_count_before_allocation']),
+    **_rows('no-premise', 'hash_empty_owner has no requires (tools/memory-proof/hash-map.verus.rs; issue #16 unit 5). '
+            'Its one row is the struct literal of RawTable::empty (src/collections/hash_map/raw.rs), whose '
+            'whole text scripts/hash_map_bindings.py pins (PRODUCT): mask, len and growth are the literal 0, '
+            'and the contract states only that these words are zero and that len + growth is the capacity '
+            'of the zero mask (the product raw::capacity_for)',
+            ['hash_empty_owner']),
     **_rows('no-premise', 'replaced_owner has no requires (tools/memory-proof/operation-closure.verus.rs): '
             'each bound row is `*self = replacement`, the move of one complete safe value into a Box '
             'owner (src/boxed.rs, src/boxed/foreign.rs, src/boxed/slice.rs, src/boxed/string.rs, '

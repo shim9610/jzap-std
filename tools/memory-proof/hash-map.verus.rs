@@ -150,6 +150,21 @@ fn hash_buckets(mask: usize) -> (buckets: usize)
     if mask == 0 { 0 } else { add(mask, 1) }
 }
 
+// RawTable::empty: the words of the literal, with no premise. A table without
+// an allocation has no bucket, so no group is loaded and no slot is addressed,
+// and its vacancy credit is the capacity of the zero mask with no tombstone.
+fn hash_empty_owner() -> (out: (usize, usize, usize))
+    ensures out.0 == 0, out.1 == 0, out.2 == 0,
+        out.1 + out.2 == capacity_of(out.0),
+{
+    let mask = 0usize;
+    let buckets = hash_buckets(mask);
+    assert(buckets == 0);
+    let capacity = raw::capacity_for(mask);
+    assert(capacity == 0);
+    (mask, 0, 0)
+}
+
 // RawTable::allocation: the reconstructed layout equals the admitted one.
 fn hash_allocation_caller(size: usize, alignment: usize, mask: usize)
     requires layout_align(alignment), table_shape(mask),

@@ -25,6 +25,7 @@ SOLVER_CONTROLS=[
  ('groups_one_more','{ 1 } else { add(mask / group::WIDTH, 1) }','{ 1 } else { add(mask / group::WIDTH, 2) }'),
  ('find_insert_without_stride_check','        if stride > mask {\n            return;','        if stride > add(mask, 16) {\n            return;'),
  ('set_control_wrong_buckets','let mirror = geometry::mirror(index, add(mask, 1));\n    assert(index < mask + 1 + 16 && mirror < mask + 1 + 16);\n    assert(mirror >= 16);','let mirror = geometry::mirror(index, mask);\n    assert(index < mask + 1 + 16 && mirror < mask + 1 + 16);\n    assert(mirror >= 16);'),
+ ('empty_owner_with_credit','    assert(capacity == 0);\n    (mask, 0, 0)\n}','    assert(capacity == 0);\n    (mask, 0, 1)\n}'),
  ('allocation_wrong_rounding','add(mul(buckets, size), round) & !round;','add(mul(buckets, size), round) & !align;'),
  ('slot_one_past','let back = add(index, 1);','let back = add(index, 2);'),
  ('erase_before_group','add(mask, 1)), group::WIDTH);','add(mask, 1)), 17);'),
@@ -49,6 +50,8 @@ SOURCE_CONTROLS=[
  ('sizes-offset-rounding','src/collections/hash_map/geometry.rs','let offset = padded & !mask;','let offset = padded & !15usize;'),
 ]
 TEXT_CONTROLS=[
+ ('empty-literal-mask','src/collections/hash_map/raw.rs','            mask: 0,\n            len: Checked::new(0),\n            growth: Checked::new(0),','            mask: 3,\n            len: Checked::new(0),\n            growth: Checked::new(0),'),
+ ('empty-literal-credit','src/collections/hash_map/raw.rs','            mask: 0,\n            len: Checked::new(0),\n            growth: Checked::new(0),','            mask: 0,\n            len: Checked::new(0),\n            growth: Checked::new(1),'),
  ('groups-body','src/collections/hash_map/raw.rs','add(self.mask / WIDTH, 1)','add(self.mask / WIDTH, 2)'),
  ('find-probe-arguments','src/collections/hash_map/raw.rs','            groups = sub(groups, 1);\n            if groups != 0 {\n                (pos, stride) = probe_next(pos, stride, self.mask);\n            }\n        }\n        None\n    }\n    /// One bounded','            groups = sub(groups, 1);\n            if groups != 0 {\n                (pos, stride) = probe_next(pos, stride, self.len.get());\n            }\n        }\n        None\n    }\n    /// One bounded'),
  ('set-control-mirror','src/collections/hash_map/raw.rs','let mirror = mirror(index, add(self.mask, 1));','let mirror = mirror(index, add(self.mask, 2));'),

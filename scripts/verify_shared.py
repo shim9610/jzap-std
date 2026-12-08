@@ -82,7 +82,7 @@ def main():
     assert '{'+strip(block(prefix_source,'unsafe fn initialize_one<'))+'}'==STATE_CALLERS[('src/init/prefix.rs','initialize_one','')][1],'prefix initialize_one body changed'
     model('actual-numeric-calls-and-phase-models',template)
     if a.kani:
-        for name,pattern,count in [('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.HARNESSES)),('kani-budget','budget::concurrent::proofs::',2)]:
+        for name,pattern,count in [('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.DEFAULT_HARNESSES)),('kani-budget','budget::concurrent::proofs::',2)]:
             _,log=run(name,['cargo','kani','--lib','--harness',pattern])
             assert f'Complete - {count} successfully verified harnesses, 0 failures, {count} total.'in log
         # The credit harnesses again by exact name, with every cover satisfied, and the product-defect controls.

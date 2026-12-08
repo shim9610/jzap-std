@@ -100,8 +100,13 @@ H = dict(
     SLICE8='allocation_slice_constructors_place_every_element_u8',
     TEXT='allocation_text_constructors_place_every_byte',
     BOX='allocation_box_conversion_places_the_payload',
+    NATIVE='allocation_native_shape_constructors_place_every_byte',
 )
 HARNESSES = tuple(H.values())
+# Harnesses that need the `std` feature (OsStr, Path): run in a second Kani invocation with
+# `--features std`; they are absent from the default build.
+STD_HARNESSES = (H['NATIVE'],)
+DEFAULT_HARNESSES = tuple(n for n in HARNESSES if n not in STD_HARNESSES)
 I_LAYOUT = 'every valid value Layout; LocalCount with Unmetered, AtomicCount with Budget::Limited'
 I_DATA = I_LAYOUT + '; Allocation::data at every size below 2^16 and alignment up to 4096'
 I_SIZED = 'T = u8, u64, a three-word struct and a 64-aligned type; Rc, Unmetered'
@@ -109,6 +114,7 @@ I_CLONED = 'T = u8 and u64; Rc, Unmetered'
 I_SLICE = '[u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered'
 I_TEXT = 'str "" and "ab", CStr "ab"; Rc, Unmetered'
 I_BOX = 'Box<u64> and Box<[u64]> of length 2; Rc, Unmetered'
+I_NATIVE = 'OsStr and Path "" and "ab" (std feature); Rc, Unmetered'
 
 
 def h(runs, *names):
@@ -214,6 +220,7 @@ PIN_ITEMS = {
     'allocation_slice_constructors_place_every_element_u8': '7cfe760d05813bdb7dac10b5d48a23a1d6228c1635ab672d2d962639df04d9cd',
     'allocation_text_constructors_place_every_byte': 'd2166ce11e90afeee5a18b3274a0e9d5a8f49ffcaec41bc7161b7931aa116725',
     'allocation_box_conversion_places_the_payload': '1603ec83f5cc68ccea30bd609510f1c0114610e17d596b9d16a0c3d9ecab346d',
+    'allocation_native_shape_constructors_place_every_byte': '51b9e673aac29d28a742c216857c8f57ee955ec538a431416ce6a234c5dd5fe9',
 }
 
 KANI = 'instantiated-kani'
@@ -260,6 +267,10 @@ ROWS = {
     (V, 'str', 'clone_into'): [r(BYTES, LOCAL, 'core::ptr::copy_nonoverlapping(self.as_ptr(),destination.cast::<u8>(),self.len())', I_TEXT, 'TEXT')],
     (V, 'core::ffi::CStr', 'clone_into'): [
         r(BYTES, LOCAL, 'core::ptr::copy_nonoverlapping((selfas*constSelf).cast::<u8>(),dst.cast::<u8>(),Layout::for_value(self).size())', I_TEXT, 'TEXT')],
+    # The byte copy of the native_shape macro (OsStr, Path); its expansion is the `clone_into`
+    # that try_from_ref_in calls with the fresh guard's payload pointer.
+    (V, '', 'native_shape'): [
+        r(BYTES, LOCAL, 'core::ptr::copy_nonoverlapping((selfas*constSelf).cast::<u8>(),dst.cast::<u8>(),Layout::for_value(self).size())', I_NATIVE, 'NATIVE')],
     (V, 'Strong<T,C,P>', 'try_clone_payload_with'): [
         r(HEADER, LOCAL, '.control::<C,Q>(a.ptr)', I_CLONED, 'CLONED', block='unsafe{this.as_ref().control::<C,Q>(a.ptr)}'),
         r(HEADER, LOCAL, '.clone_into(data(ptr))', I_CLONED, 'CLONED', block=CLONE % 'this.as_ref()')],
@@ -412,7 +423,7 @@ def check_rows(root, bindings=None):
             where = (b['site']['file'], compact(b['site']['context']), b['site']['function'])
             hits[(where, entry['contract'], entry['block'], entry['callee'])] += 1
     for where, rows in ROWS.items():
-        handed = where[2] in HANDED and where[0] in (C, V)
+        handed = where[2] in HANDED + ('native_shape',) and where[0] in (C, V)
         assert where[1] == GUARD or where in holds or handed, ('row in a function that holds no fresh guard', where)
         for entry in rows:
             assert entry['basis'] in (KANI, LOCAL) and entry['harnesses'] and entry['instantiation'], ('incomplete row', where)
@@ -453,6 +464,8 @@ KANI_CONTROLS = (
      'SLICE64', None),
     ('allocation-str-copy-one-more', 'widening 3', V, 'core::ptr::copy_nonoverlapping(self.as_ptr(), destination.cast::<u8>(), self.len());',
      'core::ptr::copy_nonoverlapping(self.as_ptr(), destination.cast::<u8>(), self.len().wrapping_add(1));', 'TEXT', None),
+    ('allocation-native-copy-one-more', 'widening 3', V, '                        dst.cast::<u8>(),\n                        Layout::for_value(self).size(),',
+     '                        dst.cast::<u8>(),\n                        Layout::for_value(self).size().wrapping_add(1),', 'NATIVE', None),
     ('allocation-slice-control-shorter', 'widening 2', V, 'let p = NonNull::slice_from_raw_parts(base.cast::<T>(), self.len());',
      'let p = NonNull::slice_from_raw_parts(base.cast::<T>(), self.len().wrapping_add(1));', 'SLICE64', None),
     ('allocation-box-copy-shifted', 'widening 2', C, 'core::ptr::copy_nonoverlapping(source.as_ptr().cast::<u8>(), a.data(), layout.size());',
@@ -525,17 +538,23 @@ def kani(root=ROOT, out=None):
     """Run the harnesses; every one verifies and every cover is satisfied."""
     out = Path(out or ROOT / 'target/verification/shared/allocation')
     out.mkdir(parents=True, exist_ok=True)
-    code, log = run_kani(root, HARNESSES, out / 'kani.log')
-    n = len(HARNESSES)
+    code, log = run_kani(root, DEFAULT_HARNESSES, out / 'kani.log')
+    n = len(DEFAULT_HARNESSES)
     assert code == 0 and f'Complete - {n} successfully verified harnesses, 0 failures, {n} total.' in log, log[-3000:]
+    code, more = run_kani(root, STD_HARNESSES, out / 'kani-std.log', features='std')
+    m = len(STD_HARNESSES)
+    assert code == 0 and f'Complete - {m} successfully verified harnesses, 0 failures, {m} total.' in more, more[-3000:]
+    log += more
+    n += m
     covers = re.findall(r'\*\* (\d+) of (\d+) cover properties satisfied', log)
     assert len(covers) == n and all(a == b and int(b) > 0 for a, b in covers), ('unsatisfied or missing cover', covers)
     return dict(harnesses=[qualify(x) for x in HARNESSES], covers=sum(int(b) for _, b in covers))
 
 
-def run_kani(root, names, log):
+def run_kani(root, names, log, features=None):
     import subprocess
-    command = ['cargo', 'kani', '--lib', '--exact', *[a for n in names for a in ('--harness', qualify(n))]]
+    command = ['cargo', 'kani', '--lib', *(['--features', features] if features else []), '--exact',
+               *[a for n in names for a in ('--harness', qualify(n))]]
     result = subprocess.run(command, cwd=root, text=True, capture_output=True)
     Path(log).write_text(result.stdout + result.stderr)
     return result.returncode, result.stdout + result.stderr
@@ -552,7 +571,7 @@ def kani_controls(root=ROOT, out=None):
             path = Path(tmp) / file
             saved = path.read_text()
             cc.edit(tmp, file, old, new)
-            code, log = run_kani(tmp, [H[harness]], out / (name + '.log'))
+            code, log = run_kani(tmp, [H[harness]], out / (name + '.log'), features='std' if H[harness] in STD_HARNESSES else None)
             path.write_text(saved)
             failed = re.findall(r'Failed Checks: ([^\n]*)', log)
             assert code != 0 and 'error[E' not in log and 'VERIFICATION:- FAILED' in log and failed, (name, log[-3000:])

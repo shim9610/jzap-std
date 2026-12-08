@@ -252,3 +252,22 @@ fn allocation_box_conversion_places_the_payload() {
     assert!(same(owner.as_slice(), &values));
     kani::cover!(true, "a sized and a slice Box converted");
 }
+
+// The native shapes (std only): the byte copy and `control` of the
+// `native_shape` macro for OsStr and Path.
+#[cfg(feature = "std")]
+#[kani::proof]
+#[kani::unwind(5)]
+fn allocation_native_shape_constructors_place_every_byte() {
+    let text = if kani::any() { "ab" } else { "" };
+    let source = std::ffi::OsStr::new(text);
+    let owner = Rc::<std::ffi::OsStr>::try_from_ref(source).ok().unwrap();
+    assert!(same(owner.as_ref().as_encoded_bytes(), text.as_bytes()));
+    let path = std::path::Path::new(text);
+    let owner = Rc::<std::path::Path>::try_from_ref(path).ok().unwrap();
+    assert!(same(
+        owner.as_ref().as_os_str().as_encoded_bytes(),
+        text.as_bytes()
+    ));
+    kani::cover!(text.len() == 2, "a non-empty native string");
+}

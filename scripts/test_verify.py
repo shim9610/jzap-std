@@ -227,7 +227,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(refused), len(cc.TEXT_CONTROLS) + 6)
         self.assertEqual(len(cc.KANI_CONTROLS), 8)
         # The shared Kani job counts the model harnesses and the credit harnesses.
-        self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.HARNESSES))",
+        self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.DEFAULT_HARNESSES))",
                       (ROOT / 'scripts/verify_shared.py').read_text())
 
     def test_unit6_rows_applied_by_precedent_keep_their_pins(self):
@@ -355,16 +355,17 @@ class ReplayTests(unittest.TestCase):
         bindings = sb.check()
         rows = [(b['site'], b['contract']) for b in bindings]
         self.assertEqual(len(ac.check(ROOT)), 59)
-        self.assertEqual(ac.check_rows(ROOT, bindings), 31)
-        self.assertEqual((len(ac.HARNESSES), len(ac.KANI_CONTROLS), len(ac.SPLIT)), (10, 8, 8))
+        self.assertEqual(ac.check_rows(ROOT, bindings), 32)
+        self.assertEqual((len(ac.HARNESSES), len(ac.DEFAULT_HARNESSES), len(ac.KANI_CONTROLS), len(ac.SPLIT)), (11, 10, 9, 8))
+        self.assertEqual(ac.STD_HARNESSES, ('allocation_native_shape_constructors_place_every_byte',))
         # Every widening has a Kani product-defect control.
         self.assertEqual({c[1] for c in ac.KANI_CONTROLS}, {'closure', 'widening 1', 'widening 2', 'widening 3'})
         full = {c for _, c in rows} | {ps.ALLOCATION_CHECKED} | {'kani:' + ac.qualify(n) for n in ac.HARNESSES} \
             | {'kani-control:' + c[0] for c in ac.KANI_CONTROLS}
         moved = [(s, c) for s, c in rows if ac.row(c, s)]
-        self.assertEqual(len(moved), 31)
+        self.assertEqual(len(moved), 32)
         self.assertEqual(sorted(ps.disposition(c, full, None, s) for s, c in moved),
-                         [ps.INSTANTIATED] + [ps.INSTANTIATED_LOCAL] * 30)
+                         [ps.INSTANTIATED] + [ps.INSTANTIATED_LOCAL] * 31)
         self.assertEqual([s['function'] for s, c in moved if ps.disposition(c, full, None, s) == ps.INSTANTIATED], ['data'])
         for site, contract in moved:
             self.assertTrue(ac.row(contract, site)['instantiation'])
@@ -372,10 +373,10 @@ class ReplayTests(unittest.TestCase):
             for missing in (ps.ALLOCATION_CHECKED, 'kani:' + ac.qualify(ac.HARNESSES[4]), 'kani-control:' + ac.KANI_CONTROLS[2][0]):
                 self.assertEqual(ps.disposition(contract, full - {missing}, None, site), ps.STATED_NOT_PROVED)
         # Rows that need more stay stated: payload rows reached through an existing handle, the
-        # bytes copy of try_make_mut (its source is the old block), the std-only native shapes.
+        # bytes copy of try_make_mut (its source is the old block).
         for function, contract in (('try_unwrap', 'shared_value_caller'), ('get_mut', 'shared_value_caller'),
                                    ('as_ref', 'shared_value_caller'), ('try_make_mut', 'shared_bytes_copy_caller'),
-                                   ('native_shape', 'shared_bytes_copy_caller'), ('try_make_mut', 'shared_value_caller')):
+                                   ('try_make_mut', 'shared_value_caller')):
             found = [(s, c) for s, c in rows if s['function'] == function and c == contract]
             self.assertTrue(found, function)
             for site, c in found:

@@ -12051,6 +12051,86 @@ are not yet stated as theorems of the model at the projected positions (item
 2, last clause). The milestone shows the three parts working together on one
 path; it does not close a row.
 
+#### Runs for the owner decision of 2026-12-08 (samples, campaign check, final campaign)
+
+Each Kani run alone on the 15 GB machine unless said otherwise. A sample is
+evidence for its own case only.
+
+**Samples as committed, Kissat** (`btree_local.py --samples`; the steal step
+body is unchanged since; the merge step body gained one cover afterwards, see
+below). Memory is the maximum over the sample runs so far (CBMC only; the
+external Kissat process is not counted).
+
+| Sample | Case | Result | Time |
+| --- | --- | --- | ---: |
+| `sample_merge_internal_first_separator_empty_left` | (0, 0, 10) | out of memory (CBMC about 7 GB plus Kissat) | 106 s |
+| `sample_merge_internal_last_separator_empty_right` | (10, 10, 0) | out of memory | 104 s |
+| `sample_merge_internal_deletion_underflow` | (5, 4, 5) | out of memory | 116 s |
+| `sample_steal_left_internal_full_into_empty` | (10, 11, 0) | verified, 1 of 2 covers | 785 s |
+| `sample_steal_left_internal_last_pair` | (0, 1, 10) | verified, 2 of 2 covers | 998 s |
+| `sample_steal_right_internal_full_into_empty` | (0, 0, 11) | verified, 2 of 2 covers | 1,249 s |
+| `sample_steal_right_internal_last_pair` | (10, 10, 1) | verified, 1 of 2 covers | 910 s |
+
+The merge samples fit with Kissat only once before (the probe of `66c6418`,
+866 s at a fixed case): CBMC holds about 6 to 7 GB while the external solver
+runs, and the two together reach the 15 GB limit. **So the merge samples do
+not verify in the committed form on this machine.**
+
+**Merge samples with the verified `edges` contract (probe; not committed).**
+The contract of the earlier probe (`cfg_attr(kani, ..)` attributes and two
+`cfg(kani)` helpers on `node::edges` in `node.rs`, its `proof_for_contract`
+harness, and `stub_verified(node::edges)` on the three merge samples),
+default solver; the edits were reverted from git after the runs:
+
+| Run | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| `proof_for_contract(edges)` | verified | 77 s (71 s on a rerun) | 1.7 GB |
+| merge sample (0, 0, 10) | verified, 2 of 2 covers | 631 s | 10.8 GB |
+| merge sample (10, 10, 0), step body with two covers | verified, but **0 of 2 covers**: both covers are unsatisfiable at this case, so the run does not show that the success path was reached; not counted | 612 s | 10.5 GB |
+| merge sample (10, 10, 0), step body with the third cover | verified, 1 of 3 covers | 523 s | 10.4 GB |
+| merge sample (5, 4, 5) | verified, 1 of 2 covers | 570 s | 10.9 GB |
+
+A first attempt of this probe omitted the `proof_for_contract` harness, and
+Kani refused `stub_verified` at compile time; that was a setup error, not a
+result.
+
+**Cover fix.** At index 10 with a non-empty left child both covers of
+`merge_step` are unsatisfiable, so such a case could never show that the
+success path was reached, in a sample or in the campaign (55 merge cases).
+`merge_step` now has a third cover, `left_count + right_count < 11`, which
+holds on the success path of every admitted case. The campaign counts a case
+as `pass` only with at least one satisfied cover. The steal step has a
+satisfiable cover at every case and was not changed.
+
+**Campaign runner check.** Two single cases through
+`btree_campaign.py --run --only`:
+
+| Case | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| `merge-i03-l05-r05` | out of memory; not a clean measurement (a docs check and the script tests ran at the same time) | 132 s | 7.1 GB |
+| `steal-left-i03-l05-r05` | `pass` | 1,003 s | 7.0 GB |
+
+**Final local campaign** (`btree_local.py --kani --verus --controls`, alone,
+on the committed tree with the third cover): `status: pass`,
+`complete: true`. Kani, every cover satisfied: split 133 s / 2.9 GB, insert
+206 s / 4.0 GB, root-link 20 s, merge-leaves 315 s / 4.2 GB (3 of 3 covers),
+steal-left-leaves 123 s, steal-right-leaves 157 s. Verus 42 verified, 0
+errors. Controls: 7 Kani product mutations detected, 9 Verus weakenings
+detected (new: `model-steal-from-an-empty-left-child`), 7 text defects
+refused. `bash scripts/verify.sh` (quick): PASS; 119 script tests OK (405 s),
+`cargo fmt`, `cargo test --all-features` 463 passed and 0 failed, clippy with
+all and with no features (`-D warnings`). Not run: `verify_btree.py --kani`,
+`verify_direct_verus.py`, `source_certificate.py`, Miri.
+
+**What a decision is needed for.** The merge samples verify only with the
+`edges` contract on the product file (three `cfg_attr(kani, ..)` attributes,
+two `cfg(kani)` helpers and a `cfg(kani)` proof module, all in `node.rs`;
+private paths are accepted, no visibility change). Committing that needs the
+"`cfg(kani)`-only annotation with a machine-code identity check" extended from
+loop invariants to a function contract, which the coordinating session said
+it would take to the owner. Without it the three merge samples stay
+out-of-memory results in the committed form.
+
 #### Draft rule text, second version (open items 1 to 5 and 7)
 
 Draft for the owner, prepared on 2026-12-08 after the owner's decision on the

@@ -9394,6 +9394,60 @@ Verus weakenings detected (new: `model-merge-of-an-overfull-pair`), 7 text
 defects refused. `OPEN` holds three harnesses (internal merge, internal
 steals), which the campaign does not run.
 
+#### Probe: a verified contract of `node::edges` in place of its body, and fixed-case steals
+
+Asked by the coordinating session after the report at `5c903ad`
+(measurement only, nothing adopted). The probe edits (attributes and two
+`cfg(kani)` helpers on `node::edges`, a proof module in `node.rs`, a
+`stub_verified` attribute and fixed fixture words in the harness file) were
+reverted from git afterwards; nothing of them is committed.
+
+The contract, written as `cfg_attr(kani, ...)` attributes on the product
+function:
+
+```text
+requires  from <= 12 && n <= 12 - from && to <= 12 && n <= 12 - to
+modifies  slice_from_raw_parts_mut(edge(dst, to).cast::<usize>(), n)
+ensures   for every j < n: the word at edge(dst, to + j) equals old(the word at edge(src, from + j))
+```
+
+| Run (alone, 15 GB, Kani 0.68, `-Z function-contracts`) | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| `#[kani::proof_for_contract(edges)]` on the real body: two real internal nodes, source and destination the same node or different nodes, `from`, `to`, `n` free | verified | 71 s | 1.7 GB |
+| internal merge with `#[kani::stub_verified(node::edges)]`, write set typed `*mut [Link]` | Kani compiler panic (it needs `kani::Arbitrary` for `NonNull<Leaf>` to havoc the write set); not a result | 6 s | |
+| the same without `-Z stubbing` | refused: `stub_verified` needs the `stubbing` feature | 6 s | |
+| internal merge, verified stub (write set typed as words), every word free, default solver | **timeout** at the 45 minute limit set for the probe; no out-of-memory; 8,276,229 variables, 40,785,351 clauses; two solver calls finished (255 s, 566 s) | 2,700 s | not recorded (killed) |
+| internal merge, verified stub, index 3, left 5, right 5 fixed, default solver | verified (1 of 2 covers; the other is outside the fixed case) | 585 s | 11.0 GB |
+
+Findings. Kani 0.68 accepts the contract on this signature (a generic
+`unsafe fn` over raw node pointers, a `modifies` on a pointer span of symbolic
+length, `old()` over the twelve source words read by a helper) and proves it
+against the real body, including the overlapping same-node case. The
+replacement then removes the copy from the merge harness, but the free-word
+harness still does not finish in 45 minutes, so the copy is not the only
+cost; the fixed case verifies without Kissat. What would sit on the product
+file: three `cfg_attr(kani, ..)` attributes on `edges`, two `cfg(kani)`
+helper functions (the twelve-word read and the comparison loop), a
+`cfg(kani)` proof module, and, in this probe, `edges` made `pub(super)` so
+that the harness in `proofs/` can name it in `stub_verified` (whether a
+private path can be named was not tried). The visibility change is the only
+part that is not `cfg(kani)`-only; a machine-code comparison was not run
+because nothing was kept.
+
+Fixed-case internal steals with Kissat (index 3, left 5, right 5; no
+contract, the real `edges`):
+
+| Harness | Result | Time | Peak RSS (CBMC) |
+| --- | --- | ---: | ---: |
+| `local_steal_left_of_internal_nodes_..` | verified, 2 of 2 covers | 999 s | 7.3 GB |
+| `local_steal_right_of_internal_nodes_..` | verified, 2 of 2 covers | 1,157 s | 7.9 GB |
+
+So the internal steals behave like the internal merge: one fully fixed case
+verifies in 17 to 19 minutes with Kissat, the free-word harness does not.
+The occupancy pairs of a steal are `0 < left <= 11, right < 11` (121) and the
+mirror image, times 11 indices: 1,331 cases per direction at this time, far
+beyond a few hours. No case was generated.
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner

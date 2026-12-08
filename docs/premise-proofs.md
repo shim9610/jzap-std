@@ -8805,3 +8805,26 @@ children with a weaker frame stays not admitted.
   new: it is designed once for every unit that has such rows, drafted with its
   rule text, pins and controls, and reported to the owner; no row gets it
   before the owner confirms the text.
+
+#### `Allocation` as an owner, and contracts over two Vec owners (owner decisions of 2026-12-08)
+
+- **Unit 6, question 2: approved.** `Allocation<C, P>` may be an
+  `instantiated-kani` owner (with rule A local facts where needed) for the
+  fresh-allocation rows of the shared constructors (the unit's groups A, F and
+  V, 33 rows), with the three widenings the unit named, each limited to this
+  owner:
+  1. whole-method harnesses at sized payload types with pointer access (not
+     only zero-sized whole methods and pointer-free sized capacity paths);
+  2. rows outside a function of the owner, in the shared constructor that
+     holds the fresh `Allocation`;
+  3. local facts discharged at `core` callees (`ptr::write`,
+     `copy_nonoverlapping`), not only at product callees.
+
+  The instantiations are listed on every row, and each widening has its pins
+  and a deliberate-defect control. The unit reports the rows moved; a row that
+  needs anything beyond these three stays stated.
+- **Vec, question 1: approved.** `instantiated-kani` may accept a contract
+  whose maintained `requires` is the Vec invariant of two owners
+  (`owner_valid(a, size), owner_valid(b, size)`): the invariant text is
+  compared once per listed owner word, and every row is still in
+  `Vec<T, P, L>` (`append_owner`, `exchanged_owners`, 9 rows).

@@ -8693,3 +8693,16 @@ reported it. The control now mutates the same call at its present text (the
 first argument of `self.used.compare_exchange` in `reserve`: `used` becomes
 `next`). Run alone on a copy: the mutated source compiles and the
 phase/argument binding refuses it.
+
+#### Vec and Box local premises: applied by precedent (2026-12-08)
+
+The unit's questions are in its section on the branch
+`claude/i16-vec-box-local`. Under the precedent rule above:
+
+| Item | Applied | Precedent |
+| --- | --- | --- |
+| Question 2: a Vec contract whose `requires` is exactly the Vec invariant plus `call_requires` of its callbacks (`initialized_operation`, `complete_splice`, and `retained_loop`, `dedup_loop` after they are restated to the full invariant; rows outside `Vec<T, P, L>` are split off and stay stated) | may be `instantiated-kani` | the rule text "exactly the owner invariant (plus `call_requires`)" and `buffer_collect` (unit 1, step 9) |
+| The literal of the `pub unsafe fn Vec::from_raw_parts` (`raw_parts_owner`, 6 rows) | `trust-boundary`, item `public-unsafe-caller`, with the `# Safety` clause pinned | `string_raw_parts_caller` (2026-11-29) |
+
+Not decided, not applied: question 1 (a contract over two Vec owners) and
+question 3 (a row bound to a `kani:` harness contract as `instantiated-kani`).

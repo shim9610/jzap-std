@@ -11477,8 +11477,9 @@ method only if it holds for the hash types.
 Authority: "Auto-trait rows: owner decision on the form of (W)" (coordinator
 branch, `baad73c`, option a). Status: (E) and (W) are built and pass for the
 six hash types and for the four types that already have (O); the rule text
-below is a draft for the owner. No row moved. No file under `src/` changed
-(`git diff 336ef86 -- src` is empty).
+below is a draft for the owner. No row moved. This step changed no file
+under `src/`: `git diff baad73c -- src` is empty (the `src/` changes since
+`336ef86` are other units' proof files merged from the coordinator branch).
 
 #### Rule text (draft, awaiting owner confirmation)
 

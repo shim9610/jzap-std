@@ -123,7 +123,7 @@ PHASES = {('src/budget.rs', '&P', 'budget'): ['{P::budget(self)}'],
  ('src/shared.rs', 'Weak<T,C,P>', 'try_upgrade'): ['{letSome(ptr)=self.ptrelse{returnOk(None);};let(strong,weak)=unsafe{counts(ptr)};if!strong.upgrade(weak)?{returnOk(None);}Ok(Some(Strong{ptr,marker:PhantomData,}))}'],
  ('src/shared.rs', 'Weak<T,C,P>', 'weak_count'): ['{letSome(ptr)=self.ptrelse{return0;};let(s,w)=unsafe{counts(ptr)};ifs.live_count(w)==0{return0;}w.external_weaks()}'],
  ('src/shared.rs', 'WeakRelease<T,C,P>', 'drop'): ['{unsafe{if!counts(self.0).1.release_weak(){return;}letpolicy=ManuallyDrop::take(&mut(*self.0.as_ptr()).policy);letbytes=ifpolicy.budget().is_metered(){count::retired_bytes(counts(self.0).0.load())}else{0};drop(alloc::boxed::Box::from_raw(self.0.as_ptr()as*mutControl<C,P,ManuallyDrop<T>>));policy.budget().release(bytes,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new());}}'],
- ('src/shared/convert.rs', '', 'control_from_value'): ['{letoriginal=(core::ptr::from_ref(source)as*mutControl<C,P,T>).with_addr(base.as_ptr().addr()^1);letmutresult=original;unsafe{core::ptr::addr_of_mut!(result).cast::<*mutu8>().write(base.as_ptr());}ifresult.addr()!=base.as_ptr().addr()||!core::ptr::eq(result.with_addr(original.addr()),original){returnErr(Error::Layout);}NonNull::new(result).ok_or(Error::Layout)}'],
+ ('src/shared/convert.rs', '', 'control_from_value'): ['{letoriginal=(core::ptr::from_ref(source)as*mutControl<C,P,T>).with_addr(base.as_ptr().addr()^1);letmutresult=original;unsafe{core::ptr::addr_of_mut!(result).cast::<*mutu8>().write(base.as_ptr());}ifresult.addr()!=base.as_ptr().addr(){returnErr(Error::Layout);}letSome(words)=core::mem::size_of::<*mutControl<C,P,T>>().checked_div(core::mem::size_of::<usize>())else{returnErr(Error::Layout);};letnew=core::ptr::addr_of!(result).cast::<usize>();letold=core::ptr::addr_of!(original).cast::<usize>();foriin1..words{ifunsafe{new.add(i).read()!=old.add(i).read()}{returnErr(Error::Layout);}}NonNull::new(result).ok_or(Error::Layout)}'],
  ('src/shared/convert.rs', 'Pinned<T,C>', 'try_default'): ['{Strong::try_pin_init_in(Unmetered,T::try_default_into).map_err(|e|matche{InitError::Storage(e)|InitError::Initialize(e)=>e,})}'],
  ('src/shared/convert.rs', 'Strong<T,C,P>', 'source'): ['{self.as_ref().source()}'],
  ('src/shared/convert.rs', 'Strong<T,C,P>', 'try_from_box_in'): ['{letpolicy=matchcrate::boxed::Box::policy(&value).try_clone(){Ok(policy)=>policy,Err(error)=>{returnErr(Rejected{value,error});}};Self::try_from_box_with(value,policy)}'],
@@ -377,7 +377,7 @@ def check(root=ROOT, state_rows=None):
     files=['src/shared.rs',*sorted(str(p.relative_to(root)) for p in (root/'src/shared').glob('*.rs') if not p.name.endswith('proofs.rs'))]
     unsafe=json.loads(subprocess.check_output([str(scanner('unsafe_sites')),*files],cwd=root,text=True))
     blocks=[r for r in unsafe if r['kind']in('unsafe_block','macro_unsafe_block')]
-    assert len(blocks)==98
+    assert len(blocks)==99
     macro_signatures=[(r['file'],r['function'],compact(r['expression'])) for r in unsafe if r['kind']=='macro_unsafe_fn']
     assert macro_signatures==[('src/shared/value.rs','native_shape','fncontrol<C:Counter,P:SharedPolicy>(&self,base:NonNull<u8>)->NonNull<Control<C,P,Self>>'),('src/shared/value.rs','native_shape','fnclone_into(&self,dst:*mutSelf)->Result<(),Error>')], 'unbound macro unsafe signature'
     signatures=[r for r in unsafe if r['kind']=='unsafe_fn'];assert len(signatures)==23

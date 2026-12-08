@@ -16,7 +16,7 @@ from verify_edit_loops import block
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'target/verification/unsafe-inventory'
-EXPECTED={'G01':13,'G02':20,'G03':17,'G04':34,'G05':31,'G06':10,'G07':20,'G08':4,'G09':22,'G10':3,'G11':5,'G12':1,'G13':0,'G14':14,'G15':98,'G16':131,'G17':72,'G18':42,'G19':57,'G20':13}
+EXPECTED={'G01':13,'G02':20,'G03':17,'G04':34,'G05':31,'G06':10,'G07':20,'G08':4,'G09':22,'G10':3,'G11':5,'G12':1,'G13':0,'G14':14,'G15':99,'G16':131,'G17':72,'G18':42,'G19':57,'G20':13}
 
 
 def group(row):
@@ -86,7 +86,7 @@ def main():
         assert row['kind'] in ('unsafe_block','macro_unsafe_block','unsafe_fn','macro_unsafe_fn','unsafe_impl','metadata_write','metadata_init'),('unsupported unsafe syntax',row)
         row['group']=group(row)
     blocks=Counter(row['group'] for row in rows if row['kind'] in ('unsafe_block','macro_unsafe_block'))
-    assert {k:blocks[k] for k in EXPECTED}==EXPECTED and sum(blocks.values())==607,blocks
+    assert {k:blocks[k] for k in EXPECTED}==EXPECTED and sum(blocks.values())==608,blocks
     assert sum(row['kind']=='unsafe_fn' for row in rows)==117
     assert sum(row['kind']=='macro_unsafe_fn' for row in rows)==2
     assert sum(row['kind']=='unsafe_impl' for row in rows)==42
@@ -112,8 +112,10 @@ def main():
     # 172 at the initial snapshot; +5 LedgerCell forwarding bodies (03819df:
     # new, get, set and the two Debug bodies); +9 at 5b1e87a: 7 LedgerAtomic
     # bodies (two new, load, compare_exchange, fetch_sub, two Debug) and the two
-    # concurrent Drop models. The bodies themselves are pinned in PHASES.
-    assert len(shared_bindings())==186
+    # concurrent Drop models. The bodies themselves are pinned in PHASES. +1 at
+    # the approved control_from_value metadata-word check (owner approval of
+    # 2026-12-08): its word read is one more unsafe block.
+    assert len(shared_bindings())==187
     from btree_bindings import check as btree_bindings
     _,btree_sites=btree_bindings()
     # Canonical borrowed construction adds one unsafe boundary and its two
@@ -136,7 +138,7 @@ def main():
         macro_expansion=dict(command=command,markers=markers,blocks=len(gaps),test='macro_expansions_preserve_field_pin_and_call_ownership'),
         scope='Complete source census and expansion-to-test routing; not a per-site formal or dynamic coverage certificate.')
     (OUT/'summary.json').write_text(json.dumps(report,indent=2)+'\n')
-    print('607 blocks, 117 ordinary + 2 macro unsafe signatures and 42 impls routed; String/shared/BTreeMap/HashMap have separate source-connected certificates.')
+    print('608 blocks, 117 ordinary + 2 macro unsafe signatures and 42 impls routed; String/shared/BTreeMap/HashMap have separate source-connected certificates.')
 
 
 if __name__=='__main__':main()

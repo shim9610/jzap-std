@@ -1757,7 +1757,10 @@ class LedgerBasisTests(unittest.TestCase):
         stays=dict(file='src/boxed.rs',context='Box < T , P >',function='drop')
         self.assertEqual(ps.disposition('allocation_credit',base,None,create),ps.OWNERSHIP)
         self.assertEqual(ps.disposition('reallocation_credit',base,None,consume),ps.OWNERSHIP)
-        self.assertEqual(ps.disposition('transferred_credit',base,None,stays),ps.STATED_NOT_PROVED)
+        # Box::drop consumes an existing Box: +trust with the closed group (2026-12-08),
+        # stated without a Strong::try_from_box_with harness.
+        self.assertEqual(ps.disposition('transferred_credit',base,None,stays),ps.OWNERSHIP_TRUST)
+        self.assertEqual(ps.disposition('transferred_credit',base-{'kani:'+cc.H+cc.STRONG_FROM_BOX[0]},None,stays),ps.STATED_NOT_PROVED)
         self.assertEqual(ps.disposition('allocation_credit',base,None,dict(create,file='src/vec.rs')),ps.STATED_NOT_PROVED)
         # Each required fact, when missing, leaves the row stated.
         others={'kani:'+h for h in cc.harness_names()}-{'kani:'+cc.H+h for h in cc.NEW}
@@ -1765,17 +1768,24 @@ class LedgerBasisTests(unittest.TestCase):
             self.assertEqual(ps.disposition('allocation_credit',base-{fact},None,create),ps.STATED_NOT_PROVED,fact)
         # A consume row needs its owner closed: one harness of a Buffer site missing.
         self.assertEqual(ps.disposition('reallocation_credit',base-{'kani:'+cc.H+cc.BUFFER[0]},None,consume),ps.STATED_NOT_PROVED)
-        # The Box owner is not closed (open and excluded sites).
-        self.assertFalse(cc.closed('Box',base));self.assertTrue(cc.closed('Buffer',base))
+        # Since the Strong::try_from_box_with harnesses (owner approval of 2026-12-08)
+        # every group site is harness or trust, so the Box owner is closed with every
+        # harness verified, and open again without one of the Strong harnesses.
+        strong={'kani:'+cc.H+x for x in cc.STRONG_FROM_BOX}
+        self.assertTrue(cc.closed('Box',base));self.assertTrue(cc.closed('Buffer',base))
+        for x in strong:self.assertFalse(cc.closed('Box',base-{x}),x)
         # The Vec step: the std adoption creates its charge and gets the basis; every
-        # other Vec row consumes an existing Vec, whose owner is not closed
-        # (open from_boxed_slice and String/VecDeque sites; from_raw_parts is a trust site).
+        # other Vec row consumes an existing Vec, whose owner is closed with the group
+        # (from_raw_parts is a trust site), so it is pinned-ownership-induction+trust.
         adopt=dict(file='src/vec/ownership.rs',context='Vec < T , P , L >',function='try_from_std_in')
         self.assertEqual(ps.disposition('allocation_credit',base,None,adopt),ps.OWNERSHIP)
         self.assertEqual(ps.disposition('allocation_credit',base-{'kani:'+cc.VEC_STD[1]},None,adopt),ps.STATED_NOT_PROVED)
         for function in ('resize_storage','drop','into_std','into_raw_parts','try_into_boxed_slice'):
-            self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/vec.rs' if function in ('resize_storage','drop') else 'src/vec/ownership.rs',context='Vec < T , P , L >',function=function)),ps.STATED_NOT_PROVED,function)
-        self.assertFalse(cc.closed('Vec',base));self.assertFalse(cc.closed('Allocation',base))
+            row=dict(file='src/vec.rs' if function in ('resize_storage','drop') else 'src/vec/ownership.rs',context='Vec < T , P , L >',function=function)
+            self.assertEqual(ps.disposition('transferred_credit',base,None,row),ps.OWNERSHIP_TRUST,function)
+            self.assertEqual(ps.disposition('transferred_credit',base-strong,None,row),ps.STATED_NOT_PROVED,function)
+        self.assertTrue(cc.closed('Vec',base));self.assertTrue(cc.closed('Allocation',base))
+        self.assertFalse(cc.closed('Vec',base-strong));self.assertFalse(cc.closed('Allocation',base-strong))
         # Trust sites (owner rule of 2026-12-01) and the joint group (course correction of
         # 2026-12-01): Box, IntoIter, AllocationGuard, CallRelease, Vec and Allocation close
         # together, and only with Buffer closed; the public unsafe constructors count as the
@@ -1786,25 +1796,30 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(cc.trusted('Box'),cc.trusted('Vec'))
         self.assertEqual(cc.trusted('Buffer'),[])
         # Step 5: the consuming Box functions and the cross-owner Box/Vec sites have harnesses,
-        # and so have the four macro bodies, but the group stays open (the Strong release
-        # and two VecDeque creations), so their rows stay stated. Since 2026-12-06 the
-        # VecDeque exchange is harnessed (unrolled); the Strong release keeps the group open.
+        # and so have the four macro bodies. Since 2026-12-06 the VecDeque exchange is
+        # harnessed (unrolled), and since 2026-12-08 the Strong release: no group site is
+        # open or excluded, so the consume rows are pinned-ownership-induction+trust, and
+        # stated again without a Strong harness.
         for function in ('into_inner','take','into_raw_parts'):
-            self.assertEqual(ps.disposition('transferred_credit',base,None,dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)),ps.STATED_NOT_PROVED,function)
-        self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0] in cc.GROUP and e['disposition'] in ('open','excluded')),
-                         ['try_from_box_with'])
+            row=dict(file='src/boxed/owned.rs',context='Box < T , P >',function=function)
+            self.assertEqual(ps.disposition('transferred_credit',base,None,row),ps.OWNERSHIP_TRUST,function)
+            self.assertEqual(ps.disposition('transferred_credit',base-strong,None,row),ps.STATED_NOT_PROVED,function)
+        self.assertEqual(sorted(k[4] for k,e in cc.SITES.items() if k[0] in cc.GROUP and e['disposition'] in ('open','excluded')),[])
+        key=('Box','extract','src/shared/convert.rs','Strong','try_from_box_with','crate::boxed::Box::into_raw_parts',1)
+        self.assertEqual(cc.SITES[key],cc.h(*cc.STRONG_FROM_BOX))
         for k,e in cc.SITES.items():
             if k[1]=='macro':self.assertEqual(e['disposition'],'harness',k)
-        for owner in cc.GROUP:self.assertFalse(cc.closed(owner,base),owner)
+        for owner in cc.GROUP:self.assertTrue(cc.closed(owner,base),owner)
+        for owner in cc.GROUP:self.assertFalse(cc.closed(owner,base-strong),owner)
         self.assertEqual(sorted(c['name'] for c in cc.closure_controls()),
                          ['group-with-external-creation-open','group-without-a-buffer-harness','group-without-a-deque-harness',
                           'group-without-one-intra-group-harness','group-without-the-box-drop-harness'])
         saved=dict(cc.SITES)
         try:
-            # The open group sites except the Strong release taken as harnessed: still open.
-            for k,e in saved.items():
-                if k[0] in cc.GROUP and e['disposition']=='open' and k[4]!='try_from_box_with':cc.SITES[k]=cc.h(*cc.NEW)
+            # The Strong release open again: the group is open.
+            cc.SITES[key]=cc.d('open','what-if: the Strong release open')
             self.assertFalse(cc.closed('Box',base))
+            cc.SITES[key]=saved[key]
             for k,e in saved.items():
                 if k[0] in cc.GROUP and e['disposition'] in ('open','excluded'):cc.SITES[k]=cc.h(*cc.NEW)
             for owner in cc.GROUP:self.assertTrue(cc.closed(owner,base),owner)
@@ -1872,8 +1887,13 @@ class LedgerBasisTests(unittest.TestCase):
                 dict(file='src/boxed/pinned.rs',context='Pinned < T >',function='from_std')]
         release=dict(file='src/vec.rs',context="Allocation < '_ >",function='drop')
         self.assertEqual(cc.CHARGE_ROWS[('src/vec.rs','Allocation','drop')],('consume','Allocation',cc.VEC_DROP))
-        for row in pinned+[release]:
-            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,row),ps.STATED_NOT_PROVED,row)
+        # Since 2026-12-08 the group is closed on this tree; without a Strong harness it is open.
+        strong={'kani:'+cc.H+x for x in cc.STRONG_FROM_BOX}
+        for row in pinned:
+            self.assertEqual(ps.disposition('transferred_credit',base|marks,None,row),ps.OWNERSHIP_TRUST,row)
+            self.assertEqual(ps.disposition('transferred_credit',(base|marks)-strong,None,row),ps.STATED_NOT_PROVED,row)
+        self.assertEqual(ps.disposition('released_credit',base|marks,None,release),ps.OWNERSHIP_TRUST)
+        self.assertEqual(ps.disposition('released_credit',(base|marks)-strong,None,release),ps.STATED_NOT_PROVED)
         # Wrong keys: the VecDeque's own Allocation, another function of the struct, another file.
         wrong=[dict(release,file='src/deque.rs'),dict(release,function='new'),dict(release,file='src/vec/ownership.rs'),
                dict(release,context="AllocationGuard < '_ >"),dict(pinned[0],context='Vec < T , P , L >')]
@@ -1939,7 +1959,8 @@ class LedgerBasisTests(unittest.TestCase):
                           'unwinding-checks-off','unwinding-checks-off-in-cargo-toml'])
         with tempfile.TemporaryDirectory() as tmp:result=cc.report(ROOT,Path(tmp))
         self.assertEqual(result['unrolled'],[dict(key=list(key),harnesses=[name],basis=cc.UNROLLED_BASIS)])
-        self.assertEqual([b['key'][4] for b in result['group']['blocking']],['try_from_box_with'])
+        self.assertEqual(result['group']['blocking'],[])
+        self.assertTrue(result['group']['statically_closed'])
         text=(ROOT/'scripts/verify_budget_native.py').read_text()
         self.assertIn("name, harness = 'unrolled-unwind-too-small', charge_closure.DQ_EXCHANGE[0]",text)
 
@@ -1952,7 +1973,8 @@ class LedgerBasisTests(unittest.TestCase):
                          ['constructor-body-changed','deque-new-charge-field-writer','deque-storage-word-borrowed',
                           'harness-assumes','ledger-writer-outside-verified',
                           'macro-body-changed','macro-harness-removed','macro-harness-without-expansion','new-charge-field-writer',
-                          'safety-doc-without-charge','shared-key-body-changed','std-harness-ungated','trust-site-not-public-unsafe',
+                          'safety-doc-without-charge','shared-key-body-changed','std-harness-ungated','strong-from-box-release-changed',
+                          'trust-site-not-public-unsafe',
                           'unrolled-harness-bound-changed','unrolled-harness-unmarked','unrolled-mark-on-another-harness',
                           'vec-harness-assumes','vec-new-charge-field-writer','vec-storage-word-borrowed'])
         text=(ROOT/'scripts/verify_budget_native.py').read_text()
@@ -1960,6 +1982,7 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertEqual(sorted(cc.CONTROLS),['box-call-release-other-bytes','box-into-inner-release-other-bytes','box-into-iter-release-other-policy',
                                               'charge-construct-other-accounting','charge-release-other-bytes','charge-release-other-policy',
                                               'deque-reallocate-other-bytes','deque-release-other-bytes','deque-release-other-policy',
+                                              'strong-from-box-release-other-bytes','strong-from-box-release-other-policy',
                                               'vec-construct-other-accounting','vec-reallocate-other-bytes','vec-release-other-bytes','vec-release-other-policy'])
 
     def test_ghost_constructor_in_unsafe_block_only_as_cfg_argument(self):

@@ -8706,3 +8706,30 @@ The unit's questions are in its section on the branch
 
 Not decided, not applied: question 1 (a contract over two Vec owners) and
 question 3 (a row bound to a `kani:` harness contract as `instantiated-kani`).
+
+#### Merge of the VecDeque local premises: coordinator verification (2026-12-08)
+
+The unit branch `claude/i16-deque-local` at `003a63c` was merged in `fd9c513`
+(labelled WIP). Run by the coordinator on the merged tree, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass, complete |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/test_verify.py` | 99 tests OK |
+| `python3 scripts/charge_closure.py --controls` | pass; 20 scanner, 5 group closure and 7 trust row controls refused |
+| certificate recount (local, as in the earlier subsections; the fresh `vec-deque` summary, the other summaries reused) | below |
+
+Not run on the merged tree: `scripts/source_certificate.py`, `cargo test`,
+clippy, Miri (the merge changed no Rust file).
+
+| Disposition | Before the merge | After |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 125 | 131 |
+| `instantiated-kani+local` | 39 | 79 |
+| `premise-stated-not-proved` | 853 | 807 |
+| total | 1,197 | 1,197 |
+
+The unit's guard-modelling entry callers (rule A with no local fact) were
+accepted under the precedent rule: the precedent is `heap_sorted_caller`
+(unit 7).

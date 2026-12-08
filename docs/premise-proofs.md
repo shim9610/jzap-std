@@ -11319,3 +11319,32 @@ Scope: only the listed library callers and macros; a new caller or macro
 fails the check until it has its own pin and harness. The rows report the
 instantiations of those harnesses. Conditions 1 to 5 of `699434f` and the
 decision on question A (`07fe4e4`) are unchanged.
+
+#### Auto-trait rows: owner decision on the form of (W) (2026-12-08)
+
+The hash unit stopped at condition (W) of the auto-trait direction
+(`6860804` item 1): a source-text scanner cannot resolve the receiver of
+many method calls (closure parameters, iterator adapters, calls through a
+generic bound), so its findings depend on approximations the rule would have
+to trust. Options put to the owner: (a) a (W) checker over the compiler's MIR
+text of the pinned nightly toolchain Kani already uses, with callees resolved
+and every local typed; (b) the source-text scanner with a pinned reviewed list
+of unresolved sites; (c) leave (W) stated. The owner's answer, in the owner's
+words: "가" (option a).
+
+Scope and conditions:
+
+- (W) is checked on MIR text produced by the pinned toolchain from the
+  unchanged product source; the toolchain version and flags are recorded with
+  each run. No product file changes.
+- Taint starts at every method that takes `&self` of the impl's type and
+  follows only pointer- and reference-typed values; a write through a value
+  derived from the type's raw pointer field fails the check. Calls are
+  followed by their resolved callee; an unresolvable call (a dynamic or
+  external callee that can receive such a value) fails the check rather than
+  being assumed safe.
+- Product-defect controls: a deliberate `&self` write through the pointer in
+  a scratch copy must be detected, directly and through a helper call.
+- Rows still close only with (E), (O) and (W) together. Hash rows need (O),
+  which waits on the hash table's own decisions; types that already have an
+  owner closure or ownership induction may close first.

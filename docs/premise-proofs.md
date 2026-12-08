@@ -9448,6 +9448,48 @@ The occupancy pairs of a steal are `0 < left <= 11, right < 11` (121) and the
 mirror image, times 11 indices: 1,331 cases per direction at this time, far
 beyond a few hours. No case was generated.
 
+#### Probe: two verified contracts (`edges` and `fix`) composed
+
+Asked by the coordinating session after the report at `09c5ba6`
+(measurement only; probe edits reverted from git, nothing committed). `fix`
+got a contract beside the one of `edges`:
+
+```text
+requires  from <= to && to <= 11
+modifies  for each of the twelve slots: the parent word and the index word of the child in that slot
+          (of the child at `from` when the slot is outside from..=to), and the edge words from..=to
+ensures   every child in from..=to has parent == node and index == its slot; the edge words are unchanged
+```
+
+The edge words are in the write set because `fix` calls `set_child`, which
+rewrites each edge with the value it holds; the first contract without them
+failed its proof ("Check that *dst is assignable"). The validity of the
+children is not in the `requires`; the proof harness supplies twelve valid
+child headers.
+
+| Run (alone, 15 GB, `-Z function-contracts -Z stubbing`) | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| `proof_for_contract(edges)`, private path, helpers private | verified | 68 s | 1.7 GB |
+| `proof_for_contract(fix)`, first contract (no edge words in the write set) | failed: the edge write is outside the write set | 148 s | 2.3 GB |
+| `proof_for_contract(fix)`, contract above | verified | 177 s | 2.6 GB |
+| internal merge with `stub_verified(node::edges)` and `stub_verified(node::fix)`, every word free, default solver | out of memory | 109 s | 13.6 GB |
+| the same, occupancies 5 and 5 fixed, index free, default solver | out of memory | 109 s | 13.6 GB |
+| the same, occupancies fixed, index free, `--solver kissat` | timeout at the 45 minute limit; no out-of-memory; eight solver calls finished | 2,700 s | not recorded (killed) |
+
+Findings. `stub_verified` can name the private functions `node::edges` and
+`node::fix` from the harness module under `proofs/`; no `pub(super)` is
+needed, so everything on the product file would be `cfg(kani)` items and
+`cfg_attr(kani, ..)` attributes. Composing the two contracts does not help:
+with `fix` replaced as well, the free-word harness runs out of memory where
+the `edges`-only replacement ran into the time limit, and the "index free,
+occupancies fixed" form is negative with both solvers. Per the limits set for
+the probe, the steals were not run this way and the remove-one isolation of
+the remaining callees was not started (it applies when a harness "does not
+finish"; here the replacement itself made memory worse, which points at the
+cost of the `fix` replacement: 24 write targets reached through pointers
+read from the node, not at a remaining callee. That reading is not
+confirmed by a measurement).
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner

@@ -8694,6 +8694,10 @@ first argument of `self.used.compare_exchange` in `reserve`: `used` becomes
 `next`). Run alone on a copy: the mutated source compiles and the
 phase/argument binding refuses it.
 
+The full `python3 scripts/verify_shared.py --mutations` was then run on the
+tree of `9065ae2`: exit 0, every control detected, including
+`budget-compare` (187 bindings; without `--kani`).
+
 #### Vec and Box local premises: applied by precedent (2026-12-08)
 
 The unit's questions are in its section on the branch
@@ -8755,6 +8759,36 @@ the basis (option d). The remaining insert work (model theorems for the
 `commit_insert` row premises, projecting the other callers of `node::insert`)
 proceeds; no row changes its disposition before the owner confirms the rule
 text.
+
+#### Two trust items approved (owner decisions of 2026-12-08)
+
+- **VecDeque, `try_from_std_in` (1 row, the unit's question 4): approved.**
+  The row `deque_raw_parts_caller` may be `trust-boundary` under the item
+  "a value handed over by `std`": the pointer, length and capacity are the
+  words `std::collections::VecDeque` returns. The function text is pinned, in
+  the pattern of the other trust-boundary rows.
+- **Hash table, entropy source (7 rows, the unit's question 4): approved.**
+  The fixed trust list gets the item "the operating system and C library calls
+  of the entropy source behave as documented". The 7 rows of
+  `src/collections/hash_map` entropy code are rebound from
+  `hash_layout_ranges` to a contract of their own with exactly that item, with
+  the call texts pinned and a deliberate-defect control.
+
+Each unit adds the item to the "Trust boundary" section and to
+`premise_status.TRUST_BOUNDARY_ITEMS` with these words, and reports the rows
+moved.
+
+#### Unit 3: the exhaustive case split may use more than one bounded word (coordinator, reported to the owner, 2026-12-08)
+
+A merge harness with the separator index fixed still ran out of memory (unit
+3's report at `6403739`). The admitted form "exhaustive case split of a local
+step" may split over several bounded words together (here the separator index
+and the two occupancies), under the same three conditions: the words and
+their full joint range are stated in the statement file and checked exactly,
+each case assumes only its case values beside the pinned assumptions, and a
+missing case is refused by a control. The case list is generated, not written
+by hand, and the checker compares it with the generated range. Pooling the
+children with a weaker frame stays not admitted.
 
 ## Unit 3: B-tree
 

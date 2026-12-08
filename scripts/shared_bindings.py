@@ -276,17 +276,16 @@ CALLERS={
  'shared_raw_increment_caller':['representation_caller(h)'],
  'shared_raw_decrement_caller':['representation_caller(h)'],
  # Issue #16 unit 6, question 4 (applied by precedent): the counter kernels that hold for every word.
- 'shared_count_read_caller':['word<=crate::shared::count::MAX_COUNT','crate::shared::count::RETIRED|1'],
- 'shared_observed_word_caller':['word<=crate::shared::count::MAX_COUNT'],
+ 'shared_count_read_caller':['word<=crate::shared::count::MAX_COUNT'],
  'shared_take_last_caller':['old!=1','Some(0)'],
  'shared_unique_caller':['strong==1&&weak==1'],
- 'shared_publish_caller':['weak&!flag','crate::shared::count::RETIRED'],
+ 'shared_publish_caller':['1'],
  # Question 5 (applied by precedent): NonNull::new_unchecked of a pointer read from a NonNull.
  'shared_non_null_caller':['address'],
 }
-# Question 4: (counter, method) -> the contract without a requires. Both counters.
+# Question 4: LocalCount method -> the contract without a requires.
 TOTAL_KERNELS={**{m:'shared_count_read_caller' for m in('load','new','initial_weak','live_count','external_weaks')},
- 'observed_live_word':'shared_observed_word_caller','take_last':'shared_take_last_caller','unique':'shared_unique_caller','publish':'shared_publish_caller'}
+ 'take_last':'shared_take_last_caller','unique':'shared_unique_caller','publish':'shared_publish_caller'}
 # Question 5: (file, function, block) -> the statement in the same function (or macro) that reads
 # the operand out of a NonNull. Blocks that also call from_raw are not listed.
 NON_NULL_ROWS={
@@ -311,7 +310,8 @@ def maintained_caller(row):
     if row['kind']=='body':
         if file=='src/budget/concurrent.rs' and ctx=='ConcurrentMemoryBudget' and fn=='reserve':return 'concurrent_admit'
         if file!='src/shared/count.rs':return None
-        if ctx in('LocalCount','AtomicCount') and fn in TOTAL_KERNELS:return TOTAL_KERNELS[fn]
+        # LocalCount only: the AtomicCount rows stay stated (owner decision on question 3, 2026-12-08).
+        if ctx=='LocalCount' and fn in TOTAL_KERNELS:return TOTAL_KERNELS[fn]
         # The three numeric kernels carry their own contracts on the product source.
         if ctx=='' and fn in('admitted_count','retired_state','retired_bytes'):return 'direct:shared-numeric'
         if fn in('retire',):return 'shared_source_retirement'

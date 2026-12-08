@@ -385,37 +385,20 @@ fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)
 {
     representation_caller(h)
 }
-// Counter kernels that hold for every machine word (issue #16 unit 6, question
-// 4, applied by precedent on 2026-12-08): no `requires`. Each restates the
-// pinned body (shared_bindings.PHASES) over an arbitrary loaded word.
-// load, new, initial_weak, live_count and external_weaks of both counters.
-fn shared_count_read_caller(word:usize,retired:bool)->(out:(usize,usize,usize))
+// LocalCount kernels that hold for every machine word (issue #16 unit 6,
+// question 4, applied by precedent on 2026-12-08): no `requires`. Each restates
+// the pinned body (shared_bindings.PHASES) over an arbitrary loaded word. The
+// AtomicCount bodies are not modeled here: they stay stated (question 3).
+// LocalCount::load, new, initial_weak, live_count and external_weaks.
+fn shared_count_read_caller(word:usize)->(out:(usize,usize,usize))
     ensures out.0<=crate::shared::count::MAX_COUNT,out.0==word || out.0==0,
-        out.1<=word,!retired ==> out.2==1,
+        out.1<=word,out.2==1,
 {
     let live=if word<=crate::shared::count::MAX_COUNT {word} else {0};
     let external=if word==usize::MAX || word==0 {0} else {(word-1) as usize};
-    let initial=if retired {crate::shared::count::RETIRED|1} else {1};
-    (live,external,initial)
+    (live,external,1)
 }
-// AtomicCount::observed_live_word: the classification of one observed word.
-fn shared_observed_word_caller(word:usize,flagged:bool)->(out:Option<usize>)
-    ensures match out {
-        Some(live) => live==word && word!=0,
-        None => word==0 || (word>crate::shared::count::MAX_COUNT && flagged),
-    },
-{
-    if word==0 {
-        None
-    } else if word<=crate::shared::count::MAX_COUNT {
-        Some(word)
-    } else if flagged {
-        None
-    } else {
-        Some(word)
-    }
-}
-// take_last of both counters: only the word 1 is taken, and it becomes 0.
+// LocalCount::take_last: only the word 1 is taken, and it becomes 0.
 fn shared_take_last_caller(old:usize)->(out:Option<usize>)
     ensures match out {
         Some(next) => old==1 && next==0,
@@ -427,24 +410,17 @@ fn shared_take_last_caller(old:usize)->(out:Option<usize>)
     }
     Some(0)
 }
-// unique of both counters: exactly one strong and one weak credit.
+// LocalCount::unique: exactly one strong and one weak credit.
 fn shared_unique_caller(strong:usize,weak:usize)->(out:bool)
     ensures out==(strong==1 && weak==1),
 {
     strong==1 && weak==1
 }
-// publish of both counters: the strong word becomes 1; the atomic form clears
-// the retirement flag of the weak word and no credit bit.
-fn shared_publish_caller(weak:usize)->(out:(usize,usize))
-    ensures out.0==1,out.1<=weak,
+// LocalCount::publish: the strong word becomes 1, whatever it was.
+fn shared_publish_caller(old:usize)->(out:usize)
+    ensures out==1,
 {
-    let flag=crate::shared::count::RETIRED;
-    let cleared=weak & !flag;
-    proof {
-        assert(cleared<=weak) by(bit_vector)
-            requires cleared==weak & !flag;
-    }
-    (1,cleared)
+    1
 }
 // `NonNull::new_unchecked` of a pointer that was read out of a `NonNull` and
 // cast (issue #16 unit 6, question 5, applied by precedent on 2026-12-08): the

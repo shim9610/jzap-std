@@ -710,8 +710,11 @@ above and is not a basis for any contract.
 A contract whose every row rests only on one of these items has the basis
 `trust-boundary` (approved on 2026-11-26), recorded in `premise_status.py`
 (`TRUST_BOUNDARY_ITEMS` is this list; `TRUST_BOUNDARY` maps a contract to one
-item). One contract has it: `string_raw_parts_caller` (unit 9, item "public unsafe caller"), checked by
-`premise_status.check_trusted`.
+item). Four contracts have it, checked by `premise_status.check_trusted`:
+`string_raw_parts_caller` (unit 9, item "public unsafe caller"),
+`shared_raw_increment_caller` and `shared_raw_decrement_caller` (unit 6, the
+same item) and `shared_non_null_caller` (unit 6, item "the compiler, `core` and
+`alloc` behave as documented": a `NonNull` is not null).
 
 ## Supplementary evidence
 
@@ -754,7 +757,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
-| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Question 2 (`Allocation` as an owner: the payload and extent rows) is not decided |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -8847,7 +8850,7 @@ differ from `336ef86`.
 | Item | Rows | New disposition | Precedent | Instantiation |
 | --- | ---: | --- | --- | --- |
 | Question 6 and 7: rows whose premise is the credit and the header storage | 32 | `pinned-credit-induction+trust` | `pinned-ownership-induction+trust` (owner rule of 2026-12-01) for the `from_raw` promise; `instantiated-kani` listing `T = ()` for the rows generic in `C` | 24 rows: `C = LocalCount` (Rc), Arc not covered; 8 rows: Rc code only. Harness payloads `u64`, `[u64]` of length 2, `str`, `dyn Any`; `Unmetered` and `Budget::Limited` |
-| Question 4: counter bodies that hold for every word | 17 | solver-and-source-connected (`no-premise`) | the no-premise contracts (`empty_owner`, `shared_increment_caller`) | every `usize` word (Verus), both counters |
+| Question 4: `LocalCount` bodies that hold for every word | 8 | solver-and-source-connected (`no-premise`) | the no-premise contracts (`empty_owner`, `shared_increment_caller`) | every `usize` word (Verus) |
 | Question 5: bare `NonNull::new_unchecked` of a pointer read from a `NonNull` | 8 | `trust-boundary`, item `core-semantics` | the owner's rule that a Rust guarantee is not blocked | none (a type guarantee) |
 | Group U: the two public unsafe count functions | 2 | `trust-boundary`, item `public-unsafe-caller` | `string_raw_parts_caller` (2026-11-29) | none |
 
@@ -8864,18 +8867,19 @@ verified set. The plain form is never granted while the closure rests on the
 two `from_raw` literals. `check_rows` refuses an entry without a bound row and
 pins that `OwnedBudget` holds an `Rc`.
 
-**Question 4.** Five maintained functions without a `requires`
+**Question 4.** Four maintained functions without a `requires`
 (`tools/memory-proof/shared.verus.rs`): `shared_count_read_caller` (`load`,
 `new`, `initial_weak`, `live_count`, `external_weaks`),
-`shared_observed_word_caller`, `shared_take_last_caller`,
-`shared_unique_caller`, `shared_publish_caller`. Each restates the pinned body
-over an arbitrary word and states what it returns. They are restatements: the
-connection to the product body is the text pin of `shared_bindings.PHASES`, as
-for every maintained caller. `shared_bindings.TOTAL_KERNELS` routes the 17
-bodies; `premise_status.check_total_kernels` refuses a `requires` on any of
-the five and a row outside a `LocalCount` or `AtomicCount` method of that
-name. For the atomic bodies the model is one step on one loaded word; it says
-nothing about interleavings (question 3).
+`shared_take_last_caller`, `shared_unique_caller`, `shared_publish_caller`.
+Each restates the pinned `LocalCount` body over an arbitrary word and states
+what it returns. They are restatements: the connection to the product body is
+the text pin of `shared_bindings.PHASES`, as for every maintained caller.
+`shared_bindings.TOTAL_KERNELS` routes the 8 bodies;
+`premise_status.check_total_kernels` refuses a `requires` on any of the four
+and a row outside a `LocalCount` method of that name. A first form of this
+step (`3b6358c`) also routed the 9 `AtomicCount` bodies of the same names and
+`observed_live_word`; after the owner's decision on question 3 they are back
+on their stated contracts, and the model of `observed_live_word` was removed.
 
 **Question 5.** One contract, `shared_non_null_caller`, whose `requires` is the
 one spec `shared_non_null_source(address)` (`address != 0`).
@@ -8932,18 +8936,9 @@ every old disposition is premise-stated-not-proved):
 | `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:155` | `LocalCount::external_weaks` | `solver-and-source-connected` |  |
 | `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:166` | `LocalCount::new` | `solver-and-source-connected` |  |
 | `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:170` | `LocalCount::load` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:266` | `AtomicCount::new` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:270` | `AtomicCount::load` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:347` | `AtomicCount::initial_weak` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:351` | `AtomicCount::live_count` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:356` | `AtomicCount::external_weaks` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_observed_word_caller` | `src/shared/count.rs:232` | `AtomicCount::observed_live_word` | `solver-and-source-connected` |  |
 | `shared_count_credit` | `shared_take_last_caller` | `src/shared/count.rs:190` | `LocalCount::take_last` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_take_last_caller` | `src/shared/count.rs:382` | `AtomicCount::take_last` | `solver-and-source-connected` |  |
 | `shared_count_credit` | `shared_unique_caller` | `src/shared/count.rs:206` | `LocalCount::unique` | `solver-and-source-connected` |  |
-| `shared_count_credit` | `shared_unique_caller` | `src/shared/count.rs:407` | `AtomicCount::unique` | `solver-and-source-connected` |  |
 | `shared_cyclic_publish` | `shared_publish_caller` | `src/shared/count.rs:198` | `LocalCount::publish` | `solver-and-source-connected` |  |
-| `shared_cyclic_publish` | `shared_publish_caller` | `src/shared/count.rs:388` | `AtomicCount::publish` | `solver-and-source-connected` |  |
 | `shared_header_caller` | `shared_non_null_caller` | `src/shared/unsize.rs:33` | `rc_weak_unsize` | `trust-boundary` |  |
 | `shared_header_caller` | `shared_non_null_caller` | `src/shared/unsize.rs:47` | `arc_weak_unsize` | `trust-boundary` |  |
 | `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:41` | `[T]::control` | `trust-boundary` |  |
@@ -8969,7 +8964,8 @@ a bound row. Verus (`verify_shared.py --mutations`), each 464 verified and 1
 error against 465 and 0 for the model: `live_count` returning any word; word 0
 classified live; `take_last` of any word; `unique` ignoring the weak word;
 `publish` storing 2; the `NonNull` caller without its `requires`; the
-`NonNull` spec true for every address.
+`NonNull` spec true for every address (word 0 classified live went with the
+removed model).
 
 **Checks** (this tree, one at a time):
 
@@ -8994,22 +8990,419 @@ of this tree, verified set from the `verify_shared.py --kani` summary and the
 
 | Disposition | `336ef86` | Now |
 | --- | ---: | ---: |
-| solver-and-source-connected | 13 | 30 |
+| solver-and-source-connected | 13 | 21 |
 | `trust-boundary` | 0 | 10 |
 | `pinned-credit-induction+trust` | 0 | 26 |
-| premise-stated-not-proved | 121 | 68 |
+| premise-stated-not-proved | 121 | 77 |
 | total | 134 | 134 |
 
 Under `src/budget*`, 6 of the 16 stated rows moved to
 `pinned-credit-induction+trust` (the `OwnedBudget` forwarding bodies); 10 stay
-stated. By the same 59 rows the certificate would read: stated 853 to 794,
-`trust-boundary` 5 to 15, `pinned-credit-induction+trust` 0 to 32,
-solver-and-source-connected up by 17, total 1,197. The certificate was not run.
+stated. By the same 50 rows, and counting this unit only, the certificate
+would read: stated down by 50, `trust-boundary` up by 10,
+`pinned-credit-induction+trust` 0 to 32, solver-and-source-connected up by 8.
+The certificate was not run, and the merged VecDeque unit changes the same
+totals independently.
 
-**Rows left stated in the unit (68)**: the payload and extent rows that need
+**Rows left stated in the unit (77)**: the payload and extent rows that need
 question 2 (groups A, F and V, the payload rows of L, the two fresh header rows
 of `try_make_mut` and `try_clone_payload_with`); the 7 `shared_source_retirement`
-rows; the atomic bodies of K that are not total (`buffered_clone_strong`,
-`clone_strong`, `release`, `release_weak`, `retire`) and `LocalCount::retire`;
+rows; the 14 `AtomicCount` bodies of K (question 3, below) and `LocalCount::retire`;
 the macro rows of group M except the two weak `NonNull` blocks; the three
 `assume_init` rows less the slice `NonNull` block.
+#### Unit 3 direction: local induction with a checked extension (owner decision of 2026-12-08)
+
+Unit 3 (B-tree) stopped at its design: the tree invariant does not close under
+the approved bases (the unit's section on the branch `claude/i16-btree`). The
+owner chose this direction on 2026-12-08 and told the unit to proceed:
+
+- **A, local step.** Actual-Rust Kani on the real product functions: an
+  operation touches only a node neighbourhood and keeps a node-local condition
+  there, for a symbolic node height.
+- **B, extension.** Verus on a pointer-free recursive tree model: if every
+  operation keeps the local condition, the whole-tree invariant holds for every
+  height.
+- **C, connection.** The statements proved in A are the hypotheses of B, held
+  by pins and deliberate-defect controls. This is a trust boundary of the same
+  kind as the existing projection models with their source connection; it is
+  not a solver proof and is reported as such.
+
+This approves the direction only. The basis has no name and no rule text yet:
+the unit drafts both, and no row changes its disposition until the owner
+confirms the rule text.
+
+#### Unit 6 decisions (owner, 2026-12-08)
+
+Unit 6 (shared ownership) stopped at its design and asked five questions (the
+unit's section on the branch `claude/i16-shared`). Decisions recorded here as
+the owner gives them.
+
+1. **Credit induction for Rc handles: approved.** "A live `Strong`/`Weak`
+   handle holds one credit of its block" may be closed in the manner of
+   `pinned-ownership-induction`: a scanner-pinned inventory of the sites that
+   create and retire handles and call the counter writers, each mapped to an
+   actual-Rust Kani harness (the word delta equals the handle delta, from
+   arbitrary words), trusting move semantics and at-most-once `Drop`. Rc
+   instantiations only; Arc is not covered. It is a basis of its own name, not
+   `pinned-ownership-induction` itself; the unit drafts the rule text, pins and
+   controls in the pattern of `scripts/charge_closure.py`.
+
+#### Precedent rule (owner decision of 2026-12-08)
+
+A question that has the same pattern as a rule the owner already approved is
+applied by that precedent without asking first, and is always reported
+afterwards: the docs record names the precedent and marks the item "applied by
+precedent", and the report to the owner lists every such item. A new kind of
+trust, a new proof form or a wider rule is still asked first.
+
+Applied by precedent to unit 6 (the question numbers are the unit's own):
+
+| Question | Applied | Precedent |
+| --- | --- | --- |
+| 6: rows whose closure needs the `from_raw` caller promise | reported under the `+trust` form of the unit's credit basis, with the credit clause pinned in the `# Safety` text of both `from_raw` functions | `pinned-ownership-induction+trust` (owner rule of 2026-12-01) |
+| 7: rows in functions generic in the counter `C` | may have the basis with the instantiation `C = LocalCount` listed on the row; this says nothing about Arc | `instantiated-kani` lists its instantiations (`T = ()`) |
+| 5: `NonNull::new_unchecked` of a pointer read from a `NonNull` | bound as the Rust guarantee that a `NonNull` is not null (`core-semantics`), with the source expression pinned | the owner's rule that a Rust guarantee is not blocked |
+| 4: counter rows that hold for every word | rebound to contracts without a `requires`; no new trust | the no-premise contracts (`empty_owner` and the like) |
+| the two rows of `try_increment_strong_count` and `decrement_strong_count` | `trust-boundary`, item `public-unsafe-caller`, kept as committed by the unit | `string_raw_parts_caller` (2026-11-29) |
+
+Not decided, not applied: questions 2 (`Allocation` as an owner) and 3 (Arc).
+
+## Unit 4, continued: VecDeque local premises (2026-12-08)
+
+Scope: the 100 binding rows of `scripts/verify_deque.py` (`bindings()`: the
+scanner inventory of `src/deque.rs` and `src/deque/`), all of them
+`premise-stated-not-proved` at `336ef86`. No product file and no proof module
+under `src/` changed: `git diff 336ef86 -- src` is empty, so no machine-code
+comparison was needed. Changed: the maintained model
+`tools/memory-proof/deque.verus.rs`, the binding tables
+`scripts/deque_callers.py`, the checks `scripts/local_acceptance.py`,
+`scripts/premise_status.py`, `scripts/verify_deque.py` and
+`scripts/test_verify.py`.
+
+### Result
+
+| Rows | Before | After |
+| --- | ---: | ---: |
+| `instantiated-kani+local` (rule A) | 0 | 40 |
+| `solver-and-source-connected` (`no-premise`) | 0 | 6 |
+| `premise-stated-not-proved` | 100 | 54 |
+| total | 100 | 100 |
+
+Computed from the binding lists of both trees with
+`premise_status.disposition` and `check_instantiated`, every owner closed and
+the deque model functions and the nine deque Kani harnesses verified (local
+script `target/verification/i16/deque-local/counts.py`). On the certificate
+counts of the previous subsection this is 853 to 807 stated rows;
+`scripts/source_certificate.py` itself was not run.
+
+### Method: entry callers that model the guards
+
+The unit 7 survey left every deque caller stated for two reasons: the storage
+premise was `raw_valid(s)` instead of the rule B text, and the local facts
+(`index < len`, `len > 0`, ...) were conjuncts of the `requires`. Both are
+removed by restating, with no new rule:
+
+- An **entry caller** is a maintained Verus function for one product function
+  that is entered with an owner. Its `requires` is exactly the accepted text of
+  the closed VecDeque invariant and the pairing:
+  `len<=cap<=limit, byte_valid(cap,size), ring_head(head,cap,size), paired_storage(s,cap,size)`.
+  This is rule A with (i) and (ii) only and no local fact (as
+  `heap_sorted_caller` in unit 7), so no discharge is needed.
+- The facts that were stated as local conjuncts are now proved inside the
+  entry caller: it models the guard of the product body (`if index >=
+  self.len() { return Err(..) }`, `if self.is_empty() { return None }`, the
+  early returns of `rotate_left`/`rotate_right` and of `try_shrink_to`, the
+  range check of `drain`) and then calls the earlier caller, which keeps its
+  `raw_valid`/`ring` form. Verus proves the earlier caller's whole `requires`
+  at that call for every word and for both zero-sized and sized elements
+  (`size == 0` is a parameter).
+- `ring_head(head,cap,size)` is the head conjunct of the Kani closure invariant
+  (`if size == 0 || cap == 0 { head == 0 } else { head < cap }`); the lemma
+  `closed_ring` derives `raw_valid(s)`, `s.cap == cap` and `ring(head, len,
+  cap, size == 0)` from the invariant and the pairing through `paired_raw`.
+  The rule B definitions are repeated from the heap model.
+- The oracle preconditions of `deque_search_caller` and `deque_retain_caller`
+  (`replies@.len() >= len`, `keeps@.len() >= len`) are gone: the oracles are
+  read through `reply_of` and `keep_of`, which have no precondition (as `pick`
+  in the heap model). These two and `deque_deallocate_caller` are restated in
+  place; the other entries are new functions.
+
+What is trusted, as for every maintained caller: the correspondence of an
+entry caller to its pinned whole product body is a text comparison and a
+review, not a solver proof of Rust semantics. The guards are part of the
+pinned texts on both sides (`deque_callers.BODIES` for the product,
+`deque_callers.CALLERS` for the model). The instantiations of the closed
+owner are those of unit 4: `T = ()` for every constructor and write, where
+`head` is 0 and the pointer is dangling (15 head stores are not executed
+there and have no sized harness), and four sized types for the capacity
+constructors from an empty owner with the storage functions stubbed. They are
+listed with every row (`local_acceptance.instantiations`).
+
+This differs from how `scratch_pop_caller` was left in unit 8 (its `0<len`
+stayed a conjunct and was reported as not dischargeable). The same
+restatement would apply there; it is outside this unit and was not made.
+
+### Contracts moved
+
+| Contract | Rows | Product functions (rows) |
+| --- | ---: | --- |
+| `deque_segments_entry` | 5 | `as_slices`, `as_mut_slices`, `Drop for VecDeque` and its `Tail` guard, `IntoIter::fold` |
+| `deque_get_entry` | 2 | `get`, `get_mut` |
+| `deque_swap_entry` | 1 | `swap` |
+| `deque_front_entry` | 2 | `front`, `front_mut` |
+| `deque_pop_front_entry` | 3 | `pop_front` |
+| `deque_pop_back_entry` | 3 | `pop_back` |
+| `deque_truncate_entry` | 1 | `truncate` (the direct store and the `pop_back` loop) |
+| `deque_contiguous_entry` | 2 | `make_contiguous` |
+| `deque_normalize_entry` | 1 | `normalize` |
+| `deque_shrink_entry` | 4 | `try_shrink_to` |
+| `deque_remove_entry` | 3 | `remove` |
+| `deque_rotate_left_entry`, `deque_rotate_right_entry` | 1 + 1 | `rotate_left`, `rotate_right` (mutually recursive, with a `decreases`) |
+| `deque_into_vec_entry` | 1 | `into_vec` |
+| `deque_drain_entry` | 1 | `drain` (was bound to the bounded scenario `actual_insert_remove_and_drain`) |
+| `deque_search_caller` | 2 | `binary_search_by`, `partition_point` |
+| `deque_retain_caller` | 6 | `try_retain_mut` and its `Repair` guard |
+| `deque_deallocate_caller` | 1 | the `Allocation` guard of `Drop for VecDeque` |
+| `deque_empty_owner` (`no-premise`) | 6 | the literals of `new` and `empty` (were bound to the bounded scenario `actual_ring_moves_and_contiguous_growth`) |
+
+`deque_drain_entry` calls the product kernels `slice::geometry::range` and
+`Span::try_new` (both with verified specifications) on arbitrary endpoints;
+the bodies of `drain` and of `vec::edit::checked_range` are pinned.
+`deque_empty_owner` has no `requires` (checked) and proves the invariant of
+the constructor words through the product kernel `logical_capacity`, as
+`empty_owner` does for Vec. Eight earlier callers now have no row and are
+reached only through the entries (`deque_slices_caller`,
+`deque_pop_front_caller`, `deque_pop_back_caller`, `deque_contiguous_caller`,
+`deque_normalize_caller`, `deque_shrink_caller`, `deque_remove_caller`,
+`deque_rotate_caller`).
+
+### Checks, pins and controls
+
+`local_acceptance.check_deque` (called by `check`): the deque files have the
+reviewed sha256 (`verify_deque.REVIEWED`) and every pinned body matches; the
+set of bound callers is exactly the 18 entries, the callers left stated
+(`DEQUE_LEFT`, each with its reason) and `deque_empty_owner`; each entry is
+the caller bound to its sites and its product bodies are pinned; the rule B
+definitions equal the heap model's text; `ring_head` and `closed_ring` are the
+pinned texts and the head conjunct is in the pinned Kani invariant
+(`owner_closure.OWNERS`); `deque_empty_owner` has no `requires`. `check`
+applies the exact split, the closed owner and the pinned function list of
+every row.
+
+| Control | Kind | Count |
+| --- | --- | ---: |
+| weakened entry callers that Verus must reject (`verify_deque.SOLVER_CONTROLS`, `entry_*` and `closed_ring_head_at_capacity`): a removed or weakened guard in `get`, `swap`, `front`, `pop_front`, `pop_back`, `remove`, `truncate`, `try_shrink_to`, both rotations and `drain`; a removed lemma call; a missing byte bound, pairing, head conjunct or length bound; a wrong stored capacity in the constructor; a head conjunct that admits `head == cap` | solver | 18 |
+| `test_deque_entries_refuse_each_unsound_case` (`scripts/test_verify.py`): VecDeque not closed; a local fact, a missing or weakened owner conjunct, raw storage instead of the pairing, a repeated pairing; a changed `ring_head`, `closed_ring` or rule B definition; the Kani invariant without the head conjunct; a row in `slot`, in a growth function, in `Drain` or in another file; a site bound back; an unlisted bound caller; a changed product guard; a model that lost its guard text; a `requires` on `deque_empty_owner` | script | 1 test |
+
+The existing 30 solver controls, 18 text controls and 11 compiled controls of
+`verify_deque.py` are unchanged.
+
+### Rows left stated (54)
+
+| Contract | Rows | Reason |
+| --- | ---: | --- |
+| `deque_get_caller` | 5 | the `unsafe fn slot` (2) and `Drain::next`, `next_back`, `fmt` (3): the index bound is the invariant of the Drain guard (its span lies below the length the drain started with), entered from user code, as `heap_peek_caller` in unit 7 |
+| `deque_drain_drop_caller` | 2 | `Finish::drop`: the Drain guard words `start`, `end`, `tail` |
+| `deque_copy_ring_caller` | 3 | discharged only by its callers; `Finish::drop` and `try_insert_mut` are not accepted |
+| `deque_write_slice_caller`, `deque_clone_slice_caller` | 2 + 2 | discharged only by their callers, none of which is accepted |
+| `deque_push_back_caller`, `deque_push_front_caller`, `deque_insert_caller`, `deque_extend_copy_caller`, `deque_resize_copy_caller` | 3 + 2 + 2 + 2 + 3 | `len < cap` (or `len + count <= cap`) is the reservation result of `grow` inside the function. `grow` has no specification, so the entry form cannot prove it; a precondition stub (rule A, Kani) needs a product callee at the row, and the length stores and raw pointer writes have none |
+| `deque_front_caller` | 1 | `try_push_front_mut`: `len > 0` after the push, same reason |
+| `deque_grow_caller` | 4 | `raw_valid` of the storage returned by the reallocation is the allocator trust item, which rule C does not admit, beside the capacity facts |
+| `deque_append_caller`, `deque_split_off_caller`, `deque_clone_slices_caller` | 3 + 3 + 8 | the reservation result or a fresh allocation, and the validity and disjointness of storage of another owner (not a slice argument of the function, so not a rule C conjunct) |
+| `deque_raw_parts_caller` | 1 | `try_from_std_in`: storage adopted from std (the std-adoption item) |
+| `kani:deque::proofs::actual_ring_moves_and_contiguous_growth` | 6 | the two `unsafe impl` (Send, Sync) and the four `from_vec` rows: the premise is the Vec invariant of the argument, and the rows are outside a Vec function (as `commit_reserved_owner` in unit 4 step E) |
+| `kani:deque::proofs::actual_clone_limits_and_consuming_fold` | 2 | the `Retire::drop` store (a guard) and the `original` field of the `Rollback` guard of `try_resize_with` |
+
+Decisions that would close more, not taken here: (1) whether the reservation
+result of `grow` (on `Ok`, `len + additional <= capacity`) may be proved by an
+actual-Rust Kani harness at `T = ()` and used as the local fact of the growth
+functions for rows without a product callee (13 rows: the push, insert,
+extend-copy and resize callers and `try_push_front_mut`); (2) a basis for a guard invariant
+(Drain: 7 rows, and `slot` and `copy_ring` through it); (3) whether
+`deque_raw_parts_caller` may be `trust-boundary` under the std-adoption item.
+
+### Run
+
+One at a time on the final tree (Rust 1.95.0, Verus 0.2026.11.02, z3 4.16.0,
+Kani 0.68.0), in a fresh container:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass, 887 s, `complete=True`; maintained callers 459 verified and 0 errors (388 before); 9 Kani model harnesses by exact name; 48 solver controls (18 new) and 18 text controls detected; 11 compiled controls detected; 100 bindings |
+| `python3 scripts/owner_closure.py --controls` | pass, 140 s; Buffer, Vec, VecDeque, Scratch, BinaryHeap and ScratchBuf closed; 26 of 26 controls detected |
+| `python3 scripts/verify_source.py --group deque-closure` (the closure harnesses the VecDeque owner rests on; without `--mutations`) | pass, 577 s |
+| `python3 scripts/test_verify.py` | 99 tests OK (one new) |
+| `cargo fmt --all --check`, `bash scripts/verify.sh --check docs` | clean, PASS |
+
+A first run of `verify_deque.py --mutations` stopped at a control of mine
+that Verus rightly accepted (`rotate_left` without its `n == len` return is
+still safe: it delegates to `rotate_right(0)`); the control was replaced by
+`entry_rotate_left_zero_sized` and the run repeated from the start.
+
+Not run: `scripts/source_certificate.py` (the full campaign), the Vec closure
+groups of `verify_source.py` and the `deque-closure` mutations (their proof
+and product files are unchanged since their recorded runs),
+`scripts/verify_owner_protocol.py`, `cargo test`, clippy and Miri (no Rust
+file changed).
+
+#### Unit 6, question 3: Arc counter rows stay stated (owner decision of 2026-12-08)
+
+The 14 `AtomicCount` rows of `src/shared/count.rs` stay
+`premise-stated-not-proved`. No trusted fact is added for the atomic counter
+words. The unit records the existing evidence beside the rows as it is: the
+Loom runs and the reduced-count Kani harnesses, with what each covers; that
+evidence does not change a disposition.
+
+#### Unit 4 (VecDeque local premises): decisions 2 and 3 (owner, 2026-12-08)
+
+The unit's questions are in its section "Unit 4, continued: VecDeque local
+premises".
+
+- **Question 2, approved.** The reservation result of `grow`
+  (`Ok` implies `len + additional <= capacity`) may be proved by an actual-Rust
+  Kani harness at `T = ()` and used as the local fact of the rows that have no
+  product callee to stub (`push_back`, `push_front`, `insert`, `extend_copy`,
+  `resize`, `try_push_front_mut`; 13 rows). The instantiation is listed on
+  every row.
+- **Question 3, approved.** A basis for guard invariants (`Drain` and the rows
+  behind it) is wanted. The unit drafts its rule text, pins and controls; the
+  draft is reported to the owner with the rows it moves.
+
+Question 4 (`try_from_std_in`, one row) is not decided.
+
+#### Repair of the `budget-compare` control (owner decision of 2026-12-08)
+
+The compiled control `budget-compare` of `scripts/verify_shared.py` searched
+for a call text that left `src/budget/concurrent.rs` when the atomic moved into
+`LedgerAtomic` (commit `5b1e87a`), so `verify_shared.py --mutations` stopped
+with an error on every tree since then, and that control did not run. Unit 6
+reported it. The control now mutates the same call at its present text (the
+first argument of `self.used.compare_exchange` in `reserve`: `used` becomes
+`next`). Run alone on a copy: the mutated source compiles and the
+phase/argument binding refuses it.
+
+The full `python3 scripts/verify_shared.py --mutations` was then run on the
+tree of `9065ae2`: exit 0, every control detected, including
+`budget-compare` (187 bindings; without `--kani`).
+
+#### Vec and Box local premises: applied by precedent (2026-12-08)
+
+The unit's questions are in its section on the branch
+`claude/i16-vec-box-local`. Under the precedent rule above:
+
+| Item | Applied | Precedent |
+| --- | --- | --- |
+| Question 2: a Vec contract whose `requires` is exactly the Vec invariant plus `call_requires` of its callbacks (`initialized_operation`, `complete_splice`, and `retained_loop`, `dedup_loop` after they are restated to the full invariant; rows outside `Vec<T, P, L>` are split off and stay stated) | may be `instantiated-kani` | the rule text "exactly the owner invariant (plus `call_requires`)" and `buffer_collect` (unit 1, step 9) |
+| The literal of the `pub unsafe fn Vec::from_raw_parts` (`raw_parts_owner`, 6 rows) | `trust-boundary`, item `public-unsafe-caller`, with the `# Safety` clause pinned | `string_raw_parts_caller` (2026-11-29) |
+
+Not decided, not applied: question 1 (a contract over two Vec owners) and
+question 3 (a row bound to a `kani:` harness contract as `instantiated-kani`).
+
+#### Merge of the VecDeque local premises: coordinator verification (2026-12-08)
+
+The unit branch `claude/i16-deque-local` at `003a63c` was merged in `fd9c513`
+(labelled WIP). Run by the coordinator on the merged tree, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass, complete |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/test_verify.py` | 99 tests OK |
+| `python3 scripts/charge_closure.py --controls` | pass; 20 scanner, 5 group closure and 7 trust row controls refused |
+| certificate recount (local, as in the earlier subsections; the fresh `vec-deque` summary, the other summaries reused) | below |
+
+Not run on the merged tree: `scripts/source_certificate.py`, `cargo test`,
+clippy, Miri (the merge changed no Rust file).
+
+| Disposition | Before the merge | After |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 125 | 131 |
+| `instantiated-kani+local` | 39 | 79 |
+| `premise-stated-not-proved` | 853 | 807 |
+| total | 1,197 | 1,197 |
+
+The unit's guard-modelling entry callers (rule A with no local fact) were
+accepted under the precedent rule: the precedent is `heap_sorted_caller`
+(unit 7).
+
+#### Unit 3: exhaustive case split of a local step (coordinator, reported to the owner, 2026-12-08)
+
+The merge neighbourhood ran out of memory in one Kani harness (unit 3's
+follow-up report). Splitting that local step into one harness per value of a
+bounded word (the separator index, `0..=10`) covers the same inputs as the one
+harness, so it is not a height bound and not a weaker statement. It is
+admitted as a form of the local step under these conditions, and reported to
+the owner as applied:
+
+- the case word and its full range are stated in the statement file, and the
+  connection check refuses a case list that is not exactly that range;
+- each case harness assumes only its case value beside the pinned assumptions
+  of the unsplit harness, and has its covers satisfied;
+- a deliberate-defect control shows that a missing case is refused.
+
+Not admitted without an owner decision: pooling the two children into one
+object with a weaker frame (the unit's option b), and leaving removal out of
+the basis (option d). The remaining insert work (model theorems for the
+`commit_insert` row premises, projecting the other callers of `node::insert`)
+proceeds; no row changes its disposition before the owner confirms the rule
+text.
+
+### Unit 6 after the owner's decision on question 3, on the merged tree
+
+Records: "Unit 6, question 3: Arc counter rows stay stated" (`dd2aa00`) and
+the coordinator's merge of the VecDeque unit and the repaired `budget-compare`
+control (`e339fbf`, `61b437a`). `origin/claude/busy-turing-9o50cg` at `61b437a`
+is merged into this branch; the two conflicts (`docs/premise-proofs.md`,
+`scripts/premise_status.py`) were append against append and both sides are
+kept. The check tables of the two subsections above are of `db56365` and
+`3b6358c`; the one below is of the merged tree.
+
+**Correction.** The 9 `AtomicCount` bodies that `3b6358c` had put on the
+contracts without a `requires` are back on their stated contracts
+(`shared_bindings.maintained_caller` routes `LocalCount` only;
+`check_total_kernels` refuses an `AtomicCount` row). 50 rows are moved against
+`336ef86`, not 59: 32 `pinned-credit-induction+trust`, 8 solver-and-source-connected
+(no-premise), 10 `trust-boundary`. The row table under "Applied by precedent"
+is regenerated from this tree.
+
+**The 14 stated `AtomicCount` rows and their evidence.** No disposition
+depends on this evidence, and none of it is a proof over every interleaving.
+Loom was not rerun in this session; the two Kani groups were (in
+`verify_shared.py --kani`, below).
+
+| Rows (`src/shared/count.rs`, `AtomicCount`) | Contract | Evidence that exists, and what it covers |
+| --- | --- | --- |
+| `new`, `load`, `initial_weak`, `live_count`, `external_weaks`, `take_last`, `unique`, `observed_live_word` (8) | `shared_count_credit` | Kani, every word, one thread: `atomic_core_orderings_are_valid_for_all_counts` (`unique`, `publish`, the orderings core accepts), `temporary_high_count_reports_refusal_without_resurrection_or_death` (`observed_live_word` through `upgrade` and `live_count` on a word above `MAX_COUNT`), `atomic_admission_and_release_sequential_projection`. Loom, at most 3 threads, counts reduced to 7: `uniqueness_against_downgrade_and_release`, `upgrade_against_final_release`, `concurrent_into_inner_has_one_winner`, `saturated_live_arc_upgrade_must_not_report_dead` |
+| `publish` (1) | `shared_cyclic_publish` | Kani: `atomic_publication_and_retirement_distinguish_all_valid_layouts` (every layout size, one thread). Loom: `cyclic_initialization_publication`, `metered_cyclic_initialization_publishes_flag_and_payload_in_order`, `metered_cyclic_failure_keeps_escaped_weaks_dead_until_refund` |
+| `buffered_clone_strong`, `clone_strong` (2) | `shared_buffered_clone_caller` | Verus: the guard test of the maintained caller for every word under its stated bound. Kani: `buffered_increment_rolls_back_exactly_its_own_credit` (every live and pending count under the stated bound), `linux_native_activation_bound_fits_strong_headroom` (the platform bound as an assumption), reduced-count `reduced_model_guard_matches_every_bounded_raw_reservation`. Loom: `simultaneous_rejected_clones_preserve_every_existing_owner`, `cloned_strong_and_weak_release_once` |
+| `release` (1) | `shared_release_credit` | Kani: `atomic_admission_and_release_sequential_projection`. Loom: `last_release_acquires_previous_owner_writes`, `cloned_strong_and_weak_release_once` |
+| `release_weak` (1) | `shared_last_weak` | Kani: `flagged_weak_clone_release_preserves_layout_and_lock_separation` (every credit count, with and without the flag, one thread). Loom: `weak_created_by_another_strong_owner_survives_final_retirement`, `retired_flag_and_weak_clone_race_refund_the_same_domain_once` |
+| `retire` (1) | `shared_source_retirement` | Kani: `retirement_preserves_every_valid_weak_credit`, `retired_word_preserves_every_valid_allocation_size`. Loom: the two tests of `release_weak` |
+
+The three `AtomicCount` rows that were solver-and-source-connected before this
+unit (`increment`, `upgrade`, `clone_weak`: their maintained callers run the
+product kernel on an arbitrary word) are unchanged.
+
+**Checks on the merged tree** (one at a time; Rust 1.95.0, Verus 0.2026.11.02,
+z3 4.16.0, Kani 0.68.0, CBMC 6.11.0):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | 90 site keys, 32 rows; 15 of 15 harnesses, 23 of 23 covers; 16 controls refused; 8 Kani controls detected; `closed+trust` | 86 s |
+| `python3 scripts/verify_shared.py --kani` | PASS: 187 bindings, model 462 verified and 0 errors, Kani 35 of 35, 2 of 2 budget, 6 of 6 reduced-count | 165 s |
+| `python3 scripts/verify_shared.py --mutations` | PASS, exit 0: 34 of 34 controls detected (21 Verus, 6 of them this unit's, each 461 verified and 1 error; 13 compiled, `budget-compare` among them) | 291 s |
+| `python3 scripts/verify_deque.py` (no Kani) | exit 0, "source/kernel checks passed; complete= False" (the Kani part was not requested) | 11 s |
+| `python3 scripts/owner_closure.py --controls` | exit 0; Vec, Buffer, VecDeque, Scratch, BinaryHeap and ScratchBuf closed; every control detected | 96 s |
+| `python3 scripts/test_verify.py` | 102 tests OK | 150 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 164 s |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri, `verify_owner_protocol.py`,
+`verify_deque.py --kani`.
+
+**Unit counts on the merged tree** (shared bindings under `src/shared.rs` and
+`src/shared/`, as before): solver-and-source-connected 13 to 21,
+`trust-boundary` 0 to 10, `pinned-credit-induction+trust` 0 to 26,
+premise-stated-not-proved 121 to 77, total 134. Under `src/budget*`, 6 rows
+are `pinned-credit-induction+trust` and 10 stay stated.
+
+Open: question 2 (`Allocation` as an owner).

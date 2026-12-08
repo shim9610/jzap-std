@@ -114,10 +114,9 @@ def main():
           ('raw-credit-contract-without-storage','    raw_valid(h) && strong>=1\n','    strong>=1\n'),
           # Issue #16 unit 6, questions 4 and 5 (applied by precedent): the total kernels and the NonNull caller.
           ('count-read-live-above-maximum','    let live=if word<=crate::shared::count::MAX_COUNT {word} else {0};','    let live=word;'),
-          ('observed-word-zero-is-live','    if word==0 {\n        None\n    } else if word<=crate::shared::count::MAX_COUNT {','    if word<=crate::shared::count::MAX_COUNT {'),
           ('take-last-of-any-word','    if old!=1 {\n        return None;\n    }\n    Some(0)','    Some(0)'),
           ('unique-with-weak-owners','    strong==1 && weak==1\n}','    strong==1\n}'),
-          ('publish-two','    (1,cleared)','    (2,cleared)'),
+          ('publish-two','    ensures out==1,\n{\n    1\n}','    ensures out==1,\n{\n    2\n}'),
           ('non-null-without-source','    requires shared_non_null_source(address),\n',''),
           ('non-null-source-any-address','    address!=0\n}\nfn shared_non_null_caller','    true\n}\nfn shared_non_null_caller'),
         ]:model('mutation-caller-'+name,replace_once(template,old,new),True)
@@ -140,7 +139,7 @@ def main():
           ('buffer-native-without-bound','src/shared/count.rs','pub const BUFFERED_STRONG: bool = cfg!(any(\n    jzap_small_counts,\n    all(\n        target_os = \"linux\",\n        target_arch = \"x86_64\",\n        target_pointer_width = \"64\"\n    )\n));','pub const BUFFERED_STRONG: bool = true;'),
           ('slice-clone-count','src/shared/value.rs','crate::init::prefix::initialize(ptr, self.len(), &mut initialize)','crate::init::prefix::initialize(ptr, self.len().wrapping_add(1), &mut initialize)'),
           ('slice-init-pointer','src/shared/value.rs','NonNull::new_unchecked(data(owner.ptr).cast::<T>())','NonNull::new_unchecked(data(owner.ptr).cast::<T>().add(1))'),
-          ('budget-compare','src/budget/concurrent.rs','.compare_exchange(used, next, Ordering::Relaxed, Ordering::Relaxed)','.compare_exchange(next, next, Ordering::Relaxed, Ordering::Relaxed)'),
+          ('budget-compare','src/budget/concurrent.rs','match self.used.compare_exchange(\n                used,\n                next,','match self.used.compare_exchange(\n                next,\n                next,'),
         ]
         for name,file,old,new in changes:
             with tempfile.TemporaryDirectory(prefix='shared-source-',dir=OUT)as temporary:

@@ -9322,6 +9322,67 @@ harness (internal merge), which is not run by the campaign.
   one child (`edges(right, 0, right, 1, ..)`, `edges(right, 1, right, 0, r)`);
   only one edge word crosses between the children.
 
+#### Continuation: solver probes for the internal merge, the steals, and the merge model
+
+Coordination note of the coordinating session after the report at `66c6418`
+(no owner decision): measure the steals, write the merge model, probe the
+internal merge with a literal height and with other CBMC options, bounded, and
+record every attempt. No assertion, harness scope or product file changed in
+any probe; a probe edit fixed words of the fixture and was not committed.
+
+Internal merge (`local_merge_of_internal_nodes_keeps_the_node_condition`),
+each run alone on the 15 GB machine:
+
+| Probe | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| height a literal `1`, every other word free | out of memory | 88 s | 13.6 GB |
+| literal `1`, index 3, left 5, right 5 fixed (default solver, CaDiCaL) | out of memory | 88 s | 13.6 GB |
+| the same with `--slice-formula` | out of memory | 86 s | 13.6 GB |
+| the same with `--arrays-uf-always` | out of memory | 91 s | 13.6 GB |
+| the same with `--arrays-uf-never` | out of memory | 82 s | 13.6 GB |
+| the same with `--object-bits 6` | fails at once (too few object bits; not a result) | 11 s | 0.4 GB |
+| the same with `--solver kissat` | **verified** | 449 s | 6.4 GB |
+| `assume(height > 0)`, index 3, left 5, right 5 fixed, `--solver kissat` | **verified** (1 of 2 covers, the other cover is outside the fixed case) | 866 s | 7.6 GB |
+| `assume(height > 0)`, every word free, kissat | out of memory | 87 s | 7.7 GB |
+| `assume(height > 0)`, index 3 fixed, occupancies free, kissat | out of memory | 113 s | 7.3 GB |
+| `assume(height > 0)`, occupancies 5 and 5 fixed, index free, kissat | out of memory | 84 s | 7.6 GB |
+
+So the memory was the SAT solver's for the fixed case: with Kissat (already
+used in this repository for the partial-key B+ harnesses, for the same
+reason) one fully fixed case verifies at a symbolic height in about 14
+minutes. The height does not need a split: `merge` reads it only in
+`height > 0` and, through `free`, in `layout(height)` (`height == 0`). But
+neither partial split fits, so the exhaustive split would be over all three
+words: 11 indices times the 66 occupancy pairs with `left + right + 1 <= 11`,
+726 cases, about 175 hours at the measured time. That is far beyond a few
+hours; the cases were not generated.
+
+Steals (`steal_step`, the merge neighbourhood with a pool per child):
+
+| Harness | Solver | Result | Time | Peak RSS |
+| --- | --- | --- | ---: | ---: |
+| `local_steal_left_of_leaves_keeps_the_node_condition` (literal `0`, every other word free) | default | verified, 2 of 2 covers | 114 s | 2.7 GB |
+| `local_steal_right_of_leaves_keeps_the_node_condition` | default | verified, 2 of 2 covers | 127 s | 2.7 GB |
+| `local_steal_left_of_internal_nodes_keeps_the_node_condition` (`assume(height > 0)`, every word free) | default | out of memory | 50 s | 13.6 GB |
+| `local_steal_right_of_internal_nodes_keeps_the_node_condition` | default | out of memory | 55 s | 13.6 GB |
+| `local_steal_left_of_internal_nodes_..` | kissat | not a pass: CBMC reports "external SAT solver has provided an unexpected response"; 816 checks SUCCESS, 156 with status ERROR, none FAILURE | 1,095 s | 7.3 GB (CBMC; the external solver is a separate process) |
+| the same with `#[kani::unwind(16)]` (probe edit, not committed) | kissat | not a pass: the same solver response, 156 checks ERROR | 140 s | 7.3 GB |
+
+Why the external solver gave no usable answer was not established (its own
+memory use was not measured; the machine has 15 GB for both processes).
+
+The statements `steal_left_post`, `steal_right_post` and their parent part
+`steal_parent` are in the statement file; Verus proves each predicate equal
+to its specification. The two leaf harnesses are part A rows without a model
+lemma, each with a Kani control; the two internal harnesses are under `OPEN`.
+
+Merge in the model (37 verified, 0 errors in all):
+
+| Theorem | Statement |
+| --- | --- |
+| `merge_keeps_loose` | at every height, `m_merge(p, i)` of a `loose` parent whose two children fit in one node is `loose` (the parent's occupancy floor is the caller's next step) |
+| `merge_refines` | `spec_merge_post` implies `m_merge` on the abstracted nodes. Beside the statement it takes the bookkeeping of the abstraction as hypotheses: the two children and the merged child are abstracted from their snapshots, and every other sibling keeps its subtree. The last one holds when the parent's children are distinct nodes, which the node-local condition does not state; so this lemma is not registered as the refinement of a part A row |
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner

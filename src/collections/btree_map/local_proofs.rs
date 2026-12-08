@@ -10,7 +10,9 @@
 //! to any other node (a grandchild, the parent) fails in Kani; the header
 //! words of the neighbourhood that must not change are asserted equal.
 use super::super::node::{self, Link};
-use super::local_facts::{Node, insert_post, merge_post, node_ok, split_post};
+use super::local_facts::{
+    Node, insert_post, merge_post, node_ok, split_post, steal_left_post, steal_right_post,
+};
 use crate::budget::Unmetered;
 use core::ptr::{NonNull, addr_of_mut};
 
@@ -345,4 +347,142 @@ fn merge_step(height: usize) {
     }
     kani::cover!(index + 1 < parent_count);
     kani::cover!(index + 1 == parent_count && left_count == 0);
+}
+
+/// Leaf children: `node::steal_left` keeps the node-local condition of the
+/// parent and of both children. The literal is the whole case `height == 0`.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_steal_left_of_leaves_keeps_the_node_condition() {
+    steal_step(0, true);
+}
+
+/// Internal children at any height above zero.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_steal_left_of_internal_nodes_keeps_the_node_condition() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    steal_step(height, true);
+}
+
+/// Leaf children: `node::steal_right`, the mirror image.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_steal_right_of_leaves_keeps_the_node_condition() {
+    steal_step(0, false);
+}
+
+/// Internal children at any height above zero.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_steal_right_of_internal_nodes_keeps_the_node_condition() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    steal_step(height, false);
+}
+
+/// One steal through separator `index`, from the left child when `from_left`.
+/// The neighbourhood is that of `merge_step`: the parent, the two children
+/// and the headers of their children and of the other siblings.
+fn steal_step(height: usize, from_left: bool) {
+    let parent_count: usize = kani::any();
+    let index: usize = kani::any();
+    let left_count: usize = kani::any();
+    let right_count: usize = kani::any();
+    kani::assume(0 < parent_count && parent_count <= 11 && index < parent_count);
+    kani::assume(left_count <= 11 && right_count <= 11);
+    kani::assume(if from_left {
+        0 < left_count && right_count < 11
+    } else {
+        left_count < 11 && 0 < right_count
+    });
+    let internal = height > 0;
+    let mut siblings: Pool = [0; 26];
+    let mut left_children: Pool = [0; 26];
+    let mut right_children: Pool = [0; 26];
+    // SAFETY: the neighbourhood is the kernel's documented precondition.
+    unsafe {
+        let Some(parent) = detached(1, parent_count) else {
+            return;
+        };
+        let Some(left) = detached(height, left_count) else {
+            return;
+        };
+        let Some(right) = detached(height, right_count) else {
+            return;
+        };
+        let mut slot = 0;
+        while slot < 13 {
+            let left_child = pooled(&mut left_children, slot);
+            let right_child = pooled(&mut right_children, slot);
+            if internal && slot <= left_count {
+                node::set_child(left, slot, left_child);
+            }
+            if internal && slot <= right_count {
+                node::set_child(right, slot, right_child);
+            }
+            let sibling = pooled(&mut siblings, slot);
+            if slot <= parent_count {
+                let child = if slot == index {
+                    left
+                } else if slot == index + 1 {
+                    right
+                } else {
+                    sibling
+                };
+                node::set_child(parent, slot, child);
+            }
+            slot += 1;
+        }
+        let grandparent: usize = kani::any();
+        let grandparent_idx: u16 = kani::any();
+        (*parent.as_ptr()).parent = NonNull::new(core::ptr::without_provenance_mut(grandparent));
+        (*parent.as_ptr()).parent_idx = grandparent_idx;
+
+        let old_parent = snapshot(parent, true);
+        let old_left = snapshot(left, internal);
+        let old_right = snapshot(right, internal);
+        let before_left = counts(&mut left_children);
+        let before_right = counts(&mut right_children);
+        let before_siblings = counts(&mut siblings);
+        assert!(node_ok(&old_parent, true));
+        assert!(node_ok(&old_left, internal) && node_ok(&old_right, internal));
+        if from_left {
+            node::steal_left(parent, index, height);
+        } else {
+            node::steal_right(parent, index, height);
+        }
+        let new_parent = snapshot(parent, true);
+        let new_left = snapshot(left, internal);
+        let new_right = snapshot(right, internal);
+        assert!(if from_left {
+            steal_left_post(
+                &old_parent,
+                &old_left,
+                &old_right,
+                &new_parent,
+                &new_left,
+                &new_right,
+                index,
+                internal,
+            )
+        } else {
+            steal_right_post(
+                &old_parent,
+                &old_left,
+                &old_right,
+                &new_parent,
+                &new_left,
+                &new_right,
+                index,
+                internal,
+            )
+        });
+        assert!(unchanged(&counts(&mut left_children), &before_left));
+        assert!(unchanged(&counts(&mut right_children), &before_right));
+        assert!(unchanged(&counts(&mut siblings), &before_siblings));
+    }
+    kani::cover!(index + 1 < parent_count);
+    kani::cover!(index + 1 == parent_count);
 }

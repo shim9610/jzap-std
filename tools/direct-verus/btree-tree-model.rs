@@ -396,6 +396,74 @@ pub proof fn push_root_keeps_loose(t: Tree, h: nat)
     }
 }
 
+// Removal, first operation: `node::merge(parent, i, ..)` in the model. The
+// two children at separator `i` become one node that also holds the
+// separator pair; the parent loses the pair and its right edge.
+pub open spec fn m_merge(p: Tree, i: nat) -> Tree {
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    Tree { count: (p.count - 1) as nat, kids: p.kids.update(i as int, m).remove(i + 1 as int) }
+}
+
+/// Under the kernel's precondition (the merged node fits), a merge keeps the
+/// counts, the uniform depth and the children counts at every height. The
+/// occupancy floor of the parent is the caller's concern (`remove_at` goes on
+/// to the parent), so the conclusion is `loose`.
+pub proof fn merge_keeps_loose(p: Tree, h: nat, i: nat)
+    requires
+        loose(p, h), h > 0, 0 < p.count, i < p.count,
+        p.kids[i as int].count + p.kids[i + 1 as int].count + 1 <= 11,
+    ensures loose(m_merge(p, i), h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    let u = m_merge(p, i);
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        assert forall|j: int| 0 <= j < m.kids.len() implies loose(#[trigger] m.kids[j], (h - 2) as nat) by {
+            if j < l.kids.len() { assert(m.kids[j] == l.kids[j]); }
+            else { assert(m.kids[j] == r.kids[j - l.kids.len()]); }
+        }
+    }
+    assert(loose(m, (h - 1) as nat));
+    assert forall|j: int| 0 <= j < u.kids.len() implies loose(#[trigger] u.kids[j], (h - 1) as nat) by {
+        if j < i { assert(u.kids[j] == p.kids[j]); }
+        else if j == i { assert(u.kids[j] == m); }
+        else { assert(u.kids[j] == p.kids[j + 1]); }
+    }
+}
+
+/// `spec_merge_post` implies the model merge. Beside the statement the lemma
+/// needs the bookkeeping of the abstraction: `sub` names the subtrees before,
+/// `sub2` after; the two children are abstracted from their snapshots, the
+/// merged child from its new snapshot, and every other sibling keeps its
+/// subtree (which holds when the parent's children are distinct nodes; the
+/// node-local condition does not state that yet).
+pub proof fn merge_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree, sub2: spec_fn(usize) -> Tree)
+    requires
+        spec_merge_post(op, ol, or, np, nl, i, internal),
+        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
+        sub2(ol.id) == abs(nl, internal, sub),
+        forall|j: int| 0 <= j <= np.count && j != i ==> sub2(#[trigger] np.kids[j]) == sub(np.kids[j]),
+    ensures abs(np, true, sub2) == m_merge(abs(op, true, sub), i as nat),
+{
+    let p = abs(op, true, sub);
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    if internal {
+        assert(abs(nl, internal, sub).kids =~= l.kids + r.kids);
+    } else {
+        assert(abs(nl, internal, sub).kids =~= l.kids + r.kids);
+    }
+    assert(abs(nl, internal, sub) == m);
+    assert(abs(np, true, sub2).kids =~= p.kids.update(i as int, m).remove(i + 1 as int));
+}
+
 // Part C, solver-checked half: a node snapshot is abstracted to a model node
 // by naming the subtree below each child address. The node-local statements
 // that the Kani harnesses assert imply the model operations.

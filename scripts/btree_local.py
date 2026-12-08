@@ -49,9 +49,9 @@ OUT = ROOT / 'target/verification/btree-local'
 
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
-    FACTS: '288e6c655629251505245e773f98e6e4c6dc62ff637851989961dd707a51e057',
-    HARNESSES: '3397686255167bd2b2832f37643421ee7039edb67a8755b2e843c4125cfe14dd',
-    MODEL: '0feaf04284c779bcbdb46520400ffe8d96b018a10266f4e5a70d44fbec5fda6f',
+    FACTS: 'c1a6001dfdf2e703232516ac7d573edb3b1ca426838d04d01fb538bce3610324',
+    HARNESSES: '1e59a4cbab491244f97e22be5f003de3f0dcd83a2c4d4bdad557f9293aed6408',
+    MODEL: '395afcb8dca1b509849dc05bfe9588946a116616fc9af768aa6879067f507a90',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -60,6 +60,13 @@ PINS = {
 # exact assertion and assumption statements of the harness body, in order;
 # `spec` is the specification the executable predicate is proved equal to and
 # `refines` the model lemma that has exactly that specification as `requires`.
+STEAL_ASSERTS = ['node_ok(&old_parent,true)', 'node_ok(&old_left,internal)&&node_ok(&old_right,internal)',
+                 'iffrom_left{steal_left_post(&old_parent,&old_left,&old_right,&new_parent,&new_left,&new_right,index,internal,)}'
+                 'else{steal_right_post(&old_parent,&old_left,&old_right,&new_parent,&new_left,&new_right,index,internal,)}',
+                 'unchanged(&counts(&mutleft_children),&before_left)', 'unchanged(&counts(&mutright_children),&before_right)',
+                 'unchanged(&counts(&mutsiblings),&before_siblings)']
+STEAL_ASSUMES = ['0<parent_count&&parent_count<=11&&index<parent_count', 'left_count<=11&&right_count<=11',
+                 'iffrom_left{0<left_count&&right_count<11}else{left_count<11&&0<right_count}']
 STATEMENTS = {
     'split': dict(
         kernel=('node.rs', '', 'fn split<'), harness='local_split_keeps_the_node_condition',
@@ -94,6 +101,19 @@ STATEMENTS = {
         assumes=['0<parent_count&&parent_count<=11&&index<parent_count',
                  'left_count<=11&&right_count<=11&&left_count+right_count+1<=11'],
         predicate='merge_post', spec='spec_merge_post(*op,*ol,*or,*np,*nl,i,internal)', refines=None, requires=None, model=None),
+    # Part A only: the leaf cases of the two steals; no model operation yet.
+    'steal-left-leaves': dict(
+        kernel=('node.rs', '', 'fn steal_left<'), harness='local_steal_left_of_leaves_keeps_the_node_condition',
+        body='steal_step', call='node::steal_left(parent,index,height)', shared=True,
+        asserts=STEAL_ASSERTS, assumes=STEAL_ASSUMES,
+        predicate='steal_left_post', spec='spec_steal_left_post(*op,*ol,*or,*np,*nl,*nr,i,internal)',
+        refines=None, requires=None, model=None),
+    'steal-right-leaves': dict(
+        kernel=('node.rs', '', 'fn steal_right<'), harness='local_steal_right_of_leaves_keeps_the_node_condition',
+        body='steal_step', call='node::steal_right(parent,index,height)', shared=True,
+        asserts=STEAL_ASSERTS, assumes=STEAL_ASSUMES,
+        predicate='steal_right_post', spec='spec_steal_right_post(*op,*ol,*or,*np,*nl,*nr,i,internal)',
+        refines=None, requires=None, model=None),
 }
 # Harnesses that exist and do NOT verify here. They are evidence of nothing;
 # they are listed so that their assumptions stay pinned and their recorded
@@ -104,6 +124,12 @@ OPEN = {
                                     '(index 3, left 5, right 5); cause isolated to the edge copy between the two children'),
 }
 OPEN_HELPER_ASSUMES = {}
+OPEN.update({
+    'steal-left-internal': dict(harness='local_steal_left_of_internal_nodes_keeps_the_node_condition', assumes=['height>0'],
+                                recorded='out-of-memory (13.6 GB peak, default solver, 2026-12-08)'),
+    'steal-right-internal': dict(harness='local_steal_right_of_internal_nodes_keeps_the_node_condition', assumes=['height>0'],
+                                 recorded='out-of-memory (13.6 GB peak, default solver, 2026-12-08)'),
+})
 # Assumptions of the fixture helpers, each the bound of a header word that the
 # node-local condition gives (a child's count is at most eleven).
 HELPER_ASSUMES = {'pooled': ['count<=11']}
@@ -114,10 +140,10 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
              ('node.rs', '', 'fn splitpoint(')]
 # Theorems of part B that must be present in the verified model.
-THEOREMS = ['ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
+THEOREMS = ['merge_keeps_loose', 'merge_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
             'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
             'split_refines', 'insert_refines', 'node_ok_is_model_node']
-MINIMUM_VERIFIED = 32
+MINIMUM_VERIFIED = 37
 
 
 def strip(text):
@@ -181,6 +207,7 @@ def check(root=ROOT, pins=None, statements=None):
         assert macro_arguments(body, 'kani::assume') == expected, ('fixture assumption changed', helper)
         seen += len(expected)
     rows = []
+    counted = set()
     for name, row in statements.items():
         body = strip(item(harnesses, 'fn ' + row.get('body', row['harness']) + '('))
         assert strip(item(harnesses, 'fn ' + row['harness'] + '(')).count(row.get('body', row['harness']) + '(') >= 1
@@ -191,10 +218,13 @@ def check(root=ROOT, pins=None, statements=None):
                                                                     macro_arguments(body, 'assert!'))
         assert macro_arguments(body, 'kani::assume') == row['assumes'], ('harness assumptions changed', name,
                                                                          macro_arguments(body, 'kani::assume'))
-        seen += len(row['assumes'])
+        if row.get('body', row['harness']) not in counted:
+            counted.add(row.get('body', row['harness']))
+            seen += len(row['assumes'])
         assert macro_arguments(body, 'kani::cover!'), ('harness has no cover', name)
         # The executable predicate is proved equal to its specification.
-        assert 'verus_spec(out=>ensuresout==' + row['spec'] + ',))]pubfn' + row['predicate'] + '(' in facts, \
+        assert re.search(r'verus_spec\(out=>(?:requiresi<11,)?ensuresout==' + re.escape(row['spec'])
+                         + r',\)\)\](?:#\[allow\(clippy::too_many_arguments\)\])?pubfn' + row['predicate'] + r'\(', facts), \
             ('predicate is not proved equal to its specification', name)
         # The model lemma takes exactly the specification as its hypothesis.
         if row['refines'] is not None:
@@ -377,6 +407,10 @@ KANI_CONTROLS = [
      '            fix(node, add(after, 1), super::geometry::insert_span(n, i).2);'),
     ('merge-forgets-the-right-pairs', 'merge-leaves', 'node.rs', '        set_len(left, super::geometry::merge_span(l, r).1);',
      '        set_len(left, l);'),
+    ('steal-left-keeps-the-left-count', 'steal-left-leaves', 'node.rs', '        set_len(left, l);\n        set_len(right, super::geometry::steal_left_span(left_count, r).1);',
+     '        set_len(left, left_count);\n        set_len(right, super::geometry::steal_left_span(left_count, r).1);'),
+    ('steal-right-keeps-the-right-count', 'steal-right-leaves', 'node.rs', '        set_len(right, super::geometry::steal_right_span(l, r).1);',
+     '        set_len(right, r);'),
     ('root-link-wrong-index', 'root-link', 'node.rs', '        (*child.as_ptr()).parent_idx = i as u16;',
      '        (*child.as_ptr()).parent_idx = add(i, 1) as u16;'),
 ]
@@ -391,6 +425,8 @@ VERUS_CONTROLS = [
     ('model-without-count-bound', MODEL, 't.count <= 11 && (root || t.count >= 5)', '(root || t.count >= 5)'),
     ('model-push-into-full-node', MODEL, 'None => if t.count < 11 { Some(m_insert(t, t.count, Some(pillar((h - 1) as nat)))) } else { None },',
      'None => if t.count <= 11 { Some(m_insert(t, t.count, Some(pillar((h - 1) as nat)))) } else { None },'),
+    ('model-merge-of-an-overfull-pair', MODEL, '        p.kids[i as int].count + p.kids[i + 1 as int].count + 1 <= 11,\n    ensures loose(m_merge(p, i), h),',
+     '        p.kids[i as int].count + p.kids[i + 1 as int].count <= 11,\n    ensures loose(m_merge(p, i), h),'),
     ('predicate-skips-last-edge', FACTS, '    while i <= n.count {', '    while i < n.count {'),
 ]
 

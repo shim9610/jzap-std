@@ -62,6 +62,40 @@ pub open spec fn spec_merge_post(op: Node, ol: Node, or: Node, np: Node, nl: Nod
         && spec_kids_moved(op, i + 2, np, i + 1, op.count - 1 - i)
         && spec_node_ok(np, true)
 }
+/// The parent part of a steal at separator `i`: the same children in the
+/// same slots, and the counts of the two children at `i` and `i + 1` updated.
+pub open spec fn spec_steal_parent(op: Node, np: Node, nl: Node, nr: Node, i: usize) -> bool {
+    0 < op.count <= 11 && i < op.count && np.count == op.count && spec_same_header(op, np)
+        && spec_kids_moved(op, 0, np, 0, i as int)
+        && np.kids[i as int] == nl.id && np.kid_count[i as int] == nl.count
+        && np.kids[i + 1] == nr.id && np.kid_count[i + 1] == nr.count
+        && spec_kids_moved(op, i + 2, np, i + 2, op.count - 1 - i)
+        && spec_node_ok(np, true)
+}
+/// `node::steal_left(parent, i, height)`: the last pair of the left child
+/// moves up, the separator moves down to the front of the right child, and
+/// the last child of the left node becomes the first child of the right node.
+pub open spec fn spec_steal_left_post(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool) -> bool {
+    0 < ol.count <= 11 && or.count < 11 && op.kids[i as int] == ol.id && op.kids[i + 1] == or.id
+        && spec_same_header(ol, nl) && spec_same_header(or, nr)
+        && nl.count == ol.count - 1 && nr.count == or.count + 1
+        && (internal ==> spec_kids_moved(ol, 0, nl, 0, ol.count as int)
+            && nr.kids[0] == ol.kids[ol.count as int] && nr.kid_count[0] == ol.kid_count[ol.count as int]
+            && spec_kids_moved(or, 0, nr, 1, or.count + 1))
+        && spec_node_ok(nl, internal) && spec_node_ok(nr, internal)
+        && spec_steal_parent(op, np, nl, nr, i)
+}
+/// `node::steal_right(parent, i, height)`: the mirror image.
+pub open spec fn spec_steal_right_post(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool) -> bool {
+    ol.count < 11 && 0 < or.count <= 11 && op.kids[i as int] == ol.id && op.kids[i + 1] == or.id
+        && spec_same_header(ol, nl) && spec_same_header(or, nr)
+        && nl.count == ol.count + 1 && nr.count == or.count - 1
+        && (internal ==> spec_kids_moved(ol, 0, nl, 0, ol.count + 1)
+            && nl.kids[ol.count + 1] == or.kids[0] && nl.kid_count[ol.count + 1] == or.kid_count[0]
+            && spec_kids_moved(or, 1, nr, 0, or.count as int))
+        && spec_node_ok(nl, internal) && spec_node_ok(nr, internal)
+        && spec_steal_parent(op, np, nl, nr, i)
+}
 pub open spec fn spec_insert_post(old: Node, new: Node, i: usize, right: usize, right_count: usize, internal: bool) -> bool {
     old.count < 11 && i <= old.count && new.count == old.count + 1
         && spec_same_header(old, new)
@@ -219,4 +253,103 @@ pub fn merge_post(
         return false;
     }
     kids_moved(op, i + 2, np, i + 1, op.count - 1 - i) && node_ok(np, true)
+}
+
+/// The parent part of a steal; see `spec_steal_parent`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_steal_parent(*op, *np, *nl, *nr, i),))]
+pub fn steal_parent(op: &Node, np: &Node, nl: &Node, nr: &Node, i: usize) -> bool {
+    if !(0 < op.count && op.count <= 11 && i < op.count) {
+        return false;
+    }
+    if !(np.count == op.count && same_header(op, np)) {
+        return false;
+    }
+    if !(kids_moved(op, 0, np, 0, i) && np.kids[i] == nl.id && np.kid_count[i] == nl.count) {
+        return false;
+    }
+    if !(np.kids[i + 1] == nr.id && np.kid_count[i + 1] == nr.count) {
+        return false;
+    }
+    kids_moved(op, i + 2, np, i + 2, op.count - 1 - i) && node_ok(np, true)
+}
+
+/// `node::steal_left(parent, i, height)`; see `spec_steal_left_post`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires i < 11,
+    ensures out == spec_steal_left_post(*op, *ol, *or, *np, *nl, *nr, i, internal),
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn steal_left_post(
+    op: &Node,
+    ol: &Node,
+    or: &Node,
+    np: &Node,
+    nl: &Node,
+    nr: &Node,
+    i: usize,
+    internal: bool,
+) -> bool {
+    if !(0 < ol.count && ol.count <= 11 && or.count < 11) {
+        return false;
+    }
+    if !(op.kids[i] == ol.id && op.kids[i + 1] == or.id) {
+        return false;
+    }
+    if !(same_header(ol, nl) && same_header(or, nr)) {
+        return false;
+    }
+    if !(nl.count == ol.count - 1 && nr.count == or.count + 1) {
+        return false;
+    }
+    if internal
+        && !(kids_moved(ol, 0, nl, 0, ol.count)
+            && nr.kids[0] == ol.kids[ol.count]
+            && nr.kid_count[0] == ol.kid_count[ol.count]
+            && kids_moved(or, 0, nr, 1, or.count + 1))
+    {
+        return false;
+    }
+    node_ok(nl, internal) && node_ok(nr, internal) && steal_parent(op, np, nl, nr, i)
+}
+
+/// `node::steal_right(parent, i, height)`; see `spec_steal_right_post`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires i < 11,
+    ensures out == spec_steal_right_post(*op, *ol, *or, *np, *nl, *nr, i, internal),
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn steal_right_post(
+    op: &Node,
+    ol: &Node,
+    or: &Node,
+    np: &Node,
+    nl: &Node,
+    nr: &Node,
+    i: usize,
+    internal: bool,
+) -> bool {
+    if !(ol.count < 11 && 0 < or.count && or.count <= 11) {
+        return false;
+    }
+    if !(op.kids[i] == ol.id && op.kids[i + 1] == or.id) {
+        return false;
+    }
+    if !(same_header(ol, nl) && same_header(or, nr)) {
+        return false;
+    }
+    if !(nl.count == ol.count + 1 && nr.count == or.count - 1) {
+        return false;
+    }
+    if internal
+        && !(kids_moved(ol, 0, nl, 0, ol.count + 1)
+            && nl.kids[ol.count + 1] == or.kids[0]
+            && nl.kid_count[ol.count + 1] == or.kid_count[0]
+            && kids_moved(or, 1, nr, 0, or.count))
+    {
+        return false;
+    }
+    node_ok(nl, internal) && node_ok(nr, internal) && steal_parent(op, np, nl, nr, i)
 }

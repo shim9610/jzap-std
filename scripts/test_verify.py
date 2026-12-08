@@ -2241,10 +2241,10 @@ class BTreeLocalTests(unittest.TestCase):
     def test_connection_holds_and_every_text_defect_is_refused(self):
         import btree_local
         report = btree_local.check(ROOT)
-        self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link', 'merge-leaves'])
-        self.assertIsNone(report['statements'][3]['refines'])
+        self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link', 'merge-leaves', 'steal-left-leaves', 'steal-right-leaves'])
+        self.assertTrue(all(row['refines'] is None for row in report['statements'][3:]))
         self.assertEqual(report['pins'], btree_local.PINS)
-        self.assertEqual(sorted(report['open']), ['merge-internal'])
+        self.assertEqual(sorted(report['open']), ['merge-internal', 'steal-left-internal', 'steal-right-internal'])
         self.assertTrue(all('out-of-memory' in text or 'not run' in text for text in report['open'].values()))
         self.assertFalse(set(btree_local.OPEN) & set(btree_local.STATEMENTS))
         controls = btree_local.text_controls(ROOT)

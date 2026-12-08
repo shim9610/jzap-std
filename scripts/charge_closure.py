@@ -255,6 +255,9 @@ OS_STRING = ('box_os_string_and_path_buf_local',)
 OS_CLONE_FROM = ('box_os_str_try_clone_from_local',)
 PATH_CLONE_FROM = ('box_path_try_clone_from_local',)
 VEC_FROM_BOX = (V + 'vec_from_boxed_slice_local',)
+# Owner approval of 2026-12-08: the Box charge released by Strong::try_from_box_with.
+STRONG_FROM_BOX = ('strong_rc_try_from_box_with_fixed', 'strong_rc_slice_try_from_box_with_fixed',
+                   'strong_arc_try_from_box_with_fixed', 'strong_try_from_box_with_local')
 # Harnesses that need the `std` feature (OsStr, Path); scripts/verify_budget_native.py
 # runs them in a second Kani invocation with `--features std`.
 STD_HARNESSES = tuple(H + x for x in OS_STR + OS_STRING + OS_CLONE_FROM + PATH_CLONE_FROM)
@@ -346,13 +349,12 @@ SITES = {
         # The Box's charge moves to the Vec (the Vec literal there stays open).
         ('src/vec/ownership.rs', 'Vec', 'from_boxed_slice', 'crate::boxed::Box::into_raw_parts', VEC_FROM_BOX),
         ('src/boxed/call.rs', '', 'call_with', 'Box::into_raw_parts', CALL))},
+    # Extraction out of the group: into_raw_parts disarms the Box, then this function
+    # releases its charge (storage::deallocate). Open until 2026-12-08: under Kani the
+    # old ptr::eq check of control_from_value was always false; the approved metadata-word
+    # check reaches the success branch (owner approval of 2026-12-08).
     ('Box', 'extract', 'src/shared/convert.rs', 'Strong', 'try_from_box_with', 'crate::boxed::Box::into_raw_parts', 1):
-        d('open', 'extraction out of the group: into_raw_parts disarms the Box, then library code in this function '
-                  'releases its charge (storage::deallocate); that release is not proved. Under Kani only the refusal '
-                  'path is reachable: control_from_value returns Error::Layout because its check '
-                  'ptr::eq(result.with_addr(original.addr()), original) is false in Kani\'s pointer model (the '
-                  'round trip keeps the new allocation\'s object, probe probe_with_addr), so the success branch with '
-                  'the release is unreachable (Rc<u64>, fixed ledger of limit 4096)'),
+        h(*STRONG_FROM_BOX),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 1): h(*C_STR),
     ('Box', 'extract', 'src/boxed/foreign.rs', 'Box', 'from_bytes_unchecked', 'Box::into_raw_parts', 2): h(*OS_STR, *OS_STRING),
     ('Box', 'extract', 'src/boxed/owned.rs', 'Box', 'into_raw_parts', 'ptr::read(&this.policy)', 1): h(*INTO_RAW_PARTS),
@@ -619,6 +621,15 @@ INSTANTIATIONS = {
                                    'P = Budget::Limited over the arbitrary local ledger',
     'deque_try_from_std_in_owned': 'std VecDeque<u64>, two values (wrapped); P = OwnedBudget (arbitrary limit and prior charge)',
     'box_string_conversions_local': 'String "ab" (pushed into String::new_in), raw parts and back, then a boxed str; P = Budget::Limited',
+    # Owner approval of 2026-12-08: Strong::try_from_box_with.
+    'strong_rc_try_from_box_with_fixed': 'Rc<u64> from a Box<u64> on a fixed ledger (4096, 0); shared policy Budget::Limited '
+                                         'over a fixed ledger: limit 4096 (converted) and 0 (refused)',
+    'strong_rc_slice_try_from_box_with_fixed': 'Rc<[u64]> of length 1 from a Box<[u64]> on a fixed ledger (4096, 0); shared '
+                                               'policy Budget::Limited over a fixed ledger: limit 4096 (converted) and 0 (refused)',
+    'strong_arc_try_from_box_with_fixed': 'Arc<u64> from a Box<u64> on a fixed ledger (4096, 0); shared policy Budget::Limited '
+                                          'over a fixed ledger: limit 4096 (converted) and 0 (refused)',
+    'strong_try_from_box_with_local': 'Rc<u64> from a Box<u64>; the Box ledger and the shared ledger (Budget::Limited) each '
+                                      'an arbitrary local ledger (arbitrary limit and prior charge)',
     # Owner approval of 2026-12-06, option (a): the basis text first, then the details.
     'deque_try_clone_from_exchange_fixed': UNROLLED_BASIS + '; T = a one-byte TryClone without a copy witness (Token); '
                                            'try_clone_from with lengths (1, 1) and (0, 1), refused at fixed ledgers (16, 0) and (8, 0)',
@@ -680,6 +691,16 @@ CONTROLS = {
         old='                self.cap.layout(),\n                layout,\n                self.policy.budget(),\n            )?\n',
         new='                core::alloc::Layout::new::<T>(),\n                layout,\n                self.policy.budget(),\n            )?\n',
         harness=Q + 'deque_grow_wrapped_fixed', proofs=DEQUE_PROOFS),
+    # Owner approval of 2026-12-08: the release of the Box's charge in
+    # Strong::try_from_box_with, of another byte count or against another accounting.
+    'strong-from-box-release-other-bytes': dict(file='src/shared/convert.rs',
+        old='                layout,\n                source_policy.budget(),\n',
+        new='                Layout::new::<u8>(),\n                source_policy.budget(),\n',
+        harness='strong_rc_try_from_box_with_fixed'),
+    'strong-from-box-release-other-policy': dict(file='src/shared/convert.rs',
+        old='                source_policy.budget(),\n',
+        new='                crate::budget::Accounting::Unmetered,\n',
+        harness='strong_rc_try_from_box_with_fixed'),
     'vec-reallocate-other-bytes': dict(file='src/vec.rs',
         old='                    self.ptr.cast(),\n                    self.layout(),\n                    new_layout,\n',
         new='                    self.ptr.cast(),\n                    Layout::new::<T>(),\n                    new_layout,\n',
@@ -1250,6 +1271,9 @@ def controls(root=ROOT, out=None):
     mutate('constructor-body-changed', 'src/boxed.rs', '        let ptr = match storage::allocate(Layout::new::<T>(), policy.budget()) {\n',
            '        let ptr = match storage::allocate(Layout::new::<T>(), crate::budget::Accounting::Unmetered) {\n',
            'pinned function body changed')
+    # Owner approval of 2026-12-08: a changed release in Strong::try_from_box_with.
+    mutate('strong-from-box-release-changed', 'src/shared/convert.rs', '                source_policy.budget(),\n',
+           '                crate::budget::Accounting::Unmetered,\n', 'pinned function body changed')
     mutate('safety-doc-without-charge', 'src/vec/ownership.rs',
            '    /// The budget of `policy` must already hold a charge of exactly\n',
            '    /// The budget of `policy` must already hold storage for\n',
@@ -1321,6 +1345,9 @@ PIN_HARNESSES = {
     'fixed': 'a934fd9fb6bdf1e771590ceac754e40556c6690908e0e008efabfc560aea1107',
     'fmt': '1748391f28d773d7d991a1e3142a382be517324b298aea1f50b56df4cfa979d3',
     'fmt@2': 'c87cbf1e478a077269c6d574300a0ed54baaf5353cec2a5df0028ad62528d3b3',
+    'from_box_fixed': '80ffa43e185cfabfae34d88784e1af65c9bbd0ae684a9a9451e7a920322d9708',
+    'from_box_slice_fixed': 'c2c4bf9977131ddf64d194e62b7ec9e27e8668d573be1ee963ec3d0e686f0c4d',
+    'from_box_with': '3d839abaa2d338b1d618040491c6214e7c683581868f478952e9e40342a9febd',
     'into_boxed_slice': '37623604cf016da1c9eb7ea93952fe8a2c5c634ea724494439da9bcff0514256',
     'into_inner': 'ee8c4b9b714f919e09f0e6db3b4d97501c3fc360e526beaa04c1a054a868523b',
     'into_iter': 'e64dec72b2d073cab60b85510563d0c22f86d25c8cd9f9c6f17671b038059f6f',
@@ -1339,6 +1366,10 @@ PIN_HARNESSES = {
     'str_from_std_string': 'e82688e7c2c0365d9e3c7bf1670934932d890e94a9ee0603b6b22fd07486343d',
     'str_from_texts': '4bf1d84a98e1be46186bc9d6c43e10a43ae01fb359b42f1779d9bbfed774bbb8',
     'string_conversions': 'e8d04220fc5e9ab00bd38b1bd064b7dae7ea6a29a007e328aed976a6449bdc2d',
+    'strong_arc_try_from_box_with_fixed': '9fb06c807286295fdabd08c885443614596fc1e6987a73a98854aca4de2e8dd8',
+    'strong_rc_slice_try_from_box_with_fixed': '839a77ad664d6203684ad9a51fc54b7ab4ab09772da056857ee5423575580880',
+    'strong_rc_try_from_box_with_fixed': '02cd3b06dcc15fd2e5294a586aaa893023e9da714152f18b9dc7d5c3d368f7ff',
+    'strong_try_from_box_with_local': '6a222fcf0d5cac9dd14290a89736f33d62e055e76ff52c44f9c82f0e7d74addc',
     'take_and_write': '53e43b565c56042b91e966e0b51a354ad46df0a6c7c532bd8eac7f654e2623b2',
     'try_clone': 'a9945ecf9c55f0a320a7a72ec9ad6543f196326b431b9d0f8102f274933ed545',
     'try_clone@2': '680f0590e61248db89f762440ea1b53b6dd4c9d70db5ecb74590618ab84169a0',
@@ -1510,6 +1541,7 @@ PIN_BODIES = {
     'src/deque.rs|VecDeque|try_shrink_to': '4a23eb0d58ab21996e3343da0c8f82511176580647b8f23873b3c404a4a116e9',
     'src/deque/traits.rs|VecDeque|clone_to': '25b3bb75170bab1ee8fd607626e6815f72bce98e27a1ca957851c54b9fdbbb37',
     'src/deque/traits.rs|VecDeque|try_clone_from': '9fde474de21249719627a28e69bc94c510154423c9cd8255ab705532e6aff2c7',
+    'src/shared/convert.rs|Strong|try_from_box_with': '0d1b9557a5fcc8f2bb9d4fe2064fdd32ea96e4fc581e44af68f185c200404647',
     'src/string/convert.rs|String|into_raw_parts': '906aa05febea7810e68cd735cdb7955e23256c9be6bcaaef6c91b89e1e94b068',
     'src/string/convert.rs|String|try_into_boxed_str': '39187861d38dfd78df7fc27ff5f2c3c9933bdeda8e48350469ebd17417d1eba5',
     'src/vec.rs|Allocation|drop': '791be9ba0bcbbd508b7e1b4e81a335db41864461866463c204e2df6bc2440f7b',

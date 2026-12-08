@@ -961,6 +961,69 @@ fn try_clone_from_path(budget: &MemoryBudget) {
     assert!(committed(ledger) == before);
 }
 
+// Strong::try_from_box_with (owner approval of 2026-12-08): the payload moves
+// to a shared allocation charged on `shared` with exactly its control layout,
+// and the Box's charge on `budget` is released (into_raw_parts, then
+// storage::deallocate). A refusal returns the Box with its charge and leaves the
+// shared ledger unchanged. `base` is the Box ledger before the Box was built.
+fn from_box_with<T: ?Sized, C: crate::shared::count::Counter>(
+    owner: Box<T, Budget<'_>>,
+    budget: &MemoryBudget,
+    base: usize,
+    shared: &MemoryBudget,
+) {
+    let ledger = Accounting::Local(budget);
+    let pool = Accounting::Local(shared);
+    let start = committed(pool);
+    charged(&owner, ledger, base);
+    let value = core::alloc::Layout::for_value(owner.as_ref());
+    let control =
+        crate::shared::allocation_layout::<C, Budget<'_>>(value).map(|(layout, _)| layout.size());
+    match crate::shared::Strong::<T, C, Budget<'_>>::try_from_box_with(
+        owner,
+        Budget::Limited(shared),
+    ) {
+        Ok(strong) => {
+            kani::cover!(true, "converted");
+            assert!(committed(ledger) == base);
+            assert!(control == Ok(committed(pool) - start));
+            drop(strong);
+            assert!(committed(pool) == start);
+        }
+        Err(refused) => {
+            kani::cover!(true, "refused");
+            charged(&refused.value, ledger, base);
+            assert!(committed(pool) == start);
+            drop(refused);
+        }
+    }
+    assert!(committed(ledger) == base);
+    assert!(committed(pool) == start);
+}
+
+// Rc<u64> or Arc<u64> (by `C`) from a Box on a fixed ledger (4096, 0), into a
+// shared ledger of the given fixed limit.
+fn from_box_fixed<C: crate::shared::count::Counter>(limit: usize) {
+    let budget = fixed(4096, 0);
+    let shared = fixed(limit, 0);
+    if let Ok(owner) = Box::try_new_in(kani::any::<u64>(), Budget::Limited(&budget)) {
+        from_box_with::<u64, C>(owner, &budget, 0, &shared);
+    }
+    assert!(committed(Accounting::Local(&budget)) == 0);
+}
+
+// Rc<[u64]> of length 1 from a Box on a fixed ledger (4096, 0), into a shared
+// ledger of the given fixed limit.
+fn from_box_slice_fixed(limit: usize) {
+    let budget = fixed(4096, 0);
+    let shared = fixed(limit, 0);
+    let values: [u64; 1] = kani::any();
+    if let Ok(owner) = Box::<[u64], _>::try_copy_from_slice_in(&values, Budget::Limited(&budget)) {
+        from_box_with::<[u64], crate::shared::count::LocalCount>(owner, &budget, 0, &shared);
+    }
+    assert!(committed(Accounting::Local(&budget)) == 0);
+}
+
 // Buffer: the charge follows the capacity layout through reserve (by push) and
 // finish, and the Drop body returns it.
 fn buffer_push_and_drop<T: kani::Arbitrary, P: AllocationPolicy>(
@@ -1430,4 +1493,41 @@ fn box_downcast_local() {
 fn box_error_downcast_local() {
     let ledger = local();
     downcast_error(&ledger);
+}
+
+// Strong::try_from_box_with over fixed ledgers: converted into a shared ledger
+// of limit 4096, refused by one of limit 0.
+#[kani::proof]
+#[kani::unwind(5)]
+fn strong_rc_try_from_box_with_fixed() {
+    from_box_fixed::<crate::shared::count::LocalCount>(4096);
+    from_box_fixed::<crate::shared::count::LocalCount>(0);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn strong_rc_slice_try_from_box_with_fixed() {
+    from_box_slice_fixed(4096);
+    from_box_slice_fixed(0);
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn strong_arc_try_from_box_with_fixed() {
+    from_box_fixed::<crate::shared::count::AtomicCount>(4096);
+    from_box_fixed::<crate::shared::count::AtomicCount>(0);
+}
+
+// Strong::try_from_box_with for Rc<u64>, with an arbitrary local ledger for the
+// Box and another for the shared allocation.
+#[kani::proof]
+#[kani::unwind(5)]
+fn strong_try_from_box_with_local() {
+    let budget = local();
+    let shared = local();
+    let base = committed(Accounting::Local(&budget));
+    if let Ok(owner) = Box::try_new_in(kani::any::<u64>(), Budget::Limited(&budget)) {
+        from_box_with::<u64, crate::shared::count::LocalCount>(owner, &budget, base, &shared);
+    }
+    assert!(committed(Accounting::Local(&budget)) == base);
 }

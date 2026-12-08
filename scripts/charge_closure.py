@@ -695,7 +695,10 @@ CONTROLS = {
     # Strong::try_from_box_with, of another byte count or against another accounting.
     'strong-from-box-release-other-bytes': dict(file='src/shared/convert.rs',
         old='                layout,\n                source_policy.budget(),\n',
-        new='                Layout::new::<u8>(),\n                source_policy.budget(),\n',
+        # A zero-byte layout: storage::deallocate then skips the dealloc call, so
+        # Kani's dealloc layout check does not stop the path before the ledger
+        # assertion (a one-byte layout failed only that check).
+        new='                Layout::new::<()>(),\n                source_policy.budget(),\n',
         harness='strong_rc_try_from_box_with_fixed'),
     'strong-from-box-release-other-policy': dict(file='src/shared/convert.rs',
         old='                source_policy.budget(),\n',

@@ -757,7 +757,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
-| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 30 `instantiated-kani+local`; 81 rows moved in all, 46 unit rows stay stated |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 31 `instantiated-kani+local`; 82 rows moved in all, 45 unit rows stay stated |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -9583,3 +9583,42 @@ run above):
   `try_into_array`, `try_default` (a typed transfer through `from_raw` with a
   caller or compiler promise beside the credit);
 - the `native_shape` byte copy (needs the `std` feature harness).
+
+### The `native_shape` byte copy under the `std` feature (2026-12-08)
+
+The one row of groups A, F and V that the previous subsection left stated: the
+`copy_nonoverlapping` of the `clone_into` that the macro `native_shape`
+expands for `OsStr` and `Path` (`src/shared/value.rs:451`,
+`shared_bytes_copy_caller`). It fits the three approved widenings as they
+stand, so no decision was needed; the coordinator named it as work that could
+go on.
+
+- Harness `shared::proofs::allocation::allocation_native_shape_constructors_place_every_byte`,
+  compiled only with the `std` feature: `Rc::<OsStr>::try_from_ref` and
+  `Rc::<Path>::try_from_ref` of `""` and `"ab"`, the bytes read back.
+  `allocation_closure.STD_HARNESSES` lists it; `allocation_closure.kani` runs
+  it in a second Kani invocation with `--features std`. The default build has
+  the other 10 allocation harnesses, so the shared Kani job still expects 45.
+- Row entry `(src/shared/value.rs, native_shape)` in `allocation_closure.ROWS`,
+  `instantiated-kani+local`, instantiation "OsStr and Path \"\" and \"ab\" (std
+  feature); Rc, Unmetered". The macro is accepted by `check_rows` beside
+  `control`, `clone_into` and `control_from_value`: its expansion is the
+  `clone_into` and `control` of the two native shapes, and the callers of those
+  hold a fresh guard (the same check).
+- Kani product-defect control `allocation-native-copy-one-more` (widening 3:
+  the copy length plus one), detected by the harness under `--features std`.
+- The row basis needs this harness and this control in the verified set, like
+  every other row of the closure.
+
+Checks on this tree, one at a time:
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/allocation_closure.py --controls --kani --kani-controls` | 59 site keys, 32 rows; 11 of 11 harnesses (10 default, 1 `std`); 12 controls refused; 9 Kani controls detected | 3 min 15 s |
+| `python3 scripts/verify_shared.py --kani --mutations` | PASS, exit 0: 187 bindings; Kani 45 of 45, 2 of 2 budget, 6 of 6 reduced-count; the allocation harnesses again by exact name (10 and 1); 8 credit and 9 allocation Kani controls detected; 34 Verus and compiled controls detected | 13 min 10 s |
+| `python3 scripts/test_verify.py` | 103 tests OK | 2 min 50 s |
+| `bash scripts/verify.sh` (quick) | PASS | 3 min 16 s |
+
+Unit counts now (shared bindings under `src/shared.rs` and `src/shared/`):
+`instantiated-kani+local` 31 (was 30), premise-stated-not-proved 45 (was 46);
+the other dispositions are unchanged. 82 rows are moved against `336ef86`.

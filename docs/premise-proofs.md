@@ -8578,3 +8578,25 @@ extend-copy and resize callers and `try_push_front_mut`); (2) a basis for a guar
 `deque_raw_parts_caller` may be `trust-boundary` under the std-adoption item.
 
 ### Run
+
+One at a time on the final tree (Rust 1.95.0, Verus 0.2026.11.02, z3 4.16.0,
+Kani 0.68.0), in a fresh container:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass, 887 s, `complete=True`; maintained callers 459 verified and 0 errors (388 before); 9 Kani model harnesses by exact name; 48 solver controls (18 new) and 18 text controls detected; 11 compiled controls detected; 100 bindings |
+| `python3 scripts/owner_closure.py --controls` | pass, 140 s; Buffer, Vec, VecDeque, Scratch, BinaryHeap and ScratchBuf closed; 26 of 26 controls detected |
+| `python3 scripts/verify_source.py --group deque-closure` (the closure harnesses the VecDeque owner rests on; without `--mutations`) | pass, 577 s |
+| `python3 scripts/test_verify.py` | 99 tests OK (one new) |
+| `cargo fmt --all --check`, `bash scripts/verify.sh --check docs` | clean, PASS |
+
+A first run of `verify_deque.py --mutations` stopped at a control of mine
+that Verus rightly accepted (`rotate_left` without its `n == len` return is
+still safe: it delegates to `rotate_right(0)`); the control was replaced by
+`entry_rotate_left_zero_sized` and the run repeated from the start.
+
+Not run: `scripts/source_certificate.py` (the full campaign), the Vec closure
+groups of `verify_source.py` and the `deque-closure` mutations (their proof
+and product files are unchanged since their recorded runs),
+`scripts/verify_owner_protocol.py`, `cargo test`, clippy and Miri (no Rust
+file changed).

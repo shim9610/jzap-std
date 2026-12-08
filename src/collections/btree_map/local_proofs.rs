@@ -72,9 +72,8 @@ fn detached(height: usize, count: usize) -> Option<Ref> {
 /// The storage is untyped words (two per header of zero-sized pairs): CBMC
 /// 6.11 aborts on an array of structs that hold zero-sized arrays.
 type Pool = [u64; 26];
-const _: () = assert!(
-    size_of::<node::Leaf<(), ()>>() == 16 && align_of::<node::Leaf<(), ()>>() == 8
-);
+const _: () =
+    assert!(size_of::<node::Leaf<(), ()>>() == 16 && align_of::<node::Leaf<(), ()>>() == 8);
 
 /// The header at `slot` of the pool.
 unsafe fn header(pool: *mut Pool, slot: usize) -> Ref {
@@ -209,7 +208,9 @@ fn local_insert_keeps_the_node_condition() {
             Some(right) => (id(right), before[12]),
             None => (0, 0),
         };
-        assert!(insert_post(&old, &new, index, right_id, right_len, internal));
+        assert!(insert_post(
+            &old, &new, index, right_id, right_len, internal
+        ));
         assert!(unchanged(&counts(&mut pool), &before));
     }
     kani::cover!(internal && index < count);

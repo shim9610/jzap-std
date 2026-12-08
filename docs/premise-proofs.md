@@ -751,7 +751,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | --- | --- | ---: | --- | --- |
 | 1 | Vec and Buffer owner | 59 | `len <= cap <= limit`, `byte_valid(cap)`; reservation and range results; Drain/hole and guard states tied to the owner | First attempt reverted (it changed the product). Under the constraint: step 1 done (contracts restated, no row closed); step 2 checked (no row closed: both candidates rest on a `requires` of the enclosing function); step 3 done (scanner pins borrows and pattern bindings, 10 rows bound, none closed); step 4 done (Buffer closure harnesses verified and registered; no contract changed status); step 5 done except L11 (Vec closure harnesses for the writers without a new loop invariant; the existing loop contract of `try_resize_with_init` does not verify here); step 6 done (sized capacity paths with stubbed storage, `[(); 1]`, a failing clone with bounded counts, `Capacity::for_slice`); step 7 done (task A: the loop contract of `try_resize_with_init` restated, L11 has its closure harness; task B: the splice leaves, the whole `try_finish` with a retained tail, IntoIter and the two whole-owner replacements); step 8 done for three loops (`try_resize_owned`, `try_extend_from_within`, `try_extend_fallible`: L16, L18, L19 and the iterator-driven extenders have closure harnesses) and not for two (the empty-tail loop of `try_finish`, the loop of `Buffer::collect_rest`); step 9 done (the Buffer lends have closure harnesses for a source without a bound; `scripts/owner_closure.py` reports Buffer closed and Vec not closed, blocked by the two `Vec::from_raw_parts` calls in `src/deque.rs`; four Buffer contracts are `instantiated-kani`); step 10 below |
 | 2 | Budget ledger | 15 | `occupied + available <= limit`, charge ownership | Stopped at the design (below): the ledger closure does not close. `occupied + available <= limit` holds after `commit`, cancel and `release` only for the bytes of a live entitlement. Seven product sites release a bare byte count taken from a charge retained by a storage owner of another unit, and no closure pairs an owner's layout and policy with a ledger charge. No contract moved, no file other than this document changed |
-| 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Stopped at the design (below, "Unit 3: B-tree"): the premises are one invariant of a heap tree (node headers behind `NonNull`, recursive shape), which no approved basis reaches. 221 rows stay stated; no contract moved, no file other than this document changed |
+| 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Stopped at the design (below, "Unit 3: B-tree"): the premises are one invariant of a heap tree (node headers behind `NonNull`, recursive shape), which no approved basis reaches. Direction chosen by the owner on 2026-12-08 (local Kani steps, a Verus tree model, a pinned projection): first milestone done for leaf insert with split propagation; the rule text is a draft awaiting the owner. 221 rows stay stated; no contract moved |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
@@ -8451,7 +8451,8 @@ Issue #16, session of 2026-12-08, branch `claude/i16-btree` (start
 rows are facts about a heap graph (node headers behind raw pointers and the
 shape of the tree), and the approved bases do not reach them. No contract
 moved, no harness was written, and no file other than this document changed.
-Kani and Verus were not run for this unit.
+Kani and Verus were not run for this unit. (That was the state at the stop;
+the work after the owner's direction of 2026-12-08 is the last subsection.)
 
 ### Rows
 
@@ -8604,3 +8605,293 @@ an owner decision; none was started.
    (level and kind) has no node-local statement.
 4. *Leave the 221 rows stated* and record the tree invariant as the stated
    boundary of the B-tree.
+
+### Direction of 2026-12-08: local induction with a checked extension, first milestone
+
+After the stop above the owner chose a direction (recorded by the
+coordinating session in "Unit 3 direction: local induction with a checked
+extension", commit `1145040`): (A) node-local steps by actual-Rust Kani on the
+real product functions at a symbolic node height, (B) a Verus proof on a
+pointer-free tree model that the local steps give the whole-tree invariant at
+every height, (C) the connection of A to B held by pins and controls, a trust
+boundary of the projection kind. This subsection records the first milestone,
+one path end to end: a leaf insert whose split propagates into the parent,
+with the root split.
+
+**No row changed.** `premise_status.py`, `DISPOSITIONS`, the binding lists and
+the certificate counting are untouched; `scripts/btree_local.py` does not
+import them and its report says `basis: none`. The 221 rows are still
+`premise-stated-not-proved`.
+
+**No product file changed.** New files: `src/collections/btree_map/local_proofs.rs`
+and `local_fact_proofs.rs` (both reached only from the `cfg(kani)` module
+`proofs.rs`, which gained two `mod` lines), `tools/direct-verus/btree-tree-model.rs`,
+`scripts/btree_local.py`, and a test class in `scripts/test_verify.py`. No
+machine-code comparison was needed: `proofs.rs` is declared under
+`#[cfg(kani)]` in `btree_map.rs`, which did not change.
+
+#### Part C first: one statement file for both tools
+
+`local_fact_proofs.rs` defines a pointer-free snapshot of one node,
+
+```text
+Node { id, count, parent, parent_idx, kids: [usize; 12], kid_count: [usize; 12], linked: [bool; 12] }
+```
+
+(`id` and `kids` are addresses used as identities; `linked[i]` records that
+child `i`'s header names this node and slot `i`), and the node-local
+statements as executable predicates with a specification each:
+
+| Predicate | Statement |
+| --- | --- |
+| `node_ok(n, internal)` | the node-local condition: `count <= 11`, and for an internal node every edge `0..=count` is non-null and `linked` |
+| `split_post(old, left, right, mid, internal)` | `old.count == 11`, `left.count == mid`, `right.count == 10 - mid`, the header words of the node are unchanged, children `0..=mid` stay and children `mid+1..=11` are the right node's `0..=10-mid` with their counts, and both halves are `node_ok` |
+| `insert_post(old, new, i, right, right_count, internal)` | `old.count < 11`, `i <= old.count`, `new.count == old.count + 1`, header unchanged, children `0..=i` stay, child `i+1` is `right`, children `i+1..=old.count` move up by one, and `new` is `node_ok` |
+
+The file is compiled by both tools and by no product build. The Kani
+harnesses call the executable predicates; the Verus entry includes the same
+file by `#[path]`, proves every predicate equal to its `spec_*` form
+(`ensures out == spec_split_post(..)` and so on, loops with invariants), and
+uses the `spec_*` forms as the hypotheses of the model lemmas. So the
+statement that Kani asserts and the statement that Verus assumes are one
+text, and the equality of its executable and specification readings is
+solver-checked.
+
+#### Part A: node-local Kani steps on the real kernels
+
+`local_proofs.rs`, at `K = V = ()`. A neighbourhood is one node from
+`node::allocate`, of the kind of a free `height: usize` (no bound on the
+height; only `height > 0` selects the kind), with its own `parent` and
+`parent_idx` words arbitrary and not dereferenceable, and, when internal,
+edges `0..=count` linked by `node::set_child` to child headers with arbitrary
+counts of at most eleven. A child is its header alone (thirteen headers in
+one untyped pool), so there is no grandchild and no parent object: an access
+outside the neighbourhood fails in Kani. Each harness asserts `node_ok` of the
+fixture (the precondition is established, not assumed), runs the real kernel
+once, asserts the statement on the snapshots, and asserts the frame: the
+header words of the node through `same_header` inside the statement, and the
+count word of all thirteen pool headers unchanged.
+
+| Harness (`collections::btree_map::proofs::local::`) | Real kernel | Assumptions | Asserted |
+| --- | --- | --- | --- |
+| `local_split_keeps_the_node_condition` | `node::split(node, mid, right, height)`, `mid = node::splitpoint(edge)` for every `edge` | none in the harness | `split_post`; the right node's parent words still empty; pool counts unchanged |
+| `local_insert_keeps_the_node_condition` | `node::insert(node, index, (), (), right)` | `count < 11 && index <= count` (the kernel's precondition, which the model discharges) | `insert_post`; pool counts unchanged |
+| `local_root_link_gives_the_node_condition` | `node::set_child(root, 0, child)` on a fresh internal root | `height > 0 && child_count <= 11` | `node_ok` at count zero with that child; root parent words empty; pool counts unchanged |
+
+The fixture helper `pooled` assumes `count <= 11` for each child header (the
+node-local condition of a child). Each harness has `kani::cover!` on both node
+kinds (or on a height above one) and Kani reports every cover satisfied.
+
+#### Part B: the tree model and the extension
+
+`tools/direct-verus/btree-tree-model.rs`, `--no-cheating`, no `assume`, no
+`external_body`. `Tree { count: nat, kids: Seq<Tree> }`; the invariant
+
+```text
+valid(t, h, root) = t.count <= 11 && (root || t.count >= 5)
+    && if h == 0 { no kids } else { kids.len() == count + 1 && (root ==> count >= 1) && every kid valid at (h - 1, non-root) }
+```
+
+`m_split` and `m_insert` are the two kernels on a model node; `place` is one
+level of `commit_insert` (insert if there is room, else split at
+`splitpoint(e)` and insert into the half that holds the edge); `ins` runs
+`place` along a root-to-leaf path and `insert_root` adds the root split.
+
+| Theorem | Statement |
+| --- | --- |
+| `ins_keeps_valid` | for every `h`, every `valid(t, h, root)` and every path with edges inside the counts, `ins` returns a valid tree of height `h`, or two valid non-root halves |
+| `insert_root_keeps_valid` | the tree after the whole insertion is `valid` as a root at height `h` or `h + 1` |
+| `split_refines`, `insert_refines` | `spec_split_post` / `spec_insert_post` of node snapshots implies that the abstracted nodes are `m_split` / `m_insert` of the abstracted old node, for any assignment of subtrees to child addresses |
+| `node_ok_is_model_node` | `spec_node_ok` gives the node part of `valid`: `count <= 11` and `count + 1` children |
+
+The preconditions under which the model uses each operation are proved, not
+assumed: `place` inserts only at `count < 11` and splits only at
+`count == 11` with `mid` in 4..=6, which are the assumptions of the insert
+harness and the fixture of the split harness.
+
+#### What the connection trusts
+
+`scripts/btree_local.py` checks text and is a review trigger, not a solver
+proof. It pins the three files (sha256 of the comment-stripped text); checks
+that the Kani module and the Verus entry include the same statement file;
+that each harness runs its pinned kernel call once and has exactly the pinned
+`assert!` and `kani::assume` lists (no other assumption in the file, no
+`any_where`, no stub); that each predicate carries `ensures out == spec_..`;
+that each `*_refines` lemma has exactly the statement as its `requires`; and
+that the product bodies are the reviewed ones of `btree_callers.BODIES`
+(`split`, `insert`, `set_child`, and the projected `commit_insert`,
+`plan_insert`, `splitpoint`). Trusted, and to be stated with any row:
+
+1. *The projection of the caller.* That `BTreeMap::commit_insert` with
+   `plan_insert` performs `ins`/`insert_root` is read from the pinned bodies:
+   the product walks bottom-up through `node::parent` and a spare per full
+   node, the model recurses top-down. No tool runs `commit_insert` here. The
+   existing maintained callers `btree_plan_caller` and
+   `btree_commit_split_caller` verify the index arithmetic of one iteration
+   over integers under the stated premises.
+2. *The snapshot.* `snapshot` (harness code) reads the header and edge words
+   into `Node`; that it reads them faithfully is review.
+3. *The abstraction.* A child's subtree is identified by its address; the
+   statements keep the identities and counts of the children, and that the
+   kernels touch no grandchild is the Kani frame. Distinctness of the
+   children (unique ownership) is not part of `node_ok`.
+4. *The instantiation.* `K = V = ()`: header and edge words at every height
+   and occupancy, not the moves of sized pairs (those are the existing
+   `u8` kernel harnesses at leaf level) and not a solver proof for every `K`,
+   `V`.
+5. *Not in the model yet.* `len`, the cursor and iterator states, the
+   `InsertPlan` (the spare count equals the full nodes of the path), the
+   height bound `height < usize::BITS - 1` of `plan_insert`, key order (not a
+   premise of any row).
+
+#### Controls
+
+| Part | Control | Defect | Result |
+| --- | --- | --- | --- |
+| A | `split-links-from-edge-one` | `split` relinks the right node from edge one (`fix(right, 1, n)`) | detected (Kani: failed check `split_post`, 113 s) |
+| A | `split-keeps-one-more-pair` | `split` stores `mid + 1` as the left count | detected (Kani: failed check `split_post`, 78 s) |
+| A | `insert-skips-the-relink` | `insert` starts its relink one edge late | detected (Kani: failed check `insert_post`, 158 s) |
+| A | `root-link-wrong-index` | `set_child` stores `i + 1` as the parent index | detected (Kani: failed check `node_ok`, 13 s) |
+| C | `statement-without-upper-children` | `spec_split_post` without the moved upper children | detected (Verus: 18 verified, 2 errors, 1 s) |
+| C | `statement-without-right-child` | `spec_insert_post` without the new right child | detected (Verus: 18 verified, 2 errors, 1 s) |
+| B | `model-without-occupancy-of-split` | `split_gives_halves` without `t.count == 11` | detected (Verus: 19 verified, 1 error, 1 s) |
+| B | `model-invariant-floor-raised` | the occupancy floor of `valid` raised to six | detected (Verus: 19 verified, 1 error, 1 s) |
+| C | `predicate-skips-last-edge` | `node_ok` stops one edge early | detected (Verus: 19 verified, 1 error, 1 s) |
+| C | `statement-file-changed` | a conjunct removed from the statement file | refused by `btree_local.check` |
+| C | `harness-assertion-dropped` | the `split_post` assertion removed from its harness (file re-pinned) | refused by `btree_local.check` |
+| C | `harness-assumption-added` | `kani::assume(height == 0)` added to the split harness (re-pinned) | refused by `btree_local.check` |
+| C | `model-hypothesis-widened` | `mid == 5` added to the `requires` of `split_refines` (re-pinned) | refused by `btree_local.check` |
+| C | `model-reads-another-statement-file` | the Verus entry includes another file (re-pinned) | refused by `btree_local.check` |
+| C | `product-kernel-changed` | `node::split` changed | refused by `btree_local.check` |
+| C | `projected-body-changed` | `commit_insert` changed | refused by `btree_local.check` |
+
+#### Runs (2026-12-08, this tree, 4 cores, 15 GB)
+
+Each harness ran alone, one Kani process at a time; no benchmark ran. The
+final campaign below ran while `bash scripts/verify.sh` (the quick profile)
+was building and testing, so its times include that load.
+
+| Run | Result | Time | Peak RSS of the largest child |
+| --- | --- | ---: | ---: |
+| `local_split_keeps_the_node_condition` | pass, 2 of 2 covers | 99 s | 2.9 GB |
+| `local_insert_keeps_the_node_condition` | pass, 2 of 2 covers | 152 s | 4.0 GB |
+| `local_root_link_gives_the_node_condition` | pass, 1 of 1 covers | 17 s | not measured separately (below the 4.0 GB of the run before it) |
+| Verus `btree-tree-model.rs` (`--no-cheating`) | 20 verified, 0 errors | 1.4 s | 0.3 GB (run alone) |
+| 4 Kani controls, 5 Verus controls, 7 text controls | all detected or refused | 361 s Kani, 6 s Verus | at most 4.0 GB |
+| `python3 scripts/btree_local.py --kani --verus --controls` as a whole | `status: pass`, `complete: true` | the sum of the above | |
+| `bash scripts/verify.sh` (quick: `test_verify.py`, `cargo fmt --all --check`, `cargo test --locked --offline --all-features`, clippy with all features and with none, `-D warnings`) | PASS; 101 script tests OK, 463 Rust tests passed | 210 s for the script tests | |
+| `python3 scripts/check_unsafe_inventory.py`, `btree_bindings.check()` | pass (608 blocks routed; 225 bindings) | | |
+| `bash scripts/verify.sh --check docs` | PASS | | |
+| not run: `verify_btree.py --kani`, `verify_direct_verus.py`, `source_certificate.py`, Miri | | | |
+
+Earlier attempts in this session, kept as results: the first fixture (every
+child a separate `node::allocate` object, the node kind chosen by a symbolic
+layout) ran out of memory in CBMC's propositional conversion (15 GB machine;
+not a pass); a typed pool `[MaybeUninit<Leaf<(), ()>>; 13]` aborted CBMC 6.11
+with an internal invariant violation (`bits2expr`, a struct with zero-sized
+arrays; not a pass); a whole-array `==` of the pool counts failed an unwinding
+assertion in `memcmp` and was replaced by an element loop. The pool of
+untyped header words is the form that verifies.
+
+#### Does it scale, and the level-walking loops
+
+- *Kernels.* Split (one node, thirteen child headers) takes about 1.7 minutes
+  and 3 GB; insert about 2.5 minutes and 4 GB. `merge` and the two steals touch a
+  parent, two siblings and their children (three nodes, up to 36 child
+  headers); that is not run yet, and the first fixture shows that the object
+  count decides memory, so it is the next thing to measure, not a given.
+- *Model.* The whole model verifies in about a second. Removal needs the
+  underflow path (`count == 4` transiently), which the invariant must admit
+  inside an operation; not written yet.
+- *Level loops: the working idea does not hold as stated.* "One loop step in
+  A, the iteration in B" assumes Kani can run one iteration of the real loop.
+  The loops of `search`, `Cursor::first`/`last`/`next`/`prev`, `plan_insert`,
+  `commit_insert`, the rebalance loop of `remove_at`, `shrink_root`,
+  `advance_owned` and `fix_border` are not functions of their own: Kani can
+  run the whole function, which iterates `height` times for a symbolic height,
+  or it needs a `cfg(kani)` loop contract, whose havoc turns the node pointer
+  into an arbitrary address. What does hold is a three-way split: the
+  kernels a loop body calls (`node::child`, `node::parent`, `node::len`, the
+  seven movers) are local steps in A; the arithmetic of one iteration is the
+  existing Verus maintained caller of that body
+  (`btree_descend_caller`, `btree_cursor_step_caller`, `btree_plan_caller`,
+  `btree_commit_split_caller`, `btree_rebalance_caller`, `btree_retire_chain_caller`,
+  ...), proved for arbitrary header values under the tree premises; and the
+  model in B supplies those premises at every iteration. The link between
+  the loop body and its maintained caller is the existing whole-body text pin
+  (`btree_callers.BODIES`). So for the loops, A proves kernels, not loop
+  steps, and the loop body itself is on the projection side of the boundary.
+
+#### Draft rule text for a new basis
+
+Direction approved by the owner on 2026-12-08; rule text awaiting owner
+confirmation. Until it is confirmed no row has this basis.
+
+**`local-induction@projection`.** A basis of its own, reported under this
+name and count and never merged into `solver-and-source-connected`,
+`instantiated-kani` (any form), `trust-boundary` or any other basis. It is
+not a solver proof of the product: a Kani proof of node-local steps for a
+listed instantiation and a Verus proof on a model are joined by a reviewed
+projection. A contract (or a row listed in `ROW_BASES`) has it only when
+`scripts/btree_local.py` establishes all of:
+
+1. *Local steps (actual-Rust Kani).* Every node kernel that the row's product
+   function calls is run by a registered harness on a node neighbourhood whose
+   node height is a free value, with every header word outside the node-local
+   condition arbitrary. The harness asserts the node-local condition of its
+   fixture, asserts the statement of the kernel, and asserts the frame (the
+   header words of every object of the neighbourhood that the statement does
+   not name are unchanged; nothing else is allocated). Its `kani::assume` list
+   is exactly the pinned precondition of the statement. Every `kani::cover!`
+   is satisfied. A callee may be replaced only by a precondition stub in the
+   manner of rule A.
+2. *Extension (Verus).* On a pointer-free recursive tree, with
+   `--no-cheating` and no `assume`/`external_body`: the model operations
+   keep the whole-tree invariant at every height; each use of a model
+   operation is under a proved precondition that is the harness's pinned
+   assumption; and the premise of the row's contract is proved from the
+   whole-tree invariant at the model position that corresponds to the row.
+3. *One statement text.* The statements are one file compiled by both tools:
+   the harness asserts its executable predicates, Verus proves each predicate
+   equal to its specification and proves that the specification implies the
+   model operation. The checker pins the file, the harness assertion and
+   assumption lists, and the hypotheses of the model lemmas.
+4. *Projection (reviewed, not proved).* The product function that composes
+   the kernels has its whole body pinned (`btree_callers.BODIES`) and is
+   listed with the model function it is read as. This is the trust boundary
+   of the basis, of the kind of the existing projection models with their
+   source bindings.
+5. *Controls.* For every statement: a product-body mutation that its harness
+   reports as a failed check; a weakened statement that the model lemmas
+   refuse; a weakened model that the extension refuses; and the text defects
+   of the checker (changed statement file, dropped assertion, added
+   assumption, widened hypothesis, another statement file, changed kernel,
+   changed projected body), each refused. A compile error or a resource
+   failure is not a detection.
+6. *Coverage of a contract.* A contract gets the basis only when every
+   product caller of its kernel is projected in (4); otherwise only the
+   listed rows do, and the rest stay stated.
+7. *Report.* The certificate lists each row with the instantiation of its
+   harnesses (`K = V = ()`, free height), the statements, the model theorem
+   and the projected bodies. Whether rows of this basis block completion is
+   for the owner to set.
+
+Trusted and stated with every row: items 1 to 4 of "What the connection
+trusts" above, Kani's own boundary (its model of `core`, CBMC) and the fixed
+compiler item.
+
+Open points for the owner in this text: the name; whether a row of this
+basis blocks completion; whether `K = V = ()` alone suffices or a sized pair
+is required for the kernels that move pairs; and whether the existing
+maintained callers may serve as the per-iteration step of the level loops
+(the three-way split above).
+
+#### State of the milestone against the rows
+
+No contract is covered yet even under the draft: `node::insert` has callers
+outside this path (`commit_fit`, `bulk_push`, the root case of
+`commit_insert`), and the premises of the `commit_insert` rows
+(`btree_commit_split_caller`: `edge<=11`, `level<height`, `parent_index<=11`)
+are not yet stated as theorems of the model at the projected positions (item
+2, last clause). The milestone shows the three parts working together on one
+path; it does not close a row.

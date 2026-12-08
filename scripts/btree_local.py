@@ -49,7 +49,7 @@ OUT = ROOT / 'target/verification/btree-local'
 
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
-    FACTS: '4bf13bfa7c457d680f537a1eb3f0eca0b1d61f1315f42b12963b43c297fcffe2',
+    FACTS: '6f3c7707f097c9ebade7e609fca9e8ead869ce16f4c36bd520bbe6a8b4543866',
     HARNESSES: '9a3a7567e91102686bdad6e71cb4df9e2094471295bd9dc999c4cf8fa31237c8',
     MODEL: 'c6b1f73d2e591c3e1643b647a55bd514bfca27964577cd0392a253c795221df3',
 }
@@ -142,7 +142,7 @@ def check(root=ROOT, pins=None, statements=None):
         assert digest(texts[name]) == pin, ('B-tree local connection: pinned text changed', name, digest(texts[name]))
     # One statement file for both tools.
     proofs = strip(texts[PROOFS])
-    assert '#[path="local_fact_proofs.rs"]modlocal_facts;#[path="local_proofs.rs"]modlocal;' in proofs, \
+    assert '#[path="local_proofs.rs"]modlocal;#[path="local_fact_proofs.rs"]modlocal_facts;' in proofs, \
         'the Kani proof module does not include the statement file'
     model = strip(texts[MODEL])
     assert '#[path="../../src/collections/btree_map/local_fact_proofs.rs"]pubmodfacts;' in model, \
@@ -307,13 +307,21 @@ def verus_command(entry):
 
 def run_verus(out=OUT, entry=None, name='model'):
     out.mkdir(parents=True, exist_ok=True)
-    code, log, seconds, peak = measured(verus_command(entry or ROOT / MODEL), out / (name + '.verus.json'))
+    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    started = time.time()
+    # The verdict is JSON on stdout; diagnostics go to stderr.
+    result = subprocess.run(verus_command(entry or ROOT / MODEL), cwd=ROOT, capture_output=True, text=True)
+    seconds = round(time.time() - started, 1)
+    peak = round(max(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, before) / 1024)
+    (out / (name + '.verus.json')).write_text(result.stdout)
+    (out / (name + '.verus.log')).write_text(result.stderr)
     try:
-        verdict = json.loads(log[log.index('{'):])['verification-results']
+        verdict = json.loads(result.stdout)['verification-results']
     except (ValueError, KeyError):
-        verdict = dict(success=False, verified=0, errors=-1)
-    return dict(exit_code=code, seconds=seconds, peak_child_rss_mb=peak, verified=verdict.get('verified'),
-                errors=verdict.get('errors'), success=bool(code == 0 and verdict.get('success') and verdict.get('errors') == 0))
+        verdict = dict(success=False, verified=0, errors=None)
+    return dict(exit_code=result.returncode, seconds=seconds, peak_child_rss_mb=peak, verified=verdict.get('verified'),
+                errors=verdict.get('errors'), vir_error=bool(verdict.get('encountered-vir-error')),
+                success=bool(result.returncode == 0 and verdict.get('success') and verdict.get('errors') == 0))
 
 
 # Part A defects: a changed product kernel in a copy; the named harness must
@@ -373,7 +381,8 @@ def solver_controls(out=OUT, kani=True, verus=True):
                 assert text.count(old) == 1, (name, 'mutation target is not unique')
                 (work / file).write_text(text.replace(old, new))
                 row = run_verus(out, work / MODEL, name)
-                detected = row['exit_code'] != 0 and isinstance(row['errors'], int) and row['errors'] > 0
+                detected = (row['exit_code'] != 0 and isinstance(row['errors'], int) and row['errors'] > 0
+                            and not row['vir_error'])
                 results.append(dict(name=name, part='C' if file == FACTS else 'B', tool='verus', detected=bool(detected),
                                     errors=row['errors'], verified=row['verified'], seconds=row['seconds']))
     return results
@@ -390,21 +399,24 @@ def main():
         print(json.dumps({name: digest((ROOT / name).read_text()) for name in PINS}, indent=1))
         return 0
     report = dict(connection=check(), text_controls=text_controls() if args.controls else None)
+    failures = []
     if args.kani:
         report['kani'] = run_kani()
-        assert all(row['passed'] for row in report['kani']), report['kani']
+        failures += [row for row in report['kani'] if not row['passed']]
     if args.verus:
         report['verus'] = run_verus()
-        assert report['verus']['success'] and report['verus']['verified'] >= MINIMUM_VERIFIED, report['verus']
+        if not (report['verus']['success'] and report['verus']['verified'] >= MINIMUM_VERIFIED):
+            failures.append(report['verus'])
     if args.controls and (args.kani or args.verus):
         report['solver_controls'] = solver_controls(kani=args.kani, verus=args.verus)
-        assert all(row['detected'] for row in report['solver_controls']), report['solver_controls']
-    report['complete'] = bool(args.kani and args.verus and args.controls)
+        failures += [row for row in report['solver_controls'] if not row['detected']]
+    report['status'] = 'fail' if failures else 'pass'
+    report['complete'] = bool(args.kani and args.verus and args.controls and not failures)
     report['basis'] = 'none: the rule text awaits the owner (docs/premise-proofs.md, Unit 3)'
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({key: value for key, value in report.items() if key != 'connection'}, indent=1))
-    return 0
+    return 1 if failures else 0
 
 
 if __name__ == '__main__':

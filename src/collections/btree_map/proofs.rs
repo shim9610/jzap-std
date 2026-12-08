@@ -287,7 +287,7 @@ fn suffix_every_node_edge() {
 
 // Issue #16 unit 3: node-local steps (part A) and the statements they share
 // with the Verus tree model (tools/direct-verus/btree-tree-model.rs).
-#[path = "local_fact_proofs.rs"]
-mod local_facts;
 #[path = "local_proofs.rs"]
 mod local;
+#[path = "local_fact_proofs.rs"]
+mod local_facts;

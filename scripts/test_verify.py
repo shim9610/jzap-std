@@ -2111,4 +2111,41 @@ class LedgerBasisTests(unittest.TestCase):
         self.assertIn('open_source=counts[UNPROVED]+counts[STATED_NOT_PROVED]',text)
 
 
+class BTreeLocalTests(unittest.TestCase):
+    """Issue #16 unit 3: the connection of node-local Kani steps to the Verus tree model."""
+    def test_connection_holds_and_every_text_defect_is_refused(self):
+        import btree_local
+        report = btree_local.check(ROOT)
+        self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link'])
+        self.assertEqual(report['pins'], btree_local.PINS)
+        controls = btree_local.text_controls(ROOT)
+        self.assertEqual([row['name'] for row in controls],
+                         ['statement-file-changed', 'harness-assertion-dropped', 'harness-assumption-added',
+                          'model-hypothesis-widened', 'model-reads-another-statement-file', 'product-kernel-changed',
+                          'projected-body-changed'])
+        self.assertTrue(all(row['refused'] for row in controls))
+
+    def test_a_statement_without_its_refinement_lemma_is_refused(self):
+        import btree_local
+        statements = {**btree_local.STATEMENTS,
+                      'split': {**btree_local.STATEMENTS['split'], 'requires': 'spec_node_ok(left,internal)'}}
+        with self.assertRaisesRegex(AssertionError, 'model lemma hypothesis is not exactly the statement'):
+            btree_local.check(ROOT, btree_local.PINS, statements)
+        statements = {**btree_local.STATEMENTS,
+                      'insert': {**btree_local.STATEMENTS['insert'], 'assumes': []}}
+        with self.assertRaisesRegex(AssertionError, 'harness assumptions changed'):
+            btree_local.check(ROOT, btree_local.PINS, statements)
+
+    def test_the_draft_grants_no_basis(self):
+        # The rule text awaits the owner: no disposition, no row and no count may change.
+        import btree_local
+        from premise_status import DISPOSITIONS, STATED_NOT_PROVED, disposition, premise
+        self.assertFalse(any('local' in name and 'projection' in name for name in DISPOSITIONS))
+        for name in ('btree_actual_insert', 'btree_actual_split', 'btree_commit_split_caller', 'btree_edge_index'):
+            self.assertEqual(premise(name)['status'], 'stated-not-proved')
+            self.assertEqual(disposition(name, {name}), STATED_NOT_PROVED)
+        import inspect
+        self.assertNotIn('premise_status', inspect.getsource(btree_local))
+
+
 if __name__=='__main__':unittest.main()

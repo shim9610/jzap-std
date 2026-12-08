@@ -104,7 +104,9 @@ pub fn kids_moved(src: &Node, from: usize, dst: &Node, to: usize, n: usize) -> b
         decreases n - j,
     ))]
     while j < n {
-        if dst.kids[to + j] != src.kids[from + j] || dst.kid_count[to + j] != src.kid_count[from + j] {
+        if dst.kids[to + j] != src.kids[from + j]
+            || dst.kid_count[to + j] != src.kid_count[from + j]
+        {
             return false;
         }
         j += 1;
@@ -123,7 +125,9 @@ pub fn split_post(old: &Node, left: &Node, right: &Node, mid: usize, internal: b
     if !same_header(old, left) {
         return false;
     }
-    if internal && !(kids_moved(old, 0, left, 0, mid + 1) && kids_moved(old, mid + 1, right, 0, 11 - mid)) {
+    if internal
+        && !(kids_moved(old, 0, left, 0, mid + 1) && kids_moved(old, mid + 1, right, 0, 11 - mid))
+    {
         return false;
     }
     node_ok(left, internal) && node_ok(right, internal)
@@ -133,7 +137,14 @@ pub fn split_post(old: &Node, left: &Node, right: &Node, mid: usize, internal: b
 /// and after; `right` is the inserted child (address and count), if internal.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_insert_post(*old, *new, i, right, right_count, internal),))]
-pub fn insert_post(old: &Node, new: &Node, i: usize, right: usize, right_count: usize, internal: bool) -> bool {
+pub fn insert_post(
+    old: &Node,
+    new: &Node,
+    i: usize,
+    right: usize,
+    right_count: usize,
+    internal: bool,
+) -> bool {
     if !(old.count < 11 && i <= old.count && new.count == old.count + 1) {
         return false;
     }

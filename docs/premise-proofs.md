@@ -751,7 +751,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | --- | --- | ---: | --- | --- |
 | 1 | Vec and Buffer owner | 59 | `len <= cap <= limit`, `byte_valid(cap)`; reservation and range results; Drain/hole and guard states tied to the owner | First attempt reverted (it changed the product). Under the constraint: step 1 done (contracts restated, no row closed); step 2 checked (no row closed: both candidates rest on a `requires` of the enclosing function); step 3 done (scanner pins borrows and pattern bindings, 10 rows bound, none closed); step 4 done (Buffer closure harnesses verified and registered; no contract changed status); step 5 done except L11 (Vec closure harnesses for the writers without a new loop invariant; the existing loop contract of `try_resize_with_init` does not verify here); step 6 done (sized capacity paths with stubbed storage, `[(); 1]`, a failing clone with bounded counts, `Capacity::for_slice`); step 7 done (task A: the loop contract of `try_resize_with_init` restated, L11 has its closure harness; task B: the splice leaves, the whole `try_finish` with a retained tail, IntoIter and the two whole-owner replacements); step 8 done for three loops (`try_resize_owned`, `try_extend_from_within`, `try_extend_fallible`: L16, L18, L19 and the iterator-driven extenders have closure harnesses) and not for two (the empty-tail loop of `try_finish`, the loop of `Buffer::collect_rest`); step 9 done (the Buffer lends have closure harnesses for a source without a bound; `scripts/owner_closure.py` reports Buffer closed and Vec not closed, blocked by the two `Vec::from_raw_parts` calls in `src/deque.rs`; four Buffer contracts are `instantiated-kani`); step 10 below |
 | 2 | Budget ledger | 15 | `occupied + available <= limit`, charge ownership | Stopped at the design (below): the ledger closure does not close. `occupied + available <= limit` holds after `commit`, cancel and `release` only for the bytes of a live entitlement. Seven product sites release a bare byte count taken from a charge retained by a storage owner of another unit, and no closure pairs an owner's layout and policy with a ledger charge. No contract moved, no file other than this document changed |
-| 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
+| 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Stopped at the design (below, "Unit 3: B-tree"): the premises are one invariant of a heap tree (node headers behind `NonNull`, recursive shape), which no approved basis reaches. 221 rows stay stated; no contract moved, no file other than this document changed |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
@@ -8422,3 +8422,164 @@ previous subsection.
 | total | 1,197 | 1,197 |
 
 No Box/Vec credit row is stated now.
+
+## Unit 3: B-tree
+
+Issue #16, session of 2026-12-08, branch `claude/i16-btree` (start
+`336ef86`). Status: **stopped at the design.** The premises of the B-tree
+rows are facts about a heap graph (node headers behind raw pointers and the
+shape of the tree), and the approved bases do not reach them. No contract
+moved, no harness was written, and no file other than this document changed.
+Kani and Verus were not run for this unit.
+
+### Rows
+
+From `scripts/btree_bindings.check()` on this tree (the scanner inventory of
+`unsafe_sites` over the eight map files) and `premise_status.premise`: 225
+rows, 54 contracts. Four rows are `no-premise` already (`btree_initial_state`:
+`allocate`, `Spares::reserve`, `Spares::recycle`). The other 221 rows, in 53
+contracts, are `premise-stated-not-proved`. The three set files have no
+unsafe or metadata site (`verify_btree_set.bindings` asserts it), so every
+row is under `src/collections/btree_map*`. The B+ ancestor read and the
+bounded `kani:` scenarios are unit 10 and are not counted here.
+
+The `requires` of the 53 contracts (`tools/direct-verus/btree-adapters.rs`,
+`tools/memory-proof/btree.verus.rs`), grouped by the fact they need:
+
+| Group | Premise, in the words of the maintained functions | Contracts | Rows |
+| --- | --- | ---: | ---: |
+| G1 node count | `count<=11` of a node read through `node::len`; span arguments inside 11 pairs or 12 edges (`i<11`, `i<12`, `from+count<=11`, `n<=11`, `to<=11`) | 20 | 66 |
+| G2 kernel occupancy | the occupancies a node kernel is called with: `old<11,i<=old` (insert), `old==11` (split), `0<old<=11,i<old` (remove), `left_old+right_old+1<=11`, `0<parent_old<=11,i<parent_old` (merge, steals), `index<=left_old` (suffix) | 7 | 14 |
+| G3 cursor and parent index | `index<count` (pair cursor), `index<=count` (leaf edge), `parent_index<=parent_count`, `index<=11` of a packed position | 9 | 68 |
+| G4 heights and shape | `height<usize::BITS`, `level<height` for a node that has a parent, `counts@.len()>height` (a path of `height` edges below the root exists), `children>0 ==> height>0`, `0<count` on a border path, `left==11` in packed construction, `count<5` with `left<=11,right<=11` at a rebalance | 13 | 54 |
+| G5 lengths and credit | `remaining>0`, `length<usize::MAX`, a recounted subtree `<=limit`, `allocated+1<=reserved+retired` | 4 | 19 |
+| G6 function-local guard only | `height>0` (`shrink_root`, from its own `while`), `remaining>0` (`State::take`, from its own early return); counted in G4 and G5 | (2) | (7) |
+| Marker impls | 14 `unsafe impl Send`/`Sync` rows bound to `btree_cursor_state` and 2 bound to `btree_layout_slot`; the contract's numeric premise does not describe the site | (2) | (16) |
+
+A contract is listed under the first group its `requires` needs; most G3 and
+G4 contracts also carry `count<=11`. The group sums (66, 14, 68, 54, 19; 221 in all) are a
+reading aid; the dispositions below do not depend on the split.
+
+### The tree invariant
+
+Every premise above is a consequence of one invariant of a live map, written
+here in the words the maintained callers use
+(`docs/direct-source-migration.md`, "B-tree callers through product kernels",
+lists the same nine premises as stated):
+
+1. *Node header.* Every live node has `count<=11`. A node with a parent has
+   `parent_index<=parent_count`, and the parent's edge `parent_index` is that
+   node.
+2. *Shape.* The root has no parent. A node at `level>0` has `count+1`
+   initialized live children at `level-1`; a node at level 0 is a leaf
+   allocation. Every leaf is `height` edges below the root, and
+   `height<usize::BITS`.
+3. *Balance.* A non-root node has `count>=5` between operations; an internal
+   node has `count>0`.
+4. *Length.* `len` is the number of initialized pairs of the tree.
+5. *Dependent states.* A pair cursor has `index<count` of its node and its
+   packed height is the node's level; a vacant cursor is a leaf edge
+   `index<=count`. `State`, `BorrowState`, `OccupiedEntry`, `VacantEntry`,
+   `IntoIter` and `ExtractIf` hold such cursors of one live interval with
+   `remaining` pairs. An `InsertPlan` holds one spare per full node of the
+   path and its `stop` is the first node that is not full. A `Spares` list
+   threads empty nodes through `parent` and tags the kind in `parent_idx`. A
+   `Pool` holds at least one node per node the packed output still needs.
+
+Items 1 to 4 quantify over every node of a tree of unbounded size (up to
+`usize::BITS - 1` levels of up to twelve children). Item 2 is recursive: a
+node header does not store its own level or kind, so "this node is internal"
+is not a fact of one node; it is fixed by the distance from the root.
+
+### Constructors and writers of the invariant words
+
+Scanner inventory (`state_sites` over the map files, `cfg(kani)` proof
+modules excluded; the pointer writes that the assignment channel does not
+see were read from the source and are marked).
+
+| Word | Where it lives | Writers |
+| --- | --- | --- |
+| `Leaf::len` (`Count`, private tuple field of `node.rs`) | node header, behind `NonNull<Leaf<K, V>>` | two constructions of `Count`: `allocate` (`addr_of_mut!(..).write(Count(0))`, a pointer write) and `set_len` (`(*node.as_ptr()).len = Count(n as u16)`). `set_len` is called on 13 lines of `node.rs` (`insert`, `split`, `move_suffix`, `remove_leaf`, `merge`, `steal_left`, `steal_right`, `Spares::recycle`) and once in `operations.rs` (`clone_node`) |
+| `Leaf::parent`, `Leaf::parent_idx` | node header | assignments: `set_child` (both), `Spares::reserve`, `Spares::take`, `Spares::recycle` (both, as list link and kind tag), `BTreeMap::shrink_root` (`parent = None`); pointer writes in `allocate`. `set_child` has 7 call lines (`fix`, `steal_right`, `commit_insert`, `try_split_off`, `clone_node`, `pillar_from_pool`, `bulk_push`); `fix` has 7 call lines in `node.rs` |
+| `Branch::edges` | node body | pointer writes only: `edge(..).write` in `set_child`, `insert`, `steal_left`; `ptr::copy` in `edges` |
+| `BTreeMap::root`, `height`, `len` | owner struct | 14, 11 and 17 assignments (`clear`, `commit_fit`, `commit_insert`, `remove_at`, `shrink_root`, `bulk_push`, `pillar_from_pool`, `try_append`, `try_split_off`, the three clones, `into_iter`) and the struct literal of `new_in` |
+| `Cursor::position` | value type, copied freely | `Cursor::new` (23 call lines outside `node.rs`) and `set_index`; `BorrowEdge` likewise |
+| `State`/`BorrowState` `front`, `back`, `remaining` | iterator structs | 7, 6 and 6 assignments, and the struct literals of `new`, `empty`, `clone`, `remaining`, `range_state` |
+| `Spares::head`, `NodeGuard::pairs`/`children`, `InsertPlan` fields | guard structs | 4 assignments of `head`, 2 + 2 of `pairs`/`children`, and their struct literals |
+
+Two things follow. The header words are not fields of an owner struct: all
+four node words are also written through `addr_of_mut!`, `ptr::write`
+and `ptr::copy`, which the scanner's assignment, borrow and pattern channels
+do not list, so a pinned writer set would need a new channel. And no writer
+is total: `set_len(node, n)` stores whatever `n` it is given; the value is
+at most 11 only because of the occupancy the caller read from other nodes
+(G2), which is the invariant again.
+
+### Why no approved basis closes it
+
+| Basis | Finding |
+| --- | --- |
+| `state-invariant`, `direct-source`, `verified-caller` | Every B-tree product type holds a `NonNull` (`Link<K, V>`), which this Verus does not accept (`docs/direct-source-migration.md`; unit 1, "Approach under the constraint"). The maintained callers are verified over integers with the tree premises as their `requires`; the callers of those callers are the product functions themselves |
+| `instantiated-kani` | The basis needs harnesses that start from an arbitrary owner under the invariant (a pinned fixture helper, no other assumption) and an inductive closure over a pinned writer set. An arbitrary owner here is an arbitrary tree: Kani has no nondeterministic heap, so a fixture must allocate a concrete number of nodes, which fixes a maximum height and node count. That is a bounded scenario of the kind unit 10 is to replace, not "every machine word" of the owner; calling a height bound an instantiation would widen the rule, whose instantiations name the element type. The existing 21 harnesses already run each node kernel over every occupancy under the kernel's own precondition (`leaf_insert_remove_every_slot`, `split_every_incoming_edge`, `merge_every_fitting_occupancy`, the two borrows, `suffix_every_node_edge`); what is missing is that the callers establish that precondition, which is G2 to G4 |
+| `instantiated-kani` on level loops | `search`, `Cursor::first`/`last`/`next`/`prev`, `plan_insert`, the rebalance loop of `remove_at`, `shrink_root`, `advance_owned`, `fix_border` and `try_split_off` walk one level per iteration through a pointer read from a node. A `cfg(kani)` loop contract havocs the loop variables; a havocked `Link` is an arbitrary address, and a loop invariant cannot state that it is a live node of the tree without the heap model above |
+| rule A (`+local`), rule C (`+trust`) | Both need the contract's owner closed in `owner_closure.py`. No B-tree owner is closed. The G6 facts (`height>0`, `remaining>0`) come from a guard in the same function, the case of `Scratch::pop` (`scratch_pop_caller`, unit 8), which stayed stated; and the rows of those two contracts are the `unsafe fn` and its blocks, which also read nodes |
+| rule D (`guarded-store`) | Admits exactly the one site of its pinned table |
+| rule E, `instantiated-kani@method`, `pinned-drop-model`, `relaxed-projection`, `pinned-ownership-induction` | Each is limited by its approval to named types or contracts of units 2 and 9. |
+| `trust-boundary` | No premise is an item of the fixed list. The node counts, indices and heights are library state; the user callback item (`Ord` returns) is already how `btree_search_node_caller` treats comparison replies and does not bound a count |
+| restating a contract as `no-premise` | Considered for G6 only and not done: the maintained function would lose its `requires`, but the rows it is bound to (`unsafe fn take`, `unsafe fn shrink_root` and their blocks) call `Cursor::next`/`prev` and read `node::len`, `node::child`; the row would be reported as connected while the premise of the unsafe call stays unproved |
+
+The marker-impl rows have no numeric premise to prove. Their obligation is
+that the tree owns its nodes exclusively (item 2 with unique ownership). No
+approved basis names it and they stay stated.
+
+### Feasibility at a bounded instantiation, not run
+
+A closure at `K = V = ()` over trees of height at most one (a root with up to
+twelve leaves, at most 143 pairs) was not built or probed, so whether Kani
+completes whole methods on such a fixture is not known. It would prove the
+invariant for those trees only, the rows would have to carry that bound, and
+no approved basis reports such a row. It is option 1 below.
+
+### Row counts for this unit
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| `no-premise` (solver-and-source-connected when the contract is verified) | 4 | 4 |
+| `premise-stated-not-proved` | 221 | 221 |
+| total | 225 | 225 |
+
+Rows left stated: all 221, for the reason of their group above.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `scripts/btree_bindings.check()` (phase pins, kernel envelopes, caller correspondence, 225 bindings) | pass |
+| `bash scripts/verify.sh --check docs` | PASS (after `cargo fetch --locked`; the first run failed offline on the missing `proptest` package of the fresh container) |
+| `python3 scripts/test_verify.py` | 98 tests OK (197 s), run on this tree before the docs check |
+| Kani, Verus, `verify_btree.py`, `source_certificate.py`, `cargo test`, clippy, format | not run: no source, harness or script changed |
+
+### Decisions for the owner
+
+The unit cannot proceed under the approved bases. Any of the following needs
+an owner decision; none was started.
+
+1. *Bounded-shape Kani closure as a basis of its own.* Whole methods at
+   `K = V = ()` (and one sized pair) from an arbitrary tree of height at most
+   one or two, every count and index nondeterministic, reported under a new
+   name that carries the height bound and does not unblock completion by
+   itself unless the owner says so. Needs a tree fixture, a harness per constructor and writer
+   (not counted yet) and a writer channel for pointer writes in the scanner.
+2. *A separation-logic proof with VeriFast for every `K`, `V`.* VeriFast is
+   already an auxiliary tool (`docs/verification/verifast.md`) and has
+   recursive heap predicates, which is what items 1 to 4 need. It would have
+   to be accepted as a basis for these rows; today it changes no disposition.
+   Its recorded scaling limits and the trusted std overlay apply.
+3. *Local-neighbourhood induction with Kani.* Harnesses over one node, its
+   parent and siblings with every header word arbitrary, product callees
+   replaced by precondition stubs, and the frame argued from the fixture
+   (an access outside the allocated neighbourhood fails in Kani). It is a new
+   proof form: the composition over levels is a hand induction, and item 2
+   (level and kind) has no node-local statement.
+4. *Leave the 221 rows stated* and record the tree invariant as the stated
+   boundary of the B-tree.

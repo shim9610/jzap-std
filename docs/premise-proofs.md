@@ -8694,6 +8694,10 @@ first argument of `self.used.compare_exchange` in `reserve`: `used` becomes
 `next`). Run alone on a copy: the mutated source compiles and the
 phase/argument binding refuses it.
 
+The full `python3 scripts/verify_shared.py --mutations` was then run on the
+tree of `9065ae2`: exit 0, every control detected, including
+`budget-compare` (187 bindings; without `--kani`).
+
 #### Vec and Box local premises: applied by precedent (2026-12-08)
 
 The unit's questions are in its section on the branch

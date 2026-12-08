@@ -12,6 +12,7 @@ from callsite_projection import PINNED_BODIES,STATE_CALLERS
 from verify_source import verify as direct
 from premise_status import verified_function_names
 import credit_closure
+import allocation_closure
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'target/verification/shared/proofs'
 VERUS=Path(os.environ.get('JZAP_VERUS','/workspace/.devtools/verus/verus-x86-linux/verus'))
@@ -41,7 +42,7 @@ def core_bindings():
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--kani',action='store_true');p.add_argument('--mutations',action='store_true');p.add_argument('--loom',action='store_true');a=p.parse_args()
     OUT.mkdir(parents=True,exist_ok=True);(OUT/'summary.json').unlink(missing_ok=True)
-    files=sorted((ROOT/'src').rglob('*.rs'))+[ROOT/'scripts/shared_bindings.py',ROOT/'scripts/premise_status.py',ROOT/'scripts/credit_closure.py',ROOT/'scripts/callsite_projection.py',ROOT/'scripts/verify_source.py',ROOT/'scripts/verify_direct_verus.py',ROOT/'scripts/verus_composition.py',Path(__file__),ROOT/'tools/memory-proof/shared.verus.rs',*storage_kernel.INPUTS,ROOT/'tools/panic-audit/Cargo.toml',ROOT/'tools/panic-audit/Cargo.lock']+sorted((ROOT/'tools/panic-audit/src').rglob('*.rs'))+sorted(f for f in (ROOT/'tools/shared-loom').rglob('*') if f.is_file() and 'target' not in f.relative_to(ROOT).parts)
+    files=sorted((ROOT/'src').rglob('*.rs'))+[ROOT/'scripts/shared_bindings.py',ROOT/'scripts/premise_status.py',ROOT/'scripts/credit_closure.py',ROOT/'scripts/allocation_closure.py',ROOT/'scripts/callsite_projection.py',ROOT/'scripts/verify_source.py',ROOT/'scripts/verify_direct_verus.py',ROOT/'scripts/verus_composition.py',Path(__file__),ROOT/'tools/memory-proof/shared.verus.rs',*storage_kernel.INPUTS,ROOT/'tools/panic-audit/Cargo.toml',ROOT/'tools/panic-audit/Cargo.lock']+sorted((ROOT/'tools/panic-audit/src').rglob('*.rs'))+sorted(f for f in (ROOT/'tools/shared-loom').rglob('*') if f.is_file() and 'target' not in f.relative_to(ROOT).parts)
     digest=lambda:hashlib.sha256(b''.join(str(f.relative_to(ROOT)).encode()+b'\0'+f.read_bytes()for f in files)).hexdigest()
     before=digest();results=[]
     direct_numeric=direct(['shared-numeric'],OUT/'direct-numeric',a.mutations)
@@ -55,6 +56,8 @@ def main():
     bindings=check();core=core_bindings()
     # Issue #16 unit 6: the pinned site inventory and proof items of the Rc credit closure.
     credit_sites=credit_closure.check(ROOT);credit_rows=credit_closure.check_rows(ROOT,bindings);credit_controls=[]
+    # The pinned sites, proof items, rows and requires splits of the allocation guard closure.
+    allocation_sites=allocation_closure.check(ROOT);allocation_rows=allocation_closure.check_rows(ROOT,bindings);allocation_controls=[]
     # The storage kernel is placed in front of the model in every composition.
     template=storage_kernel.kernel()+(ROOT/'tools/memory-proof/shared.verus.rs').read_text()
     squeeze=lambda text:re.sub(r'\s+','',re.sub(r'//[^\n]*','',text))
@@ -79,12 +82,14 @@ def main():
     assert '{'+strip(block(prefix_source,'unsafe fn initialize_one<'))+'}'==STATE_CALLERS[('src/init/prefix.rs','initialize_one','')][1],'prefix initialize_one body changed'
     model('actual-numeric-calls-and-phase-models',template)
     if a.kani:
-        for name,pattern,count in [('kani','shared::proofs::',20+len(credit_closure.HARNESSES)),('kani-budget','budget::concurrent::proofs::',2)]:
+        for name,pattern,count in [('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.HARNESSES)),('kani-budget','budget::concurrent::proofs::',2)]:
             _,log=run(name,['cargo','kani','--lib','--harness',pattern])
             assert f'Complete - {count} successfully verified harnesses, 0 failures, {count} total.'in log
         # The credit harnesses again by exact name, with every cover satisfied, and the product-defect controls.
         credit_closure.kani(ROOT,OUT/'credit')
         if a.mutations:credit_controls=credit_closure.kani_controls(ROOT,OUT/'credit')
+        allocation_closure.kani(ROOT,OUT/'allocation')
+        if a.mutations:allocation_controls=allocation_closure.kani_controls(ROOT,OUT/'allocation')
         reduced=['reduced_model_guard_matches_every_bounded_raw_reservation',
             'buffered_increment_rolls_back_exactly_its_own_credit',
             'flagged_weak_clone_release_preserves_layout_and_lock_separation',
@@ -196,9 +201,10 @@ def main():
     assert digest()==before,'shared source changed during verification'
     report=dict(status='pass',source_sha256=before,source_unchanged=True,bindings=bindings,core=core,results=results,kani_run=a.kani,loom_run=a.loom,
         credit_closure=dict(sites=len(credit_sites),rows=sum(credit_rows.values()),harnesses=[credit_closure.qualify(n) for n in credit_closure.HARNESSES],kani_controls=credit_controls),
+        allocation_closure=dict(sites=len(allocation_sites),rows=allocation_rows,harnesses=[allocation_closure.qualify(n) for n in allocation_closure.HARNESSES],kani_controls=allocation_controls),
         direct_numeric=direct_numeric,word_domain='Verus Either32Or64; no word-type body rewriting',
         verified_functions=sorted(verified_function_names(template)),
-        kani_harnesses=['shared::proofs::'+n for n in re.findall(r'#\[kani::proof\](?:\s*#\[[^\n]+\])*\s*fn (\w+)\(', (ROOT/'src/shared/proofs.rs').read_text())]+[credit_closure.qualify(n) for n in credit_closure.HARNESSES]+['budget::concurrent::proofs::concurrent_budget_admission_all_machine_words','budget::concurrent::proofs::actual_concurrent_reservation_commit_and_cancel'],
+        kani_harnesses=['shared::proofs::'+n for n in re.findall(r'#\[kani::proof\](?:\s*#\[[^\n]+\])*\s*fn (\w+)\(', (ROOT/'src/shared/proofs.rs').read_text())]+[credit_closure.qualify(n) for n in credit_closure.HARNESSES]+[allocation_closure.qualify(n) for n in allocation_closure.HARNESSES]+['budget::concurrent::proofs::concurrent_budget_admission_all_machine_words','budget::concurrent::proofs::actual_concurrent_reservation_commit_and_cancel'],
         platform_refinement=dict(native_fast_target='Linux x86-64, 64-bit pointers, four/five-level paging native ABI',
             assumptions=['at most positive-i32 native task IDs','distinct suspended native activations occupy nonempty valid storage below the 2^56-byte user address ceiling'],
             pending_bound='less than 2^56 + 2^31, hence less than isize::MAX',

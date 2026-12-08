@@ -780,6 +780,30 @@ TRUST_TEXT = {
 }
 
 
+# Issue #16 unit 6, owner decision on question 2 of 2026-12-08 (docs/premise-proofs.md, "Allocation
+# as an owner"): rows of scripts/allocation_closure.ROWS are instantiated-kani (the guard's own
+# invariant) or instantiated-kani+local (a local fact discharged at the row's callee by the Kani
+# run of the real function), under the three widenings limited to the owner Allocation<C, P>. A
+# row has the basis only while the closure is checked on this source (ALLOCATION_CHECKED, added
+# by the certificate after allocation_closure.check and check_rows pass) and every harness and
+# every Kani product-defect control of the closure is in the verified set.
+ALLOCATION_CHECKED = 'allocation-closure:checked'
+
+
+def allocation_basis(contract, site, verified):
+    """INSTANTIATED or INSTANTIATED_LOCAL for a row of the allocation closure, else None."""
+    import allocation_closure as ac
+    if site is None or ALLOCATION_CHECKED not in verified:
+        return None
+    entry = ac.row(contract, site)
+    if entry is None:
+        return None
+    needed = [*('kani:' + ac.qualify(h) for h in ac.HARNESSES), *('kani-control:' + c[0] for c in ac.KANI_CONTROLS)]
+    if not all(x in verified for x in needed):
+        return None
+    return entry['basis']
+
+
 TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
 
 
@@ -1263,6 +1287,9 @@ def disposition(contract, verified, closure=None, site=None):
     credit = credit_basis(contract, site, verified) if basis is None else None
     if credit:
         return credit
+    guard = allocation_basis(contract, site, verified) if basis is None else None
+    if guard:
+        return guard
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

@@ -227,7 +227,8 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(refused), len(cc.TEXT_CONTROLS) + 6)
         self.assertEqual(len(cc.KANI_CONTROLS), 8)
         # The shared Kani job counts the model harnesses and the credit harnesses.
-        self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES))", (ROOT / 'scripts/verify_shared.py').read_text())
+        self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.HARNESSES))",
+                      (ROOT / 'scripts/verify_shared.py').read_text())
 
     def test_unit6_rows_applied_by_precedent_keep_their_pins(self):
         # Issue #16, unit 6: the owner's precedent rule of 2026-12-08 applied to questions 4 to 7.
@@ -345,6 +346,42 @@ class ReplayTests(unittest.TestCase):
         finally:
             cc.ROWS.clear()
             cc.ROWS.update(saved_rows)
+
+    def test_allocation_guard_rows_need_the_checked_closure(self):
+        # Issue #16, unit 6 (owner decision on question 2 of 2026-12-08): Allocation<C, P> as an owner.
+        import allocation_closure as ac
+        import premise_status as ps
+        import shared_bindings as sb
+        bindings = sb.check()
+        rows = [(b['site'], b['contract']) for b in bindings]
+        self.assertEqual(len(ac.check(ROOT)), 59)
+        self.assertEqual(ac.check_rows(ROOT, bindings), 31)
+        self.assertEqual((len(ac.HARNESSES), len(ac.KANI_CONTROLS), len(ac.SPLIT)), (10, 8, 8))
+        # Every widening has a Kani product-defect control.
+        self.assertEqual({c[1] for c in ac.KANI_CONTROLS}, {'closure', 'widening 1', 'widening 2', 'widening 3'})
+        full = {c for _, c in rows} | {ps.ALLOCATION_CHECKED} | {'kani:' + ac.qualify(n) for n in ac.HARNESSES} \
+            | {'kani-control:' + c[0] for c in ac.KANI_CONTROLS}
+        moved = [(s, c) for s, c in rows if ac.row(c, s)]
+        self.assertEqual(len(moved), 31)
+        self.assertEqual(sorted(ps.disposition(c, full, None, s) for s, c in moved),
+                         [ps.INSTANTIATED] + [ps.INSTANTIATED_LOCAL] * 30)
+        self.assertEqual([s['function'] for s, c in moved if ps.disposition(c, full, None, s) == ps.INSTANTIATED], ['data'])
+        for site, contract in moved:
+            self.assertTrue(ac.row(contract, site)['instantiation'])
+            # Without the checked closure, any one harness or any one control: stated.
+            for missing in (ps.ALLOCATION_CHECKED, 'kani:' + ac.qualify(ac.HARNESSES[4]), 'kani-control:' + ac.KANI_CONTROLS[2][0]):
+                self.assertEqual(ps.disposition(contract, full - {missing}, None, site), ps.STATED_NOT_PROVED)
+        # Rows that need more stay stated: payload rows reached through an existing handle, the
+        # bytes copy of try_make_mut (its source is the old block), the std-only native shapes.
+        for function, contract in (('try_unwrap', 'shared_value_caller'), ('get_mut', 'shared_value_caller'),
+                                   ('as_ref', 'shared_value_caller'), ('try_make_mut', 'shared_bytes_copy_caller'),
+                                   ('native_shape', 'shared_bytes_copy_caller'), ('try_make_mut', 'shared_value_caller')):
+            found = [(s, c) for s, c in rows if s['function'] == function and c == contract]
+            self.assertTrue(found, function)
+            for site, c in found:
+                self.assertEqual(ps.disposition(c, full, None, site), ps.STATED_NOT_PROVED, function)
+        # The deliberate defects of the text and table checks.
+        self.assertEqual(len(ac.controls(ROOT)), 12)
 
     def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
         # Issue #16, unit 9: the String::from_raw_parts block is bound to its own

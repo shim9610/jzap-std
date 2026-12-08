@@ -8219,3 +8219,139 @@ variants (1 allocation, 0 frees per call, as std).
 pair. The gap is recorded as the cost of returning the input on refusal: one
 malloc/free pair, about 6 ns per call, for any caller that consumes the
 refusal.
+
+#### Step 6, `Strong::try_from_box_with` harnessed (owner approval of 2026-12-08)
+
+The owner approved verifying the product change of the previous subsection
+(`control_from_value`'s metadata-word check, `src/shared/convert.rs`, committed
+in `c3d59a2`). With it, Kani reaches the success branch of
+`Strong::try_from_box_with`, and the site is now a harnessed group site. No
+other product file changed: the only other file under `src/` that changed is
+the cfg(kani) proof file `src/boxed/charge_proofs.rs`.
+
+**Harnesses** (`boxed::charge_proofs`, each `#[kani::unwind(5)]`, run with the
+loop contracts). The helper `from_box_with` takes a Box charged on one ledger
+and converts it with the shared policy `Budget::Limited` over a second ledger.
+It checks:
+
+- before: the Box's charge is exactly its allocation layout (`charged`);
+- converted: the Box ledger is back at its start (the release in
+  `try_from_box_with`), and the shared ledger holds exactly
+  `allocation_layout::<C, P>(Layout::for_value(..))`, the control layout; after
+  the owner is dropped, the shared ledger is back at its start;
+- refused: the returned Box keeps its charge (`charged`), and the shared ledger
+  is unchanged.
+
+| Harness | Instantiation | Result |
+| --- | --- | --- |
+| `strong_rc_try_from_box_with_fixed` | `Rc<u64>`; Box ledger fixed (4096, 0); shared ledger limit 4096 (converted) and 0 (refused) | 0 of 766 failed, 2 of 2 covers satisfied |
+| `strong_rc_slice_try_from_box_with_fixed` | `Rc<[u64]>` of length 1, the same ledgers | 0 of 785 failed, 2 of 2 covers |
+| `strong_arc_try_from_box_with_fixed` | `Arc<u64>`, the same ledgers | 0 of 820 failed, 2 of 2 covers |
+| `strong_try_from_box_with_local` | `Rc<u64>`; the Box ledger and the shared ledger each an arbitrary local ledger (`local()`) | 0 of 766 failed, 2 of 2 covers |
+
+No `kani::assume` and no stub. `Arc` uses the same `Budget::Limited` policy; a
+concurrent ledger was not tried. A first form with all six conversions in one
+harness ran CBMC out of memory and was split into the three fixed harnesses.
+
+**Closure entry.** `scripts/charge_closure.py`: `STRONG_FROM_BOX` lists the four
+harnesses; the site
+`('Box', 'extract', 'src/shared/convert.rs', 'Strong', 'try_from_box_with', ..)`
+is `h(*STRONG_FROM_BOX)` (it was `open`); `INSTANTIATIONS` describes each
+harness.
+
+**Pins.**
+
+| Pin | Old | New |
+| --- | --- | --- |
+| `charge_closure.PIN_HARNESSES` | (none) | 7 items added: `from_box_with`, `from_box_fixed`, `from_box_slice_fixed` and the 4 harnesses; no existing item changed |
+| `charge_closure.PIN_BODIES` | (none; the site was `open`) | `src/shared/convert.rs\|Strong\|try_from_box_with`: `0d1b9557…0404647` (the body is unchanged since before `c3d59a2`) |
+| `shared_bindings.PHASES`, `control_from_value` body (compacted text, sha256) | `d95b88bd6eaa1c0f…` (`ptr::eq` check) | `bfc3d7d5a7b510ad…` (metadata-word check) |
+| `shared_bindings.check`, shared unsafe blocks | 98 | 99 |
+| `check_unsafe_inventory.py`: group `G15`, all blocks, shared bindings | 98, 607, 186 | 99, 608, 187 |
+
+The extra block is the word read `unsafe { new.add(i).read() != old.add(i).read() }`.
+The existing routing rule binds it to `shared_value_caller` (with
+`shared_pointer_frame` also listed). `verify_deque.py` and
+`verify_owner_protocol.py` hash the source tree per run; they have no pinned
+value that changed.
+
+**Controls.**
+
+| Control | Mechanism | Result |
+| --- | --- | --- |
+| `strong-from-box-release-changed` (the release names `Accounting::Unmetered`) | `charge_closure.py --controls` | refused: pinned function body changed |
+| `strong-from-box-release-other-bytes` (the release of `Layout::new::<()>()`) | Kani, `verify_budget_native.py --mutations`, on `strong_rc_try_from_box_with_fixed` | detected: `assertion failed: committed(ledger) == base` |
+| `strong-from-box-release-other-policy` (the release against `Accounting::Unmetered`) | the same | detected: `assertion failed: committed(ledger) == base` |
+
+The bytes control first used `Layout::new::<u8>()`. That run failed: Kani's
+dealloc layout check (`rust_dealloc must be called on an object whose
+allocated size matches its layout`) stopped the path before the ledger
+assertion, so the runner's check that the failure is a ledger assertion
+refused it. A zero-byte layout skips the dealloc call in
+`storage::deallocate` and still releases a different byte count. The whole
+`verify_budget_native.py --mutations` run was then repeated; that run is the
+one reported.
+
+**Byte check** against `72c1872`: all five executables byte-identical (691,
+834, 706, 645 and 573 functions, 0 different). None of the five contains
+`try_from_box_with` or `control_from_value`, so no function inlines them. This
+check does not cover the changed function's own machine code; that was
+compared in the previous subsection's benchmark build.
+
+**Earlier vacuous harness.** In a disposable copy with covers added,
+`shared::proofs::actual_box_slice_transfer_preserves_metadata_and_new_provenance`
+now reaches its assertions: "box built", "converted" and "assertions reached"
+satisfied; "box refused" and "conversion refused" unreachable; 0 of 698
+checks failed. The harness itself was not changed.
+
+**Checks** (fresh on the final tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| byte check against `72c1872` | 5 of 5 byte-identical; 0 different functions | 34 s |
+| `python3 scripts/charge_closure.py --controls` | pass; 20 scanner, 5 group closure and 4 trust row controls refused; group statically closed | 20 s |
+| `python3 scripts/verify_budget_native.py --mutations` | exit 0; 92 harnesses (87 with the loop contracts, 4 std, 1 unrolled), every cover satisfied; 19 Kani controls detected, 5 plan controls refused | 32 min 14 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0, pass, `source_closure_complete` true; 64 of 64 mutations detected | 21 min 57 s |
+| `python3 scripts/verify_deque.py --kani --mutations` | exit 0, pass, complete; 9 harnesses, 11 controls | 9 min 13 s |
+| `bash scripts/verify.sh --area shared --check models --check kani` | PASS: `verify_shared.py` (187 shared bindings); Kani 20 of 20 `shared::proofs` and 2 of 2 `budget::concurrent::proofs` harnesses | 1 min 51 s |
+| `verify.sh --area shared --check miri` / `miri-tree` / `miri-32` | each 59 passed (5 + 10 + 44), 0 failed | 23 s / 16 s / 23 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | 2 s |
+| `cargo fmt --all --check` | OK | under 1 s |
+| `cargo clippy --lib -D warnings` (default; `--all-features`) | OK; OK | 4 s; 2 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 451 and 463 passed, 0 failed | 86 s; 73 s |
+| `python3 scripts/test_verify.py` | 98 tests OK | 2 min 48 s |
+| `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy all features and core) | 3 min 17 s |
+| `bash scripts/verify.sh --check docs` | PASS (run after the last edit of this section) | under 1 min |
+| certificate counts | below | 6 s |
+
+`scripts/source_certificate.py` (the full campaign) was not run: it reruns
+every area and the four link profiles, and its last local campaign stopped at
+an environment failure of the mutation copies (see "Certificate" in "Ledger proof
+with real ghost parameters"). The counts below are the local recount used in the earlier
+steps: the fresh `budget-native`, `owner-protocol`, `vec-deque` and `shared`
+summaries of this step, the other area summaries and the direct-Verus summary
+reused (their sources did not change).
+
+**Group status.** Closed: every site of every group member is `harness` or
+`trust`, and `Buffer` is closed.
+
+| Before | After |
+| --- | --- |
+| `Strong::try_from_box_with` (`open`) | none |
+
+**Counts** (certificate obligations):
+
+| Disposition | Before (step 6, unrolled exchange) | After |
+| --- | ---: | ---: |
+| `trust-boundary` | 5 | 5 |
+| `pinned-ownership-induction` | 42 | 42 |
+| `pinned-ownership-induction+trust` | 0 | 62 |
+| `premise-stated-not-proved` | 915 | 854 |
+| total | 1,196 | 1,197 |
+
+62 rows moved from stated to `pinned-ownership-induction+trust`, the same 62 as
+the earlier what-if. The total grew by one: the new word-read block is a
+shared binding row (`shared_value_caller` in `control_from_value`), and it is
+stated. The stated count is therefore 854, not the 853 of the what-if. The one
+Box/Vec credit row still stated is `Box::from_raw` (`src/boxed/owned.rs`),
+which awaits an owner decision.

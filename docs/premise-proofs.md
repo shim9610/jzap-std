@@ -8828,3 +8828,19 @@ children with a weaker frame stays not admitted.
   (`owner_valid(a, size), owner_valid(b, size)`): the invariant text is
   compared once per listed owner word, and every row is still in
   `Vec<T, P, L>` (`append_owner`, `exchanged_owners`, 9 rows).
+
+#### Rows bound to a Kani harness contract (owner decision of 2026-12-08)
+
+**Vec, question 3: approved as proposed.** A row bound to an actual-Rust Kani
+harness contract (`kani:...`) may be `instantiated-kani` when
+`scripts/owner_closure.py` finds that harness admissible: its owner comes only
+from a pinned fixture helper (an arbitrary owner under the closed invariant),
+it has no other assumption, it is registered in a certificate group, and the
+row is in a function of the owner. `scripts/premise_status.py` gets this
+acceptance path beside the Verus `requires` path, with a deliberate-defect
+control for each condition. The two harnesses of `src/vec/cursor_proofs.rs`
+are restated to take their owner from `closure_owner` (12 rows; the two
+`Vec<u8>` suffix-guard rows and the two staging rows in a free function stay
+stated). The same path is open to the `kani:` rows of other units (unit 10)
+under the same conditions; a harness that starts from a concrete scenario does
+not qualify.

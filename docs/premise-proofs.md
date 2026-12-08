@@ -8188,3 +8188,34 @@ passed) on the candidate before the checked division; `cargo fmt --check` and
 `cargo clippy --lib -D warnings` (default and all features) after it. Not run:
 Miri, Kani, Verus, the byte check of the five benchmark binaries, the
 certificate.
+
+#### Step 6, the u64 from-box gap (owner decision of 2026-12-08)
+
+The `u64` rows of the benchmark above stay above +15% against std (Rc 1.425,
+Arc 1.205 with the candidate). The owner decided to keep the gap and record it.
+Neither the benchmark nor the product changes for it.
+
+**Cause** (LLVM IR and inlining remarks of the release benchmark build, under
+the ignored `target/verification/strong-from-box/u64/`):
+
+- On refusal, jzap returns the input `Box` in `Rejected`. The benchmark
+  caller's `.ok().unwrap()` drops that `Result` in an out-of-line
+  `drop_in_place`. The remark in the cold block is "too costly to inline
+  (cost=75, threshold=0)".
+- The box pointer then escapes, so LLVM keeps the box's `__rust_alloc` /
+  `__rust_dealloc` pair: 2 allocation calls and 1 free per converted value,
+  against std's 1 and 0.
+- std's `Rc`/`Arc::from(Box)` never hands the box back (an allocation failure
+  goes to `handle_alloc_error`), so LLVM removes the pair there.
+
+**Ruled out:** `control_from_value`, the release path, the budget and
+`Box::from_std`.
+
+**Confirming build** (not timed): only the benchmark caller changed, to
+`.unwrap_or_else(|_| unreachable!())`. The pair was removed in all 6 jzap `u64`
+variants (1 allocation, 0 frees per call, as std).
+
+**Decision.** No product change keeps the refusal contract and removes the
+pair. The gap is recorded as the cost of returning the input on refusal: one
+malloc/free pair, about 6 ns per call, for any caller that consumes the
+refusal.

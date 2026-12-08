@@ -90,6 +90,7 @@ fn credit_allocation_new_writes_the_given_words() {
     assert!(words(a.ptr.cast::<Control<LocalCount, Budget<'_>, ()>>()) == (expected, 1));
     drop(a);
     assert!(ledger.occupied() == 0);
+    kani::cover!(strong == 0, "a metered cyclic header");
 }
 
 // The sized constructors: one strong handle, word 1, and the implicit weak.
@@ -118,6 +119,7 @@ fn credit_sized_constructors_start_with_one_strong_credit() {
     fresh(Rc::<u64>::try_from_ref(&*source).ok().unwrap());
     assert!(words(source.ptr) == (strong, weak));
     core::mem::forget(source);
+    kani::cover!(true, "every sized constructor returned");
 }
 
 // The slice and str constructors of src/shared/value.rs and convert.rs.
@@ -139,6 +141,7 @@ fn credit_slice_constructors_start_with_one_strong_credit() {
         .ok()
         .unwrap(),
     );
+    kani::cover!(true, "every slice constructor returned");
 }
 
 #[kani::proof]
@@ -161,6 +164,7 @@ fn credit_converting_constructors_start_with_one_strong_credit() {
     drop(bytes);
     let boxed = crate::boxed::Box::try_new(kani::any::<u64>()).ok().unwrap();
     fresh(Rc::<u64>::try_from_box_with(boxed, Unmetered).ok().unwrap());
+    kani::cover!(true, "every conversion returned");
 }
 
 #[kani::proof]
@@ -172,6 +176,7 @@ fn credit_vector_constructors_start_with_one_strong_credit() {
     let mut standard = alloc::vec::Vec::<u64>::new();
     standard.push(kani::any());
     fresh(Rc::<[u64]>::try_from_std_vec(standard).ok().unwrap());
+    kani::cover!(true, "both vector conversions returned");
 }
 
 // Strong::try_clone and Strong::try_downgrade: one word, by one, or refused.
@@ -451,7 +456,9 @@ fn credit_unsizing_and_downcast_keep_the_credit() {
     assert!(words(ptr) == (strong, weak));
     let refused = Rc::<dyn core::any::Any>::downcast::<u8>(any).err().unwrap();
     assert!(words(ptr) == (strong, weak));
-    let back = Rc::<dyn core::any::Any>::downcast::<u64>(refused).ok().unwrap();
+    let back = Rc::<dyn core::any::Any>::downcast::<u64>(refused)
+        .ok()
+        .unwrap();
     assert!(back.ptr == ptr && words(ptr) == (strong, weak));
     let pinned = unsafe { Rc::into_pin_unchecked(back) };
     let pinned = crate::pin_rc_unsize!(pinned => dyn core::any::Any);
@@ -459,4 +466,5 @@ fn credit_unsizing_and_downcast_keep_the_credit() {
     core::mem::forget(pinned);
     drop(any_weak);
     assert!(words(ptr) == (strong, weak - 1));
+    kani::cover!(true, "unsized, downcast and repinned");
 }

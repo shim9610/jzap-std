@@ -8673,3 +8673,164 @@ rows under `src/budget*` are unchanged.
 **Rows left stated** (119): groups L (44), K (25), F (17), V (13), M (11),
 A (3), C (3) and I (3), each for the reason in "Why the approved bases do not
 close the groups" above.
+
+### Pinned credit induction for Rc (owner decision 1 of 2026-12-08): closure built, no row assigned
+
+The owner approved question 1 on 2026-12-08; the record is the subsection
+"Unit 6 decisions (owner, 2026-12-08)" on `claude/busy-turing-9o50cg`
+(`773804b`). This step builds the closure the decision describes. It assigns
+the basis to no row yet: two points the decision does not settle are put to the
+owner below, and the status of every row is unchanged.
+
+The only files under `src/` that changed are `cfg(kani)` proof files:
+`src/shared/credit_proofs.rs` (new) and four lines of `src/shared/proofs.rs`
+that include it (`git diff 336ef86 --stat -- src`). No machine-code comparison
+applies.
+
+**Rule text (draft, for the "Rule" section when rows are assigned).**
+
+> **`pinned-credit-induction`.** The premise it covers is "a live `Strong` or
+> `Weak` handle of an `Rc` holds one credit of its block": while the handle
+> exists the block is not deallocated and its header is initialized, the strong
+> word is at least 1 while a `Strong` handle exists, and the weak word is at
+> least 1 while a `Weak` handle or a strong credit exists. It is reported under
+> its own name and is never merged into `pinned-ownership-induction`, any form
+> of `instantiated-kani` or any other basis. It is not a solver proof. The
+> checker `scripts/credit_closure.py` establishes:
+>
+> 1. *Inventory.* From the scanner (`state_sites`, `unsafe_sites`) over the
+>    non-proof shared files: every literal of a header word, every literal of
+>    a `Strong` or `Weak` (`ptr` field), every assignment to a handle or its
+>    pointer, every `mem::forget`, every `Cell::set` of `LocalCount`, every
+>    borrow of the header policy, and, counted in the scanner's body rows, every
+>    call of a counter writer, of `ManuallyDrop::new(this)`, of `from_raw`, of
+>    `retire`, `drop_slow`, `WeakRelease` and `Allocation::new`; the `from_raw`
+>    blocks of the macros. The inventory must equal the pinned table (a site
+>    without an entry, an entry without a site and a changed count are refused).
+> 2. *Harnesses.* Every site's function is mapped to actual-Rust Kani harnesses
+>    of `src/shared/credit_proofs.rs` at `C = LocalCount` that run the real
+>    function. A block that exists on entry has arbitrary words of its phase,
+>    assumed only in three pinned fixture helpers (live: `1..=MAX_COUNT` both;
+>    a held weak: weak `2..=MAX_COUNT`; retired: strong 0, weak
+>    `1..=MAX_COUNT`). Each harness asserts that the two words move by exactly
+>    the handles created or retired, or do not move on a refusal. The checker
+>    pins every item of the proof file by sha256, refuses an assumption outside
+>    the helpers and `kani::any_where`, requires the first harness of a site to
+>    contain the call of its function, and the run requires every harness
+>    verified with every cover satisfied.
+> 3. *Closure.* `closed` when every harness of every site is verified.
+> 4. *Trusted:* move semantics and at-most-once `Drop` (compiler item); Kani's
+>    own boundary. The instantiations are listed with the rows: `Rc<u64>`,
+>    `Rc<[u64]>` of length 2, `Rc<str>`, `Rc<dyn Any>`, `Unmetered` and, for
+>    retirement, `Budget::Limited`. Arc is not covered.
+
+**Inventory** (`python3 scripts/credit_closure.py`): 90 site keys (91 occurrences; the
+header literal calls `C::new` twice).
+
+| Disposition | Sites | What |
+| --- | ---: | --- |
+| `harness` | 84 | 53 calls, 10 handle literals (the empty `Weak::new` and `Allocation::finish` among them), 7 `mem::forget`, 5 `Cell::set`, 3 macro blocks (`rc_unsize`, `rc_weak_unsize`, `downcast`), 2 header words, 2 handle assignments (`try_make_mut`), 2 policy borrows |
+| `trust` | 2 | the literals of `pub unsafe fn Strong::from_raw` and `Weak::from_raw`: the credit is the caller's promise, and the clause of each `# Safety` section is pinned on the source |
+| `arc` | 2 | the `from_raw` blocks of `arc_unsize` and `arc_weak_unsize` |
+| `other` | 2 | in `WeakRelease::drop`: `alloc::boxed::Box::from_raw` (the deallocation) and `Accounting::release` (the ledger) |
+
+**Harnesses** (`shared::proofs::credit::`, Kani 0.68.0, CBMC 6.11.0; 15 of 15
+verified, 23 of 23 covers satisfied, 28 s of solver time in total):
+
+| Harness | Runs | Asserts |
+| --- | --- | --- |
+| `credit_allocation_new_writes_the_given_words` | `Allocation::new` for every `strong` argument, `Unmetered` and `Budget::Limited`; the guard dropped | words `(strong, 1)`; `(retired_state(size), 1)` for a metered `strong == 0`; ledger back at 0 |
+| `credit_sized_constructors_start_with_one_strong_credit` | `try_new`, `try_new_in`, `try_new_with_in` (accepted and refused), `try_new_uninit`, `try_new_zeroed`, `assume_init`, `try_clone_payload_with`, `try_from_ref` | each new block `(1, 1)`; the source block unchanged |
+| `credit_slice_constructors_start_with_one_strong_credit` | `try_from_slice`, `try_copy_from_slice`, the uninit and zeroed slices, slice `assume_init`, `try_init_slice_in` | `(1, 1)` |
+| `credit_converting_constructors_start_with_one_strong_credit` | `try_from_array`, `try_into_array` (accepted and refused), `into_slice`, `try_from_str`, `into_bytes`, `try_from_box_with` | `(1, 1)` across each typed transfer |
+| `credit_vector_constructors_start_with_one_strong_credit` | `try_from_vec_in`, `try_from_std_vec` | `(1, 1)` |
+| `credit_clone_and_downgrade_add_one_credit` | `try_clone`, `try_downgrade`, then the drop of the new handle | one word plus one, or a refusal at `MAX_COUNT` with no change; the drop restores it |
+| `credit_drop_releases_one_strong_credit` | `Strong::drop` | `strong - 1`; at 1 the weak word falls by one; at `(1, 1)` the block is freed |
+| `credit_metered_drop_retires_the_strong_word` | the same under `Budget::Limited`, then the last weak credit | the strong word is `retired_state(bytes)`; the last weak refunds exactly `bytes` |
+| `credit_unwrap_takes_only_the_last_strong_credit` | `try_unwrap`, `into_inner` | the value only at `strong == 1`; else the handle returned unchanged, or `strong - 1` |
+| `credit_raw_pointer_keeps_the_credit` | `into_raw`, `try_increment_strong_count`, `decrement_strong_count`, `from_raw` | words unchanged by the raw round trip; one credit added and released |
+| `credit_weak_of_a_live_block` | `try_upgrade`, `Weak::try_clone`, `into_raw`, `from_raw`, `Weak::drop` | one word by one or refused; drop gives `weak - 1` |
+| `credit_weak_of_a_retired_block` | the same on a retired block, and the empty handle | upgrade is `None` with no change; the last weak frees |
+| `credit_cyclic_constructors_publish_one_strong_credit` | `try_new_cyclic`, `try_init_cyclic_in`, with a callback that may keep a weak clone and may refuse | `(0, 1)` inside the callback and no upgrade; `(1, 1 + kept)` after publication; a refusal leaves only the kept weak |
+| `credit_make_mut_moves_exactly_one_strong_credit` | `try_make_mut` | unique: unchanged; moved: new block `(1, 1)`, old `(0, weak - 1)`; cloned: new `(1, 1)`, old `(strong - 1, weak)` |
+| `credit_unsizing_and_downcast_keep_the_credit` | `rc_unsize!`, `rc_weak_unsize!`, `downcast` (refused and accepted), `pin_rc_unsize!` | words unchanged |
+
+**Controls.** Refused by `credit_closure.py --controls` (16): a new handle
+literal; a handle retired by a new `mem::forget`; a counter writer call added; a
+`Cell::set` added; a handle pointer assigned; a writer call removed; a harness
+with an added `kani::assume`; a fixture helper with a wider assumption; a
+harness assertion removed; the credit clause removed from `Strong::from_raw`;
+an entry without a site; a changed site count; a function disposition without
+a site; a harness that does not run its site's function; a trust disposition
+outside the two constructors; a closure reported closed with any one harness
+not verified. Detected by Kani (`--kani-controls`, 8), each a failed assertion
+of the named harness in `credit_proofs.rs`:
+
+| Control | Product defect (in a disposable copy) | Harness |
+| --- | --- | --- |
+| `credit-clone-without-increment` | `try_clone` without `clone_strong` | clone and downgrade |
+| `credit-downgrade-without-increment` | `try_downgrade` without `clone_weak` | clone and downgrade |
+| `credit-header-two-weak` | the header literal with a weak word of 2 | allocation |
+| `credit-release-two` | `LocalCount::release` subtracts 2 | drop |
+| `credit-take-last-keeps-the-word` | `take_last` stores 1 | unwrap |
+| `credit-make-mut-keeps-the-implicit-weak` | `try_make_mut` without `drop(WeakRelease(old))` | make_mut |
+| `credit-publish-two` | `LocalCount::publish` stores 2 | cyclic |
+| `credit-upgrade-of-a-retired-block` | `LocalCount::increment` admits a word of 0 | retired weak |
+
+**Wiring.** `scripts/verify_shared.py` runs `credit_closure.check` on every
+run, its Kani job expects the 20 model harnesses and the 15 credit harnesses
+(35), and its summary lists them. `scripts/test_verify.py` has
+`test_credit_closure_pins_every_rc_handle_and_counter_site`.
+`scripts/premise_status.py` is not changed: no disposition is added until a
+row can have it.
+
+**Checks** (this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | 90 sites; 15 harnesses verified, 23 covers; 16 controls refused; 8 Kani controls detected; state `closed+trust` | 1 min 27 s |
+| `python3 scripts/verify_shared.py --kani` | PASS: 187 bindings, model 457 verified and 0 errors, Kani 35 of 35, 2 of 2 budget, 6 of 6 reduced-count | 2 min 21 s |
+| `python3 scripts/test_verify.py` | 100 tests OK | 2 min 30 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 2 min 46 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | 14 s |
+
+Not run: `verify_shared.py --mutations` (it stops at `budget-compare`, see
+"Group U"), `scripts/source_certificate.py`, Loom, Miri.
+
+**Why no row is assigned yet: two questions for the owner.**
+
+6. *Public unsafe handle entries.* The closure is `closed+trust`: it rests on
+   the two `from_raw` literals, whose credit is the caller's promise. Decision
+   1 trusts move semantics and at-most-once `Drop` only. In
+   `pinned-ownership-induction` such rows needed the separate basis
+   `pinned-ownership-induction+trust` (owner rule of 2026-12-01). May the rows
+   be reported as `pinned-credit-induction+trust` under the same condition
+   (the credit clause pinned in the `# Safety` text)? Every function that
+   takes an existing handle can meet a handle built by `from_raw`, so without
+   this no such row can have the basis.
+7. *Rows generic in the counter.* 24 of the 32 candidate rows are in functions
+   generic in `C` (`Strong<T, C, P>`, `Weak<T, C, P>`, the free `counts`); one
+   row is the Rc code and the Arc code. Decision 1 says Arc is not covered. May
+   such a row have the basis with the instantiation `C = LocalCount` listed (as
+   an `instantiated-kani` row lists `T = ()`), or does it stay stated until Arc
+   is covered? Only the rows that are Rc code alone would then move (the two
+   `LocalCount` release bodies and the six `OwnedBudget` forwarding rows).
+
+**Candidate rows once both are answered** (premise is the credit and the
+header storage only; counted from the bindings of this tree):
+
+| Rows | Contract | Where |
+| ---: | --- | --- |
+| 19 | `shared_header_caller` | header access through a handle that exists on entry: `counts`, `data`, the ten `Strong` and `Weak` methods of `src/shared.rs` that call them or read the policy, the publication of `try_init_cyclic_in`, `try_into_pin`, `into_slice`, `into_bytes`, `try_init_slice_in` and the two handle rows of `try_make_mut` |
+| 5 | `shared_release_caller` | `Strong::drop`, `Strong::into_inner`, `WeakRelease::drop`, `LocalCount::release`, `LocalCount::release_weak` |
+| 1 | `shared_last_strong` | `Strong::drop` calling `drop_slow` |
+| 1 | `shared_typed_transfer` | `Pinned::as_ref` |
+| 6 | `shared_typed_transfer` | the `OwnedBudget` forwarding bodies under `src/budget/owned.rs` |
+
+Not candidates, and why: the payload rows of group L (`shared_value_caller`,
+`shared_bytes_copy_caller`, `shared_payload_extent`, `shared_prefix_driver`)
+also need the payload's place inside the allocation, which is question 2;
+`shared_source_retirement` also needs `Layout::for_value(..).size() <=
+isize::MAX`; the `shared_count_credit` rows carry `strong < maximum`, which no
+caller establishes (question 4); the fresh-allocation rows inside
+`try_clone_payload_with` and `try_make_mut` are group F.

@@ -208,6 +208,27 @@ class ReplayTests(unittest.TestCase):
             premise_status.TRUST_BOUNDARY.clear()
             premise_status.TRUST_BOUNDARY.update(saved)
 
+    def test_credit_closure_pins_every_rc_handle_and_counter_site(self):
+        # Issue #16, unit 6 (owner decision 1 of 2026-12-08): the Rc credit closure.
+        import credit_closure as cc
+        rows = cc.check(ROOT)
+        self.assertEqual(len(rows), 90)
+        self.assertEqual({d: sum(r['disposition'] == d for r in rows) for d in ('harness', 'trust', 'arc', 'other')},
+                         {'harness': 84, 'trust': 2, 'arc': 2, 'other': 2})
+        self.assertEqual(len(cc.HARNESSES), 15)
+        # Every harness is needed by a site, and the closure is open without any one of them.
+        verified = {'kani:' + cc.qualify(n) for n in cc.HARNESSES}
+        state = cc.status(verified, ROOT, rows)
+        self.assertEqual((state['state'], state['waiting'], state['arc']), ('closed+trust', [], ['arc_unsize', 'arc_weak_unsize']))
+        self.assertEqual(state['trust'], [('src/shared.rs', 'Strong<T,C,P>', 'from_raw'), ('src/shared.rs', 'Weak<T,C,P>', 'from_raw')])
+        self.assertEqual(cc.status(set(), ROOT, rows)['state'], 'open')
+        # The deliberate defects: 10 on copies of the tree, 5 on the tables, 1 on the verified set.
+        refused = cc.controls(ROOT)
+        self.assertEqual(len(refused), len(cc.TEXT_CONTROLS) + 6)
+        self.assertEqual(len(cc.KANI_CONTROLS), 8)
+        # The shared Kani job counts the model harnesses and the credit harnesses.
+        self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES))", (ROOT / 'scripts/verify_shared.py').read_text())
+
     def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
         # Issue #16, unit 9: the String::from_raw_parts block is bound to its own
         # contract, whose requires is exactly the public unsafe caller's contract.

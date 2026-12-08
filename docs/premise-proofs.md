@@ -8665,3 +8665,31 @@ The 14 `AtomicCount` rows of `src/shared/count.rs` stay
 words. The unit records the existing evidence beside the rows as it is: the
 Loom runs and the reduced-count Kani harnesses, with what each covers; that
 evidence does not change a disposition.
+
+#### Unit 4 (VecDeque local premises): decisions 2 and 3 (owner, 2026-12-08)
+
+The unit's questions are in its section "Unit 4, continued: VecDeque local
+premises".
+
+- **Question 2, approved.** The reservation result of `grow`
+  (`Ok` implies `len + additional <= capacity`) may be proved by an actual-Rust
+  Kani harness at `T = ()` and used as the local fact of the rows that have no
+  product callee to stub (`push_back`, `push_front`, `insert`, `extend_copy`,
+  `resize`, `try_push_front_mut`; 13 rows). The instantiation is listed on
+  every row.
+- **Question 3, approved.** A basis for guard invariants (`Drain` and the rows
+  behind it) is wanted. The unit drafts its rule text, pins and controls; the
+  draft is reported to the owner with the rows it moves.
+
+Question 4 (`try_from_std_in`, one row) is not decided.
+
+#### Repair of the `budget-compare` control (owner decision of 2026-12-08)
+
+The compiled control `budget-compare` of `scripts/verify_shared.py` searched
+for a call text that left `src/budget/concurrent.rs` when the atomic moved into
+`LedgerAtomic` (commit `5b1e87a`), so `verify_shared.py --mutations` stopped
+with an error on every tree since then, and that control did not run. Unit 6
+reported it. The control now mutates the same call at its present text (the
+first argument of `self.used.compare_exchange` in `reserve`: `used` becomes
+`next`). Run alone on a copy: the mutated source compiles and the
+phase/argument binding refuses it.

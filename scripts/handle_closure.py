@@ -46,9 +46,43 @@ MODULE = 'shared::proofs::handle::'
 S, V, T = 'src/shared.rs', 'src/shared/value.rs', 'src/shared/traits.rs'
 BASIS = 'pinned-handle-induction'
 TRUST_BASIS = 'pinned-handle-induction+trust'
-# Question B (from_raw sources) is open with the owner: no row has the basis until it
-# is answered and recorded in docs/premise-proofs.md on the coordinator branch.
-B_DECIDED = False
+# Question B (from_raw sources), decided by the owner on 2026-12-08 (`cffb6b5`): a user
+# call of the public unsafe from_raw is the caller's promise (+trust, public-unsafe-caller);
+# the library callers and the Rc macros are library code, each cast pinned (FROM_RAW) and
+# read back through the new handle by a harness, with a product-defect control per cast.
+B_DECIDED = True
+U = 'src/shared/unsize.rs'
+C = 'src/shared/convert.rs'
+# (file, function) -> the pinned text of the cast (whitespace removed, from the file's
+# comment-stripped source), and the harness that reads the payload through the new handle.
+FROM_RAW = {
+    (C, 'into_slice'): ('letraw=Self::into_raw(this);letpointer:*mutControl<C,P,[T]>=raw.as_ptr();'
+                        'unsafe{Strong::from_raw(NonNull::new_unchecked(pointer))}', 'SLICE_CASTS'),
+    (C, 'try_into_array'): ('ifthis.len()!=N{returnErr(this);}letptr=Self::into_raw(this).cast::<Control<C,P,[T;N]>>();'
+                            'Ok(unsafe{Strong::from_raw(ptr)})', 'SLICE_CASTS'),
+    (C, 'into_bytes'): ('letraw=Self::into_raw(this);unsafe{Strong::from_raw(NonNull::new_unchecked(raw.as_ptr()as*mutControl<C,P,[u8]>))}',
+                        'SLICE_CASTS'),
+    (V, 'assume_init'): ('letptr=Self::into_raw(this).cast::<Control<C,P,T>>();unsafe{Strong::from_raw(ptr)}', 'ASSUME_INIT'),
+    (V, 'assume_init[]'): ('letraw=Self::into_raw(this);letptr=unsafe{NonNull::new_unchecked(raw.as_ptr()as*mutControl<C,P,[T]>)};'
+                           'unsafe{Strong::from_raw(ptr)}', 'ASSUME_INIT'),
+    (T, 'downcast'): ('if!this.as_ref().is::<T>(){returnErr(this);}letptr=Self::into_raw(this).cast::<Control<C,P,T>>();'
+                      'Ok(unsafe{Strong::from_raw(ptr)})', 'RAW_CASTS'),
+    (S, 'decrement_strong_count'): ('pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){drop(unsafe{Self::from_raw(ptr)});}',
+                                    'RAW_CASTS'),
+    (U, 'rc_unsize'): ('let__raw=$crate::rc::Rc::into_raw($value);let__coerced:*mut$crate::shared::Control<$crate::shared::count::LocalCount,_,$target>='
+                       '__raw.as_ptr();unsafe{$crate::rc::Rc::from_raw(core::ptr::NonNull::new_unchecked(__coerced))}', 'RAW_CASTS'),
+    (U, 'rc_weak_unsize'): ('let__raw=$crate::rc::Weak::into_raw($value);let__coerced=__raw.map(|__ptr|{let__p:*mut$crate::shared::Control<'
+                            '$crate::shared::count::LocalCount,_,$target>=__ptr.as_ptr();unsafe{core::ptr::NonNull::new_unchecked(__p)}});'
+                            'unsafe{$crate::rc::Weak::from_raw(__coerced)}', 'RAW_CASTS'),
+    (U, 'pin_rc_unsize'): ('let__owner=unsafe{$crate::shared::Pinned::into_inner_unchecked(__pinned)};'
+                           'unsafe{$crate::rc::Rc::into_pin_unchecked($crate::rc_unsize!(__owner=>$target))}', 'RAW_CASTS'),
+}
+# The calls of from_raw per file (comment-stripped, whitespace removed): the pinned callers,
+# the two definitions, WeakRelease's deallocation through alloc::boxed::Box::from_raw, and
+# the two Arc macros (Arc is not covered by the Rc induction).
+FROM_RAW_COUNTS = {S: 4, C: 3, V: 2, T: 1, U: 4}
+ARC_MACROS = {(U, 'arc_unsize'): 'unsafe{$crate::sync::Arc::from_raw(core::ptr::NonNull::new_unchecked(__coerced))}',
+              (U, 'arc_weak_unsize'): 'unsafe{$crate::sync::Weak::from_raw(__coerced)}'}
 
 # Condition 1: every handle pointer source of the credit inventory, by key.
 SOURCES = {
@@ -123,6 +157,9 @@ H = dict(
     CONSUME='handle_consuming_functions_read_the_payload_place',
     MAKE_MUT='handle_make_mut_moves_the_payload_bytes',
     INIT_SLICE='handle_init_slice_writes_every_element',
+    SLICE_CASTS='handle_slice_casts_keep_the_payload_place',
+    ASSUME_INIT='handle_assume_init_keeps_the_payload_place',
+    RAW_CASTS='handle_unsizing_and_raw_casts_keep_the_payload_place',
 )
 HARNESSES = tuple(H.values())
 PIN_ITEMS = {
@@ -132,6 +169,9 @@ PIN_ITEMS = {
     'handle_consuming_functions_read_the_payload_place': '0c7605d6d2fa38730d46662762ef35e21d25f4be0522a6fd6b4419f4699178cc',
     'handle_make_mut_moves_the_payload_bytes': 'c4e0b03f1a6307c629bb0fcf29553aac7191e647261aaabbdccf7e8c2871e352',
     'handle_init_slice_writes_every_element': '58f32d99b5e27761b287105600afe7d6445d90a928b1764b44393d5f6500aff4',
+    'handle_slice_casts_keep_the_payload_place': '684a1da477c935b8c89853e63e27fe023e55158eab7524d209c2b84abb40c81f',
+    'handle_assume_init_keeps_the_payload_place': '4f7075b42914cd6463a8db6c7a26b861ed372b6f41bd0fe41f78def788ea47a7',
+    'handle_unsizing_and_raw_casts_keep_the_payload_place': '17ceee0004146827d5f9a3a617571236da88dffefb1f348af40fe21ae38926c5',
 }
 I_SIZED = 'T = u64 and a 64-aligned type; Rc, Unmetered'
 VALUE = 'shared_value_caller'
@@ -191,6 +231,7 @@ def check_sources(root, sources=None):
             pass
         elif kind == 'from-raw':
             assert where[2] == 'from_raw' and where[1] in ('Strong<T,C,P>', 'Weak<T,C,P>'), ('from_raw source elsewhere', key)
+            assert B_DECIDED, ('from_raw source while question B is open', key)
         else:
             assert kind == 'empty' and key[4] == 'Weak{ptr:None}', ('unknown handle source', key)
     # Every finish call: its argument is defined, as pinned, from the same guard.
@@ -207,6 +248,7 @@ def check_sources(root, sources=None):
             assert g == guard and definition in text and ('let' + argument + '=') in definition \
                 and (guard + '.ptr') in definition, ('finish argument not derived from its own guard as pinned', where)
     check_inline(root, bodies)
+    check_from_raw(root)
     return found
 
 
@@ -228,6 +270,22 @@ def check_inline(root, bodies=None):
         end = text.index(pin['until'], start) if pin['until'] else len(text)
         assert not re.search(r'(?<![A-Za-z0-9_.])a(?![A-Za-z0-9_])', text[start:end]), ('guard used after its forget', where)
     return sorted(INLINE)
+
+
+def check_from_raw(root):
+    """Question B: every from_raw call of the shared files is a pinned library caller,
+    a definition, the deallocation of WeakRelease, or an Arc macro; each pinned cast is on
+    the source and has its harness."""
+    texts = {f: compact(strip_comments((Path(root) / f).read_text())) for f in FROM_RAW_COUNTS}
+    counts = {f: text.count('from_raw(') for f, text in texts.items()}
+    assert counts == FROM_RAW_COUNTS, ('from_raw call set changed', counts)
+    assert texts[S].count('pubunsafefnfrom_raw(') == 2 and texts[S].count('alloc::boxed::Box::from_raw(') == 1
+    for (file, function), (cast, harness) in FROM_RAW.items():
+        assert texts[file].count(cast) == 1, ('pinned from_raw cast changed', file, function)
+        assert harness in H, ('from_raw caller without a harness', function)
+    for (file, name), text in ARC_MACROS.items():
+        assert texts[file].count(text) == 1, ('Arc macro changed', name)
+    return sorted(f for _, f in FROM_RAW)
 
 
 def check_initialization(root):
@@ -292,26 +350,49 @@ def check_rows(root, bindings=None):
     return sum(hits.values())
 
 
-def status(verified, root=ROOT):
-    """What blocks the rows: question B, then any missing piece of evidence."""
+HANDLE_CHECKED = 'handle-closure:checked'
+
+
+def needed():
+    """Everything a row of the basis relies on, as names in the certificate's verified set."""
     import premise_status as ps
-    blocked = []
-    if not B_DECIDED:
-        blocked.append('question B (from_raw sources) is open')
-    needed = ['kani:' + MODULE + n for n in HARNESSES] + [ps.CREDIT_CHECKED, ps.ALLOCATION_CHECKED]
-    blocked += sorted(x for x in needed if x not in verified)
+    return ([HANDLE_CHECKED, ps.CREDIT_CHECKED, ps.ALLOCATION_CHECKED]
+            + ['kani:' + qualify(n) for n in HARNESSES] + ['kani-control:' + c[0] for c in KANI_CONTROLS]
+            + ['kani:' + cc.qualify(n) for n in cc.HARNESSES] + ['kani-control:' + c[0] for c in cc.KANI_CONTROLS]
+            + ['kani:' + ac.qualify(n) for n in ac.HARNESSES] + ['kani-control:' + c[0] for c in ac.KANI_CONTROLS])
+
+
+def status(verified, root=ROOT):
+    """What blocks the rows: an undecided question B, then any missing piece of evidence."""
+    blocked = [] if B_DECIDED else ['question B (from_raw sources) is open']
+    blocked += [x for x in needed() if x not in verified]
     return dict(state='blocked' if blocked else 'ready', blocked=blocked)
 
 
 def basis(contract, site, verified):
-    """The row's basis, or None. None while question B is open."""
-    if not B_DECIDED:
+    """TRUST_BASIS for a row of ROWS while every condition holds, else None. Every handle can be
+    one a user rebuilt by the public unsafe from_raw (question B, source 1), so the rows take
+    the +trust form (item public-unsafe-caller)."""
+    if not B_DECIDED or site is None or row(contract, site) is None:
         return None
-    raise AssertionError('question B is recorded: implement its condition before granting the basis')
+    if not all(x in verified for x in needed()):
+        return None
+    return TRUST_BASIS
 
 
 def qualify(name):
     return MODULE + name
+
+
+def check_cast_pin(root):
+    """Control: a cast that differs from its pin is refused."""
+    saved = dict(FROM_RAW)
+    try:
+        FROM_RAW[(C, 'into_slice')] = (saved[(C, 'into_slice')][0].replace('raw.as_ptr()', 'raw.as_ptr().byte_add(8)'), 'SLICE_CASTS')
+        return check_from_raw(root)
+    finally:
+        FROM_RAW.clear()
+        FROM_RAW.update(saved)
 
 
 TEXT_CONTROLS = (
@@ -332,6 +413,9 @@ TEXT_CONTROLS = (
     ('inline-guard-used-after-forget', V, '            this.ptr = ptr;\n            core::mem::forget(a);\n            drop(WeakRelease(old));',
      '            this.ptr = ptr;\n            core::mem::forget(a);\n            drop(WeakRelease(old));\n            let _ = &a;',
      'inline finish site changed'),
+    ('library-from-raw-caller-added', S, '    pub fn ptr_eq(this: &Self, other: &Self) -> bool {\n',
+     '    pub fn rebuild(this: Self) -> Self {\n        unsafe { Self::from_raw(Self::into_raw(this)) }\n    }\n'
+     '    pub fn ptr_eq(this: &Self, other: &Self) -> bool {\n', 'from_raw call set changed'),
     ('cyclic-publication-before-the-write', S, '            data(ptr).write(value);\n            let (strong, weak) = counts(ptr);\n            strong.publish(weak);',
      '            let (strong, weak) = counts(ptr);\n            strong.publish(weak);\n            data(ptr).write(value);',
      'inline finish site changed'),
@@ -345,6 +429,25 @@ KANI_CONTROLS = (
      '        let mut slot = unsafe { crate::init::InitSlot::new(NonNull::new_unchecked(data(ptr))) };\n'
      '        unsafe {\n            let (strong, weak) = counts(ptr);\n            strong.publish(weak);\n        }\n        initialize(&weak, &mut slot)',
      cc.MODULE + CYCLIC_HARNESS),
+    # Question B: one product-defect control per library cast (a wrong offset or a wrong length).
+    ('cast-into-slice-offset', C, '        let pointer: *mut Control<C, P, [T]> = raw.as_ptr();',
+     '        let pointer: *mut Control<C, P, [T]> = unsafe { raw.as_ptr().byte_add(8) };', MODULE + H['SLICE_CASTS']),
+    ('cast-try-into-array-length', C, '        if this.len() != N {', '        if this.len() > N {', MODULE + H['SLICE_CASTS']),
+    ('cast-into-bytes-offset', C, '                raw.as_ptr() as *mut Control<C, P, [u8]>',
+     '                raw.as_ptr().byte_add(8) as *mut Control<C, P, [u8]>', MODULE + H['SLICE_CASTS']),
+    ('cast-assume-init-offset', V, '        let ptr = Self::into_raw(this).cast::<Control<C, P, T>>();\n        // SAFETY: same layout/receipt',
+     '        let ptr = unsafe { Self::into_raw(this).byte_add(8) }.cast::<Control<C, P, T>>();\n        // SAFETY: same layout/receipt',
+     MODULE + H['ASSUME_INIT']),
+    ('cast-assume-init-slice-offset', V, 'NonNull::new_unchecked(raw.as_ptr() as *mut Control<C, P, [T]>)',
+     'NonNull::new_unchecked(raw.as_ptr().byte_add(8) as *mut Control<C, P, [T]>)', MODULE + H['ASSUME_INIT']),
+    ('cast-downcast-offset', T, '                let ptr = Self::into_raw(this).cast::<Control<C, P, T>>();',
+     '                let ptr = unsafe { Self::into_raw(this).byte_add(8) }.cast::<Control<C, P, T>>();', MODULE + H['RAW_CASTS']),
+    ('cast-decrement-offset', S, '        drop(unsafe { Self::from_raw(ptr) });', '        drop(unsafe { Self::from_raw(ptr.byte_add(8)) });',
+     MODULE + H['RAW_CASTS']),
+    ('cast-rc-unsize-offset', U, '$crate::shared::count::LocalCount, _, $target> =\n            __raw.as_ptr();',
+     '$crate::shared::count::LocalCount, _, $target> =\n            unsafe { __raw.as_ptr().byte_add(8) };', MODULE + H['RAW_CASTS']),
+    ('cast-rc-weak-unsize-offset', U, '$crate::shared::count::LocalCount, _, $target> =\n                __ptr.as_ptr();',
+     '$crate::shared::count::LocalCount, _, $target> =\n                unsafe { __ptr.as_ptr().byte_add(8) };', MODULE + H['RAW_CASTS']),
     ('handle-make-mut-copy-shifted', V, 'core::ptr::copy_nonoverlapping(data(old).cast::<u8>(), a.data(), layout.size());',
      'core::ptr::copy_nonoverlapping(data(old).cast::<u8>().add(1), a.data(), layout.size());', MODULE + H['MAKE_MUT']),
 )
@@ -368,6 +471,7 @@ def controls(root=ROOT):
              'handle source entry without a site'),
             ('from-raw-elsewhere', lambda: check_sources(root, {**SOURCES, ('handle', S, 'Strong<T,C,P>', 'try_clone', 'Strong{ptr:this.ptr}'): 'from-raw'}),
              'from_raw source elsewhere'),
+            ('cast-without-its-pin', lambda: check_cast_pin(root), 'pinned from_raw cast changed'),
             ('inline-outside-the-three', lambda: check_sources(root, {**SOURCES, ('handle', S, 'Strong<T,C,P>', 'try_clone', 'Strong{ptr:this.ptr}'): 'inline'}),
              'inline source outside the three accepted sites')):
         try:

@@ -384,28 +384,31 @@ class ReplayTests(unittest.TestCase):
         # The deliberate defects of the text and table checks.
         self.assertEqual(len(ac.controls(ROOT)), 12)
 
-    def test_handle_composition_is_built_but_waits_for_question_b(self):
+    def test_handle_composition_rows_need_every_closure(self):
         # Issue #16, unit 6: the composition of the credit and allocation closures
-        # (owner decisions 699434f and 07fe4e4). Question B is open: no row has the basis.
+        # (owner decisions 699434f, 07fe4e4 and cffb6b5).
         import handle_closure as hc
         import premise_status as ps
         import shared_bindings as sb
         bindings = sb.check()
         self.assertEqual(len(hc.check_sources(ROOT)), 14)
-        self.assertEqual(sorted(hc.check_inline(ROOT)), sorted(hc.INLINE))
-        self.assertEqual(len(hc.INLINE), 3)
-        self.assertTrue(hc.check_initialization(ROOT))
+        self.assertEqual(len(hc.check_inline(ROOT)), 3)
+        self.assertEqual(len(hc.check_from_raw(ROOT)), 10)
+        self.assertTrue(hc.check_initialization(ROOT) and hc.B_DECIDED)
         self.assertEqual(hc.check_rows(ROOT, bindings), 12)
-        self.assertEqual(sum(len(v) for v in hc.ROWS.values()), 11)
-        self.assertFalse(hc.B_DECIDED)
-        full = {'kani:' + hc.qualify(n) for n in hc.HARNESSES} | {ps.CREDIT_CHECKED, ps.ALLOCATION_CHECKED}
-        self.assertEqual(hc.status(full)['blocked'], ['question B (from_raw sources) is open'])
+        self.assertEqual((len(hc.HARNESSES), len(hc.KANI_CONTROLS)), (7, 12))
+        full = set(hc.needed())
+        self.assertEqual(hc.status(full)['state'], 'ready')
         rows = [(b['site'], b['contract']) for b in bindings if hc.row(b['contract'], b['site'])]
         self.assertEqual(len(rows), 12)
+        verified = full | {c for _, c in rows}
         for site, contract in rows:
-            self.assertIsNone(hc.basis(contract, site, full))
-        self.assertEqual(len(hc.controls(ROOT)), len(hc.TEXT_CONTROLS) + 3)
-        self.assertEqual(len(hc.KANI_CONTROLS), 3)
+            self.assertEqual(ps.disposition(contract, verified, None, site), ps.HANDLE_TRUST)
+            for missing in (hc.HANDLE_CHECKED, ps.CREDIT_CHECKED, ps.ALLOCATION_CHECKED, 'kani:' + hc.qualify(hc.HARNESSES[5]),
+                            'kani-control:' + hc.KANI_CONTROLS[4][0]):
+                self.assertEqual(ps.disposition(contract, verified - {missing}, None, site), ps.STATED_NOT_PROVED)
+        self.assertIn(ps.HANDLE_TRUST, ps.NAMED_BASES)
+        self.assertEqual(len(hc.controls(ROOT)), len(hc.TEXT_CONTROLS) + 4)
 
     def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
         # Issue #16, unit 9: the String::from_raw_parts block is bound to its own
@@ -1072,7 +1075,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):

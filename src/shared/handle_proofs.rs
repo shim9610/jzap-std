@@ -127,3 +127,79 @@ fn handle_init_slice_writes_every_element() {
     }
     kani::cover!(len == 2, "two elements");
 }
+
+// Question B (owner decision of 2026-12-08): every library caller of `from_raw`
+// rebuilds a handle of the same block through a cast. Each harness below runs
+// the real cast and reads the payload through the new handle, so that Kani
+// checks its place and extent.
+
+// into_slice, try_into_array (accepted and refused, the length check), into_bytes.
+#[kani::proof]
+#[kani::unwind(4)]
+fn handle_slice_casts_keep_the_payload_place() {
+    let values: [u64; 2] = kani::any();
+    let array = Rc::<[u64; 2]>::try_new(values).ok().unwrap();
+    let slice = Rc::<[u64; 2]>::into_slice(array);
+    assert!(
+        slice.len() == 2 && slice.as_slice()[0] == values[0] && slice.as_slice()[1] == values[1]
+    );
+    let back = Rc::<[u64]>::try_into_array::<2>(slice).ok().unwrap();
+    assert!(back[0] == values[0] && back[1] == values[1]);
+    let short = Rc::<[u64]>::try_from_slice(&values[..1]).ok().unwrap();
+    let short = Rc::<[u64]>::try_into_array::<2>(short).err().unwrap();
+    assert!(short.len() == 1 && short.as_slice()[0] == values[0]);
+    let text = Rc::<str>::try_from_str("ab").ok().unwrap();
+    let bytes = Rc::<str>::into_bytes(text);
+    assert!(bytes.len() == 2 && bytes.as_slice()[0] == b'a' && bytes.as_slice()[1] == b'b');
+    kani::cover!(true, "every slice cast read back");
+}
+
+// The two assume_init: written through the uninitialized handle, read through the new one.
+#[kani::proof]
+#[kani::unwind(4)]
+fn handle_assume_init_keeps_the_payload_place() {
+    let value: u64 = kani::any();
+    let mut uninit = Rc::<u64>::try_new_uninit().ok().unwrap();
+    Rc::get_mut(&mut uninit).unwrap().write(value);
+    let init = unsafe { Rc::<core::mem::MaybeUninit<u64>>::assume_init(uninit) };
+    assert!(*init == value);
+    let values: [u64; 2] = kani::any();
+    let mut slots = Rc::<[u64]>::try_new_uninit_slice(2).ok().unwrap();
+    let place = Rc::get_mut(&mut slots).unwrap();
+    place[0].write(values[0]);
+    place[1].write(values[1]);
+    let slice = unsafe { Rc::<[core::mem::MaybeUninit<u64>]>::assume_init(slots) };
+    assert!(
+        slice.len() == 2 && slice.as_slice()[0] == values[0] && slice.as_slice()[1] == values[1]
+    );
+    kani::cover!(true, "both assume_init read back");
+}
+
+// downcast and the three Rc macros; decrement_strong_count on a raw credit.
+#[kani::proof]
+#[kani::unwind(3)]
+fn handle_unsizing_and_raw_casts_keep_the_payload_place() {
+    let value: u64 = kani::any();
+    let owner = Rc::<u64>::try_new(value).ok().unwrap();
+    let weak = Rc::try_downgrade(&owner).ok().unwrap();
+    let any: Rc<dyn core::any::Any> = crate::rc_unsize!(owner => dyn core::any::Any);
+    assert!(*any.as_ref().downcast_ref::<u64>().unwrap() == value);
+    let any_weak: crate::rc::Weak<dyn core::any::Any> =
+        crate::rc_weak_unsize!(weak => dyn core::any::Any);
+    let upgraded = any_weak.try_upgrade().ok().unwrap().unwrap();
+    assert!(*upgraded.as_ref().downcast_ref::<u64>().unwrap() == value);
+    drop(upgraded);
+    let any = Rc::<dyn core::any::Any>::downcast::<u8>(any).err().unwrap();
+    let back = Rc::<dyn core::any::Any>::downcast::<u64>(any).ok().unwrap();
+    assert!(*back == value);
+    let raw = Rc::into_raw(Rc::try_clone(&back).ok().unwrap());
+    unsafe { Rc::<u64>::decrement_strong_count(raw) };
+    assert!(*back == value && Rc::strong_count(&back) == 1);
+    let pinned = Rc::into_pin(back);
+    let pinned = crate::pin_rc_unsize!(pinned => dyn core::any::Any);
+    assert!(*pinned.as_ref().get_ref().downcast_ref::<u64>().unwrap() == value);
+    kani::cover!(
+        true,
+        "downcast, the three macros and the raw credit read back"
+    );
+}

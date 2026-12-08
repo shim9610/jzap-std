@@ -270,6 +270,132 @@ pub proof fn fit_changes_one_leaf(t: Tree, h: nat, root: bool, path: Seq<nat>)
     ins_keeps_valid(t, h, root, path);
 }
 
+// Packed construction (`BTreeMap::bulk_push`): pairs are appended at the
+// right border, a full border grows a pillar of empty nodes, and the
+// occupancy floor is restored only afterwards by `fix_packed_border`. The
+// invariant that holds between pushes is `loose`: closed counts, uniform
+// depth and `count + 1` children, without the floor.
+pub open spec fn loose(t: Tree, h: nat) -> bool
+    decreases h,
+{
+    t.count <= 11 && if h == 0 { t.kids.len() == 0 } else {
+        t.kids.len() == t.count + 1
+            && forall|i: int| 0 <= i < t.kids.len() ==> loose(#[trigger] t.kids[i], (h - 1) as nat)
+    }
+}
+
+pub proof fn valid_is_loose(t: Tree, h: nat, root: bool)
+    requires valid(t, h, root),
+    ensures loose(t, h),
+    decreases h,
+{
+    if h > 0 {
+        assert forall|i: int| 0 <= i < t.kids.len() implies loose(#[trigger] t.kids[i], (h - 1) as nat) by {
+            valid_is_loose(t.kids[i], (h - 1) as nat, false);
+        }
+    }
+}
+
+/// `pillar_from_pool(h)`: a chain of empty nodes, one child each.
+pub open spec fn pillar(h: nat) -> Tree
+    decreases h,
+{
+    if h == 0 { Tree { count: 0, kids: Seq::empty() } }
+    else { Tree { count: 0, kids: seq![pillar((h - 1) as nat)] } }
+}
+
+pub proof fn pillar_is_loose(h: nat)
+    ensures loose(pillar(h), h),
+    decreases h,
+{
+    if h > 0 {
+        pillar_is_loose((h - 1) as nat);
+        assert(pillar(h).kids[0] == pillar((h - 1) as nat));
+    }
+}
+
+/// One `bulk_push` below the root: append in the rightmost leaf if it has
+/// room, otherwise at the lowest border node with room, with a new pillar as
+/// its right child; `None` when the whole border is full.
+pub open spec fn push(t: Tree, h: nat) -> Option<Tree>
+    decreases h,
+{
+    if h == 0 {
+        if t.count < 11 { Some(m_insert(t, t.count, None)) } else { None }
+    } else {
+        match push(t.kids[t.count as int], (h - 1) as nat) {
+            Some(c) => Some(Tree { count: t.count, kids: t.kids.update(t.count as int, c) }),
+            None => if t.count < 11 { Some(m_insert(t, t.count, Some(pillar((h - 1) as nat)))) } else { None },
+        }
+    }
+}
+
+/// The root step of `bulk_push`: a full border gets a new root over the old
+/// tree (`set_child(parent, 0, n)`) and a pillar of the old height.
+pub open spec fn push_root(t: Tree, h: nat) -> (Tree, nat) {
+    match push(t, h) {
+        Some(u) => (u, h),
+        None => (m_insert(Tree { count: 0, kids: seq![t] }, 0, Some(pillar(h))), h + 1),
+    }
+}
+
+proof fn append_keeps_loose(t: Tree, h: nat, right: Option<Tree>)
+    requires
+        loose(t, h), t.count < 11,
+        h == 0 ==> right is None,
+        h > 0 ==> right is Some && loose(right->Some_0, (h - 1) as nat),
+    ensures loose(m_insert(t, t.count, right), h),
+{
+    let u = m_insert(t, t.count, right);
+    if h > 0 {
+        assert forall|i: int| 0 <= i < u.kids.len() implies loose(#[trigger] u.kids[i], (h - 1) as nat) by {
+            if i < t.count + 1 { assert(u.kids[i] == t.kids[i]); }
+            else { assert(u.kids[i] == right->Some_0); }
+        }
+    }
+}
+
+/// Every node kernel call of `bulk_push` is under its precondition (an insert
+/// at `count < 11` and edge `count`), and the tree stays `loose`.
+pub proof fn push_keeps_loose(t: Tree, h: nat)
+    requires loose(t, h),
+    ensures match push(t, h) { Some(u) => loose(u, h), None => true },
+    decreases h,
+{
+    if h == 0 {
+        if t.count < 11 { append_keeps_loose(t, h, None); }
+    } else {
+        push_keeps_loose(t.kids[t.count as int], (h - 1) as nat);
+        match push(t.kids[t.count as int], (h - 1) as nat) {
+            Some(c) => {
+                let u = Tree { count: t.count, kids: t.kids.update(t.count as int, c) };
+                assert forall|i: int| 0 <= i < u.kids.len() implies loose(#[trigger] u.kids[i], (h - 1) as nat) by {
+                    if i != t.count { assert(u.kids[i] == t.kids[i]); }
+                }
+            },
+            None => {
+                if t.count < 11 {
+                    pillar_is_loose((h - 1) as nat);
+                    append_keeps_loose(t, h, Some(pillar((h - 1) as nat)));
+                }
+            },
+        }
+    }
+}
+
+pub proof fn push_root_keeps_loose(t: Tree, h: nat)
+    requires loose(t, h),
+    ensures loose(push_root(t, h).0, push_root(t, h).1),
+{
+    push_keeps_loose(t, h);
+    if push(t, h) is None {
+        let base = Tree { count: 0, kids: seq![t] };
+        assert(base.kids[0] == t);
+        pillar_is_loose(h);
+        append_keeps_loose(base, h + 1, Some(pillar(h)));
+    }
+}
+
 // Part C, solver-checked half: a node snapshot is abstracted to a model node
 // by naming the subtree below each child address. The node-local statements
 // that the Kani harnesses assert imply the model operations.

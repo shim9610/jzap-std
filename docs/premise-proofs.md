@@ -9200,6 +9200,34 @@ above, so Kani was not rerun for this step; the Verus side and all text
 controls were (`btree_local.py --verus --controls`: pass, 6 Verus controls
 detected, 7 text controls refused).
 
+#### Continuation: packed construction (`bulk_push`) in the model
+
+The third caller of `node::insert`. Between pushes a packed tree does not
+have the occupancy floor (a full right border grows a pillar of empty nodes,
+and `fix_packed_border` restores the floor afterwards), so this path keeps a
+weaker model invariant, `loose(t, h)`: closed counts, uniform depth and
+`count + 1` children, without the floor. Model, 32 verified, 0 errors:
+
+| Theorem | Statement |
+| --- | --- |
+| `valid_is_loose` | `valid` implies `loose` |
+| `pillar_is_loose` | `pillar(h)` (the model of `pillar_from_pool`) is `loose` at `h` |
+| `push_keeps_loose` | `push` (append in the rightmost leaf with room, else at the lowest border node with room together with a new pillar) keeps `loose`; every `m_insert` it uses is at `count < 11` and edge `count`, the precondition of the insert harness |
+| `push_root_keeps_loose` | with the root step (`set_child(parent, 0, n)`, then the insert at edge zero), the result is `loose` at `h` or `h + 1` |
+
+`bulk_push` and `pillar_from_pool` joined the projected bodies. With this,
+every product caller of `node::insert` (`commit_fit`, `commit_insert`,
+`bulk_push`) is read as a model function whose uses of `m_insert` are under
+proved preconditions. Not covered: `fix_packed_border` (it calls
+`steal_left`, which is in the merge neighbourhood), the walk
+`while h > 0 { last = child(n, 0) }` that finds the new rightmost leaf (a
+level loop, projection side), `length < usize::MAX` and the path length bound
+of `btree_bulk_push_caller` (words of the map). Added control
+`model-push-into-full-node` (the border insert admitted at `count <= 11`:
+Verus reports 1 error). Kani was not rerun: the harness file, the statement
+file and the product files are unchanged. `btree_local.py --verus --controls`:
+pass, 7 Verus controls detected, 7 text controls refused.
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner

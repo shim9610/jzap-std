@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: '288e6c655629251505245e773f98e6e4c6dc62ff637851989961dd707a51e057',
     HARNESSES: '3025f806ceb75d9fdd4806b901fbca295f3f22863fd4cca2e9941f71b256b50c',
-    MODEL: 'dd2b189863c266d28b6a4218bb3fc726c0fe45388fc8aa6d795d466c0703fe80',
+    MODEL: '0feaf04284c779bcbdb46520400ffe8d96b018a10266f4e5a70d44fbec5fda6f',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -102,11 +102,13 @@ HELPER_ASSUMES = {'pooled': ['count<=11']}
 # reviewed text (btree_callers.BODIES), the projection part of the connection.
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
              ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
+             ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
              ('node.rs', '', 'fn splitpoint(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
+            'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
             'split_refines', 'insert_refines', 'node_ok_is_model_node']
-MINIMUM_VERIFIED = 24
+MINIMUM_VERIFIED = 32
 
 
 def strip(text):
@@ -374,6 +376,8 @@ VERUS_CONTROLS = [
      '    requires valid(t, h, root), 4 <= mid <= 6,'),
     ('model-invariant-floor-raised', MODEL, 't.count <= 11 && (root || t.count >= 5)', 't.count <= 11 && (root || t.count >= 6)'),
     ('model-without-count-bound', MODEL, 't.count <= 11 && (root || t.count >= 5)', '(root || t.count >= 5)'),
+    ('model-push-into-full-node', MODEL, 'None => if t.count < 11 { Some(m_insert(t, t.count, Some(pillar((h - 1) as nat)))) } else { None },',
+     'None => if t.count <= 11 { Some(m_insert(t, t.count, Some(pillar((h - 1) as nat)))) } else { None },'),
     ('predicate-skips-last-edge', FACTS, '    while i <= n.count {', '    while i < n.count {'),
 ]
 

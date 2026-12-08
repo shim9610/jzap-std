@@ -92,6 +92,26 @@ CONSERVATIVE = {
 }
 
 
+# The owners with an owner closure or ownership induction (issue #16 unit 5,
+# owner decision of 2026-12-08 on the form of (W)): Vec, VecDeque, Box and the
+# boxed slice iterator. Each raw pointer owns the elements it points to.
+OWNED_REPLACE = {
+    ('Vec', 'ptr'): ('std::boxed::Box<[T]>', 'owner', 'ptr is the unique owner of the buffer of cap elements of T'),
+    ('VecDeque', 'ptr'): ('std::boxed::Box<[T]>', 'owner', 'ptr is the unique owner of the ring buffer of T'),
+    ('Box', 'ptr'): ('std::boxed::Box<T>', 'owner', 'ptr is the unique owner of one T (sized or unsized)'),
+    ('IntoIter', 'ptr'): ('std::boxed::Box<[T]>', 'owner',
+                          'ptr is the unique owner of the remaining elements of the boxed slice'),
+}
+DOMAINS['owned'] = dict(
+    files=('src/vec.rs', 'src/deque.rs', 'src/boxed.rs', 'src/boxed/slice.rs', 'src/capacity.rs', 'src/span.rs'),
+    shadowed=('Vec', 'VecDeque', 'Box', 'IntoIter', 'Capacity', 'Span'),
+    checked=('Vec', 'VecDeque', 'Box', 'IntoIter'),
+    imports='use core::marker::PhantomData;\nuse core::alloc::Layout;\nuse jzap::Checked;\n'
+            'use jzap::budget::AllocationPolicy;\nuse jzap::vec::LengthPolicy;\n',
+    replace=OWNED_REPLACE, constructors={}, access={}, conservative={})
+DOMAINS['hash'].update(replace=REPLACE, constructors=CONSTRUCTORS, access=ACCESS, conservative=CONSERVATIVE)
+
+
 def census(root, files):
     import shared_writes
     return shared_writes.census(root, list(files))
@@ -143,8 +163,8 @@ def rename(text, shadowed):
 
 
 def generate(data, domain, replace=None):
-    replace = REPLACE if replace is None else replace
     d = DOMAINS[domain]
+    replace = d['replace'] if replace is None else replace
     structs = {s['name']: s for s in data['structs'] if s['file'] in d['files'] and s['name'] in d['shadowed']}
     missing = set(d['shadowed']) - set(structs)
     assert not missing, ('shadowed struct not found', sorted(missing))
@@ -163,7 +183,9 @@ def generate(data, domain, replace=None):
                 fields.append((f['name'], replace[key][0]))
                 continue
             assert not raw_pointer(f['type']), ('raw pointer field without a reading', name, f['name'], f['type'])
-            fields.append((f['name'], rename(f['type'], d['shadowed'])))
+            # A crate path to a shadowed struct names its shadow.
+            ft = re.sub(r'\bcrate\s*::\s*(?:\w+\s*::\s*)*(?=(' + '|'.join(d['shadowed']) + r')\b)', '', f['type'])
+            fields.append((f['name'], rename(ft, d['shadowed'])))
         text = ' '.join(t for _, t in fields)
         unused = [p for p, _ in ps if not re.search(r"(?<![\w'])" + re.escape(p) + r'\b', text)]
         gen = ', '.join(p + (': ' + b if b else '') for p, b in ps)
@@ -243,12 +265,12 @@ def check_pins(data, domain):
     import shared_writes
     d = DOMAINS[domain]
     fns = [f for f in data['functions'] if f['file'] in d['files']]
-    for (t, name), expected in CONSTRUCTORS.items():
+    for (t, name), expected in d.get('constructors', {}).items():
         found = [f for f in fns if shared_writes.head(f['context']) == t and f['function'] == name]
         assert len(found) == 1, ('constructor of a borrow reading missing or duplicated', t, name)
         got = [re.sub(r'\s+', '', p['name'] + ':' + p['type']) for p in found[0]['params']]
         assert got == expected, ('constructor of a borrow reading changed', t, name, got)
-    for (t, field), sub in ACCESS.items():
+    for (t, field), sub in d.get('access', {}).items():
         for f in fns:
             holders = {'self'} if shared_writes.head(f['context']) == t else set()
             holders |= {'param:' + p['name'] for p in f['params'] if shared_writes.head(p['type']) == t}
@@ -264,7 +286,7 @@ def check_pins(data, domain):
                     if parts[0] == h and len(parts) > 1 and parts[1] == field:
                         assert len(parts) > 2 and parts[2] == sub, \
                             ('access pin: %s.%s reached other than as .%s' % (t, field, sub), f['function'], r)
-    return dict(constructors=len(CONSTRUCTORS), access=len(ACCESS))
+    return dict(constructors=len(d.get('constructors', {})), access=len(d.get('access', {})))
 
 
 def check(root=ROOT, domain='hash', out=None, data=None, replace=None):
@@ -291,7 +313,7 @@ def check(root=ROOT, domain='hash', out=None, data=None, replace=None):
             src = base + assertion(i, d['shadowed'], (p, b)) + '\n'
             compiled, err = compile_source(src, lib, out, 'negative_%s_%s_%d_%s_%s' % (i['type'], i['trait'], i['line'], p.strip("'"), b))
             row = dict(type=i['type'], trait=i['trait'], line=i['line'], param=p, bound=b, compiled=compiled)
-            if key in CONSERVATIVE:
+            if key in d.get('conservative', {}):
                 row['expected'] = 'compiles (conservative)'
                 row['ok'] = compiled
                 results['conservative'].append(row)
@@ -331,14 +353,26 @@ def controls(domain='hash'):
             return
         rows.append(dict(control=name, result='passes=%s' % r.get('passes'), detected=not r.get('passes')))
 
-    def on_copy(edits, **kw):
+    def on_copy(edits, dom=None, **kw):
         tmp = _copy(ROOT)
         try:
             for file, old, new in edits:
                 _edit(tmp, file, old, new)
-            return check(root=tmp, domain=domain, out=tmp / 'out', **kw)
+            return check(root=tmp, domain=dom or domain, out=tmp / 'out', **kw)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    if domain == 'owned':
+        expect('owned-raw-pointer-field-without-reading',
+               lambda: on_copy([('src/deque.rs', '    marker: PhantomData<T>,\n}\n',
+                                 '    marker: PhantomData<T>,\n    spare: NonNull<T>,\n}\n')]),
+               'raw pointer field without a reading')
+        expect('owned-impl-bound-removed',
+               lambda: on_copy([('src/vec.rs', 'unsafe impl<T: Sync, P: AllocationPolicy + Sync, L: LengthPolicy + Sync> Sync',
+                                 'unsafe impl<T, P: AllocationPolicy + Sync, L: LengthPolicy + Sync> Sync')]), '')
+        expect('owned-reading-changed-to-shared',
+               lambda: on_copy([], replace={**OWNED_REPLACE, ('Vec', 'ptr'): ('&\'static [T]', 'shared', 'control')}), '')
+        return rows
 
     expect('raw-pointer-field-without-reading',
            lambda: on_copy([('src/collections/hash_map/iter.rs', '    marker: PhantomData<&\'a (K, V)>,\n}',

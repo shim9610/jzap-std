@@ -228,6 +228,25 @@ fn cursor_before_read(front: usize, back: usize, cap: usize, size: usize, revers
     }
 }
 
+// Vec::into_iter (issue #16, Vec and Box local premises): the iterator starts
+// with the cursor `0..len` of an owner under exactly the Vec invariant, so
+// both ends of the unread range are inside the capacity.
+fn owned_iterator_constructor(len: usize, cap: usize, limit: usize, size: usize)
+    requires len <= cap <= limit, byte_valid(cap, size),
+{
+    cursor_before_read(0, len, cap, size, false);
+    cursor_before_read(0, len, cap, size, true);
+}
+
+// The methods of the Vec iterator (issue #16, Vec and Box local premises): the
+// premise is exactly the pair invariant of `vec::IntoIter` with its owner, an
+// ordered unread range inside the capacity (scripts/owner_closure.py, PAIRS).
+fn owned_iterator_cursor(front: usize, back: usize, cap: usize, size: usize, reverse: bool)
+    requires front <= back <= cap, byte_valid(cap, size),
+{
+    cursor_before_read(front, back, cap, size, reverse)
+}
+
 fn compaction_before_move(s: C, cap: usize, size: usize)
     requires cv(s), s@.original <= cap, byte_valid(cap, size),
 {

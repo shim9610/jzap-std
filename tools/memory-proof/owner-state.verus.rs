@@ -16,10 +16,15 @@ fn empty_owner(limit:usize,size:usize)->(r:OwnerState)
     OwnerState { len,cap,limit }
 }
 
-// The public unsafe contract of `Vec::from_raw_parts`: the caller promises the
-// three words. No library proof establishes a caller's promise.
+// The public unsafe contract of `Vec::from_raw_parts`, as its `# Safety`
+// section states it ("valid array layout, len <= capacity <= limit"): the
+// caller promises the three words. No library proof establishes a caller's
+// promise; each library call of the function is a site of the Vec closure.
+spec fn vec_raw_parts_contract(len:usize,cap:usize,limit:usize,size:usize)->bool {
+    len<=cap && cap<=limit && byte_valid(cap,size)
+}
 fn raw_parts_owner(len:usize,cap:usize,limit:usize,size:usize)->(r:OwnerState)
-    requires len<=cap<=limit,byte_valid(cap,size),
+    requires vec_raw_parts_contract(len,cap,limit,size),
     ensures owner_valid(r,size),r.len==len,r.cap==cap,r.limit==limit,
 {
     OwnerState { len,cap,limit }

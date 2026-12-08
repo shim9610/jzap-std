@@ -236,7 +236,7 @@ FOUNDATION_GROUPS=(
     'vec-element-loops deque-closure heap-closure scratch-closure '
 ).split()
 
-FOUNDATION_CONTROLS=188
+FOUNDATION_CONTROLS=192
 
 
 def commands(out,profiles):

@@ -131,7 +131,7 @@ class ReplayTests(unittest.TestCase):
         import verify_string
         from premise_status import TRUSTED, check_trusted, disposition
         self.assertEqual(verify_string.CONTRACTS[('src/string/convert.rs', 'from_raw_parts')], ['string_raw_parts_caller'])
-        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller'})
+        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller', 'raw_parts_owner': 'public-unsafe-caller'})
         self.assertEqual(disposition('string_raw_parts_caller', {'string_raw_parts_caller'}), TRUSTED)
         self.assertNotEqual(disposition('string_raw_parts_caller', set()), TRUSTED)
         site = dict(file='src/string/convert.rs', function='from_raw_parts', context='String < P , L >')
@@ -652,12 +652,12 @@ class PremiseTests(unittest.TestCase):
 
     def test_disposition_requires_a_verified_contract_and_an_established_premise(self):
         from premise_status import PROVED, STATED_NOT_PROVED, UNPROVED, disposition
-        verified = {'c_keep_next', 'c_keep_live', 'resized_owner', 'direct:bplus-partial', 'lookup_path_read', 'unknown_contract'}
+        verified = {'c_keep_next', 'c_keep_live', 'append_owner', 'direct:bplus-partial', 'lookup_path_read', 'unknown_contract'}
         self.assertEqual(disposition('c_keep_next', verified), PROVED)
         # A second, unverified caller keeps a verified-caller premise stated.
         self.assertEqual(disposition('c_keep_live', verified), STATED_NOT_PROVED)
         self.assertEqual(disposition('direct:bplus-partial', verified), PROVED)
-        self.assertEqual(disposition('resized_owner', verified), STATED_NOT_PROVED)
+        self.assertEqual(disposition('append_owner', verified), STATED_NOT_PROVED)
         # A projection-only backing is never reported as connected.
         self.assertEqual(disposition('lookup_path_read', verified), STATED_NOT_PROVED)
         self.assertEqual(disposition('btree_cursor', verified), UNPROVED)
@@ -669,7 +669,9 @@ class PremiseTests(unittest.TestCase):
         from verify_wrapping_memory import FAMILIES
         for _, contracts in FAMILIES.values():
             for contract in contracts:
-                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved', 'pinned-drop-model'))
+                # instantiated-kani since issue #16 (Vec local premises): spare_view_before_slice. The modular
+                # ledger still reports such a call as stated (row_premise accepts established contracts only).
+                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved', 'pinned-drop-model', 'instantiated-kani'))
 
     def test_modular_ledger_reports_each_call_premise(self):
         from verify_wrapping_memory import FAMILIES, coverage
@@ -710,12 +712,12 @@ class PremiseTests(unittest.TestCase):
         site = dict(file='src/x.rs', function='f')
         owner = dict(source_bindings=dict(bindings=[
             dict(site=site, contract='c_keep_next', role='state-publication'),
-            dict(site=site, contract='resized_owner', role='state-publication'),
+            dict(site=site, contract='append_owner', role='state-publication'),
             dict(site=site, contract='kani:within_capacity_push_preserves_every_numeric_owner', role='state-publication')]))
         string = dict(bindings=[dict(site=site, contract='UTF-8-owner-transfer')])
         area = dict(bindings=[dict(site=site, contract='btree_cursor', role='cursor')])
         lookup = (ROOT / BPLUS_ANCESTOR['file']).read_text()
-        verified = {'c_keep_next', 'resized_owner', 'btree_cursor', 'lookup_path_read'}
+        verified = {'c_keep_next', 'append_owner', 'btree_cursor', 'lookup_path_read'}
         rows = obligations(owner, string, (area,), verified, lookup)
         self.assertEqual([r['disposition'] for r in rows],
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
@@ -733,14 +735,19 @@ class PremiseTests(unittest.TestCase):
                                     check_instantiated, disposition, premise)
         from source_certificate import BPLUS_ANCESTOR, obligation_counts, obligations
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'IntoIter': dict(closed=True)}
         vec = {'checked_owner_length', 'split_owner', 'shortened_owner', 'owner_to_array',
                'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'}
-        self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect'} | vec)
+        # Issue #16, Vec and Box local premises: seven more, restated as the exact invariant.
+        restated = {'checked_index_before_access', 'removal_before_moves', 'swap_remove_before_moves',
+                    'spare_view_before_slice', 'owned_resize_in_owner', 'clone_within_owner', 'owned_iterator_constructor'}
+        vec |= restated | {'owner_bulk_commit'}
+        self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect', 'buffer_append',
+                                                  'owned_iterator_cursor'} | vec)
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
-                         {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'})
-        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller'})
-        verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
+                         {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'} | restated)
+        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller', 'raw_parts_owner': 'public-unsafe-caller'})
+        verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'append_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
             self.assertEqual(disposition(contract, verified, closed), INSTANTIATED)
@@ -749,15 +756,16 @@ class PremiseTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
                     disposition(contract, verified, closure)
         # Premises that are not exactly an owner invariant stay stated.
-        stays = ('buffer_span', 'reservation_before_bulk_write', 'resized_owner', 'commit_reserved_owner',
-                 'append_owner', 'exchanged_owners', 'raw_parts_owner', 'clone_within_operation',
+        stays = ('buffer_span', 'reservation_before_bulk_write', 'commit_reserved_owner',
+                 'append_owner', 'exchanged_owners', 'clone_within_operation', 'owner_storage_release',
                  'owned_resize_operation', 'initialized_operation', 'complete_splice')
         verified |= set(stays)
         for contract in stays:
             self.assertEqual(disposition(contract, verified, closed), STATED_NOT_PROVED)
-        # 12 instantiated-kani contracts, 11 instantiated-kani+local heap contracts
-        # and the eight scratch contracts (rules A and C, issue #16 unit 8).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 31)
+        # 22 instantiated-kani contracts, 11 instantiated-kani+local heap contracts,
+        # the eight scratch contracts (rules A and C, issue #16 unit 8) and the two
+        # Vec capacity contracts of rule A (resized_owner, push_growth_caller).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 43)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -819,7 +827,7 @@ class PremiseTests(unittest.TestCase):
         import local_acceptance
         heap = list(local_acceptance.verify_binary_heap_contracts())
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'IntoIter': dict(closed=True)}
         self.assertEqual(set(local_acceptance.LEFT), {'heap_peek_caller', 'heap_restore_caller'})
         for contract in heap:
             expected = STATED_NOT_PROVED if contract in local_acceptance.LEFT else INSTANTIATED_LOCAL
@@ -843,7 +851,7 @@ class PremiseTests(unittest.TestCase):
         import local_acceptance as la
         import heap_callers
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'IntoIter': dict(closed=True)}
         self.assertEqual(set(la.check(ROOT, closed)), set(la.CONTRACTS))
 
         def copy(tmp):
@@ -919,7 +927,7 @@ class PremiseTests(unittest.TestCase):
         import premise_status
         from premise_status import INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, disposition
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'IntoIter': dict(closed=True)}
         self.assertEqual(la.basis('scratch_buf_copy_caller'), INSTANTIATED_TRUST)
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},
@@ -1241,7 +1249,11 @@ class OwnerWordTests(unittest.TestCase):
                           'scratch-unmapped-write', 'scratch-guarded-admission-ignored', 'scratch-storage-borrow',
                           'scratchbuf-inner-not-closed', 'scratchbuf-harness-assumption',
                           'scratchbuf-unmapped-lend', 'scratchbuf-second-field', 'scratchbuf-field-write',
-                          'scratchbuf-unmapped-literal'])
+                          'scratchbuf-unmapped-literal',
+                          # Issue #16, Vec and Box local premises: the pair owner IntoIter.
+                          'iterator-inner-not-closed', 'iterator-harness-assumption', 'iterator-unmapped-transition',
+                          'iterator-field-write', 'iterator-field-lend', 'iterator-unmapped-literal', 'iterator-pattern',
+                          'iterator-third-field', 'iterator-getter-writes'])
         self.assertTrue(all(r['detected'] for r in results), results)
 
     def test_borrows_of_other_fields_are_counted_not_bound(self):
@@ -2109,6 +2121,308 @@ class LedgerBasisTests(unittest.TestCase):
         text=(ROOT/'scripts/source_certificate.py').read_text()
         self.assertIn('disposition(contract,verified,closure,site)',text)
         self.assertIn('open_source=counts[UNPROVED]+counts[STATED_NOT_PROVED]',text)
+
+
+class VecLocalPremiseTests(unittest.TestCase):
+    """Issue #16, Vec and Box local premises: each basis assignment is refused under its controls."""
+    CLOSED = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+              'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'IntoIter': dict(closed=True)}
+
+    def copy(self, tmp):
+        shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+        shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+        return Path(tmp)
+
+    def edit(self, root, file, old, new):
+        path = root / file
+        text = path.read_text()
+        self.assertEqual(text.count(old), 1, (file, old))
+        path.write_text(text.replace(old, new))
+
+    def test_restated_vec_contracts_are_exactly_the_invariant_inside_vec(self):
+        from premise_status import INSTANTIATED, STATED_NOT_PROVED, check_instantiated, disposition
+        closed = self.CLOSED
+        memory = 'tools/memory-proof/wrapping-memory.verus.rs'
+        heads = {'checked_index_before_access': 'fn checked_index_before_access(index: usize, len: usize, cap: usize, limit: usize, size: usize) -> (r: bool)\n',
+                 'removal_before_moves': 'fn removal_before_moves(len: usize, cap: usize, limit: usize, size: usize, index: usize) -> (r: bool)\n',
+                 'swap_remove_before_moves': 'fn swap_remove_before_moves(len: usize, cap: usize, limit: usize, size: usize, index: usize) -> (r: bool)\n',
+                 'spare_view_before_slice': 'fn spare_view_before_slice(len: usize, cap: usize, limit: usize, size: usize) -> (count: usize)\n',
+                 'owned_resize_in_owner': 'fn owned_resize_in_owner(len: usize, cap: usize, limit: usize, size: usize, target: usize,\n'
+                                          '                         storage_accepts: bool, fail_at: usize) -> (r: (bool, usize))\n',
+                 'clone_within_owner': 'fn clone_within_owner(len: usize, cap: usize, limit: usize, size: usize, start: usize, end: usize,\n'
+                                       '                      storage_accepts: bool, fail_at: usize) -> (r: (bool, usize))\n',
+                 'owned_iterator_constructor': 'fn owned_iterator_constructor(len: usize, cap: usize, limit: usize, size: usize)\n'}
+        clause = '    requires len <= cap <= limit, byte_valid(cap, size),\n'
+        for contract, head in heads.items():
+            self.assertEqual(disposition(contract, {contract}, closed), INSTANTIATED)
+            with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                disposition(contract, {contract}, {**closed, 'Vec': dict(closed=False)})
+            # The earlier, weaker text and a stronger one are both refused.
+            for changed in ('    requires len <= cap, byte_valid(cap, size),\n', '    requires len <= cap <= limit,\n',
+                            '    requires len <= cap <= limit, byte_valid(cap, size), len > 0,\n'):
+                with self.subTest(contract=contract, changed=changed), tempfile.TemporaryDirectory() as tmp:
+                    root = self.copy(tmp)
+                    self.edit(root, memory, head + clause, head + changed)
+                    with self.assertRaisesRegex(AssertionError, 'not exactly the owner invariant'):
+                        check_instantiated(root, closed)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.copy(tmp)
+            self.edit(root, 'tools/memory-proof/owner-state.verus.rs',
+                      'fn owner_bulk_commit(s:OwnerState,size:usize,additional:usize,accepted:bool)\n    ->(r:Option<OwnerState>)\n    requires owner_valid(s,size),',
+                      'fn owner_bulk_commit(s:OwnerState,size:usize,additional:usize,accepted:bool)\n    ->(r:Option<OwnerState>)\n    requires owner_valid(s,size),additional>0,')
+            with self.assertRaisesRegex(AssertionError, 'not exactly the owner invariant'):
+                check_instantiated(root, closed)
+        # Buffer::append: exactly the Buffer invariant (no limit), rows inside Buffer<T, P>.
+        self.assertEqual(disposition('buffer_append', {'buffer_append'}, closed), INSTANTIATED)
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            disposition('buffer_append', {'buffer_append'}, {**closed, 'Buffer': dict(closed=False)})
+        head = 'fn buffer_append(len:usize,cap:usize,size:usize,count:usize,accepted:bool)\n    ->(r:Option<(usize,usize)>)\n'
+        for changed in ('    requires len<=cap,\n', '    requires len<=cap,byte_valid(cap,size),count<=cap-len,\n'):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
+                root = self.copy(tmp)
+                self.edit(root, 'tools/memory-proof/operation-closure.verus.rs', head + '    requires len<=cap,byte_valid(cap,size),\n', head + changed)
+                with self.assertRaisesRegex(AssertionError, 'not exactly the owner invariant'):
+                    check_instantiated(root, closed)
+        buffer = dict(file='src/boxed/buffer.rs', function='append', context='Buffer < T , P >')
+        check_instantiated(ROOT, closed, [(buffer, 'buffer_append')])
+        for other in (dict(buffer, file='src/vec.rs'), dict(buffer, context='Vec < T , P , L >'), dict(buffer, context='Buffer < u8 , P >')):
+            with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
+                check_instantiated(ROOT, closed, [(other, 'buffer_append')])
+        # The iterator constructor: the rows of Vec::into_iter only, not the iterator's own methods
+        # and not the Box slice iterator.
+        into_iter = dict(file='src/vec/ownership.rs', function='into_iter', context='Vec < T , P , L >')
+        check_instantiated(ROOT, closed, [(into_iter, 'owned_iterator_constructor')])
+        for other in (dict(into_iter, function='next', context='IntoIter < T , P , L >'),
+                      dict(file='src/boxed/slice.rs', function='into_iter', context='Box < [T] , P >')):
+            with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
+                check_instantiated(ROOT, closed, [(other, 'owned_iterator_constructor')])
+        # The methods of the Vec iterator: exactly the pair invariant, rows inside vec::IntoIter<T, P, L>,
+        # and only while the pair owner IntoIter is closed.
+        self.assertEqual(disposition('owned_iterator_cursor', {'owned_iterator_cursor'}, closed), INSTANTIATED)
+        for closure in ({**closed, 'IntoIter': dict(closed=False)}, {k: v for k, v in closed.items() if k != 'IntoIter'}):
+            with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                disposition('owned_iterator_cursor', {'owned_iterator_cursor'}, closure)
+        head = 'fn owned_iterator_cursor(front: usize, back: usize, cap: usize, size: usize, reverse: bool)\n'
+        for changed in ('    requires front <= back, byte_valid(cap, size),\n', '    requires front <= back <= cap,\n',
+                        '    requires front <= back <= cap, byte_valid(cap, size), front < back,\n'):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
+                root = self.copy(tmp)
+                self.edit(root, memory, head + '    requires front <= back <= cap, byte_valid(cap, size),\n', head + changed)
+                with self.assertRaisesRegex(AssertionError, 'not exactly the owner invariant'):
+                    check_instantiated(root, closed)
+        step = dict(file='src/vec/ownership.rs', function='next', context='IntoIter < T , P , L >')
+        check_instantiated(ROOT, closed, [(step, 'owned_iterator_cursor')])
+        for other in (dict(step, file='src/boxed/slice.rs', context='IntoIter < T , P >'), dict(step, file='src/boxed/slice.rs'),
+                      dict(step, file='src/vec/edit.rs', context="Drain < '_ , T , P , L >"), dict(step, context='Vec < T , P , L >')):
+            with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
+                check_instantiated(ROOT, closed, [(other, 'owned_iterator_cursor')])
+        # Rows: inside Vec<T, P, L> only. The release in the local guard of Drop for Vec, the
+        # dispatch row of src/clone.rs and a Vec<u8> row are refused under these contracts.
+        inside = dict(file='src/vec.rs', function='as_slice', context='Vec < T , P , L >')
+        check_instantiated(ROOT, closed, [(inside, 'checked_index_before_access'), (inside, 'owner_bulk_commit')])
+        for site, contract in ((dict(file='src/vec.rs', function='drop', context="Allocation < '_ >"), 'checked_index_before_access'),
+                               (dict(file='src/clone.rs', function='try_extend_vec', context=''), 'owner_bulk_commit'),
+                               (dict(inside, context='Vec < u8 , P , L >'), 'spare_view_before_slice'),
+                               (dict(inside, file='src/boxed/slice.rs'), 'removal_before_moves')):
+            with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
+                check_instantiated(ROOT, closed, [(site, contract)])
+        # What the split leaves behind stays stated.
+        for contract in ('owner_storage_release', 'commit_reserved_owner', 'clone_within_operation', 'owned_resize_operation'):
+            self.assertEqual(disposition(contract, {contract}, closed), STATED_NOT_PROVED)
+
+    def test_iterator_pair_owner_is_closed_with_every_field_use_mapped(self):
+        import owner_closure
+        result = owner_closure.report(ROOT, ROOT / 'target/verification/test-owner-closure')
+        pair = result['IntoIter']
+        self.assertTrue(pair['closed'] and pair['pair_of'] == 'Vec' and result['Vec']['closed'])
+        self.assertEqual(pair['counts'], {'harness': 4, 'read': 19})
+        self.assertEqual(sorted((s['kind'], s['function'], s['expression']) for s in pair['sites'] if s['disposition'] == 'harness'),
+                         [('constructor', 'into_iter', 'IntoIter{owner,span}'), ('swap', 'try_clone_from', 'mem::swap(self,&mutreplacement)'),
+                          ('use', 'next', 'self.span.next()'), ('use', 'next_back', 'self.span.next_back()')])
+        # A read is only one of the pinned getter and copy forms.
+        self.assertEqual({s['expression'] for s in pair['sites'] if s['disposition'] == 'read'},
+                         {'self.span.front()', 'self.span.len()', 'self.owner.ptr.as_ptr()', 'self.owner.policy.try_clone()',
+                          'self.owner.limit'})
+        # A cursor step mapped as a read, a harness that is not registered, and a stale entry are refused.
+        row = owner_closure.PAIRS['IntoIter']
+        key = ('use', 'next', 'self.span.next()', 1)
+        with self.assertRaisesRegex(AssertionError, 'not in a group'):
+            owner_closure.report(ROOT, ROOT / 'target/verification/test-owner-closure',
+                                 pairs={'IntoIter': {**row, 'sites': {**row['sites'], key: owner_closure.h('vec::ownership::panic_proofs::closure_missing')}}})
+        with self.assertRaisesRegex(AssertionError, 'pair entry without a site'):
+            owner_closure.report(ROOT, ROOT / 'target/verification/test-owner-closure',
+                                 pairs={'IntoIter': {**row, 'sites': {**row['sites'], ('use', 'next', 'self.span.clear()', 1): owner_closure.pr('x')}}})
+        with self.assertRaisesRegex(AssertionError, 'only a field use can be a read'):
+            owner_closure.report(ROOT, ROOT / 'target/verification/test-owner-closure',
+                                 pairs={'IntoIter': {**row, 'sites': {**row['sites'], ('constructor', 'into_iter', 'IntoIter{owner,span}', 1): owner_closure.pr('x')}}})
+        # A harness that does not take its iterator or owner from a pinned helper is not evidence.
+        opened = owner_closure.report(ROOT, ROOT / 'target/verification/test-owner-closure', pairs={'IntoIter': {
+            **row, 'sites': {**row['sites'], key: owner_closure.h('vec::ownership::panic_proofs::closure_iter_default_establishes_the_pair_invariant')}}})
+        self.assertFalse(opened['IntoIter']['closed'])
+
+    def test_split_rows_are_routed_by_the_binding_script(self):
+        from caller_bindings import WRITES
+        self.assertEqual({key: WRITES[key][0] for key in (('src/vec.rs', 'try_extend_copy'), ('src/vec.rs', 'try_extend_cloned'),
+                                                           ('src/vec/convenience.rs', 'try_extend_from_within'),
+                                                           ('src/vec/convenience.rs', 'try_resize_owned'),
+                                                           ('src/vec.rs', 'resize_storage'), ('src/vec.rs', 'try_push'),
+                                                           ('src/vec.rs', 'grow_for_push'), ('src/boxed/buffer.rs', 'append'),
+                                                           ('src/vec/ownership.rs', 'into_iter'))},
+                         {('src/vec.rs', 'try_extend_copy'): 'owner_bulk_commit', ('src/vec.rs', 'try_extend_cloned'): 'owner_bulk_commit',
+                          ('src/vec/convenience.rs', 'try_extend_from_within'): 'clone_within_owner',
+                          ('src/vec/convenience.rs', 'try_resize_owned'): 'owned_resize_in_owner',
+                          ('src/vec.rs', 'resize_storage'): 'resized_owner', ('src/vec.rs', 'try_push'): 'push_growth_caller',
+                          ('src/vec.rs', 'grow_for_push'): 'push_growth_caller', ('src/boxed/buffer.rs', 'append'): 'buffer_append',
+                          ('src/vec/ownership.rs', 'into_iter'): 'owned_iterator_constructor'})
+        text = (ROOT / 'scripts/caller_bindings.py').read_text()
+        self.assertEqual(text.count("contract='owned_iterator_constructor' if 'owner' in actual else 'cursor_before_read'"), 1)
+        self.assertEqual(text.count("elif f=='src/vec.rs' and fn=='drop' and compact(row['context']).startswith('Allocation'):contract='owner_storage_release'"), 1)
+        self.assertEqual(text.count("contract=proof('commit_reserved_owner'),role='safe-bulk-clone-dispatch'"), 1)
+        self.assertEqual(text.count("assert compact(row['context']).startswith('IntoIter<T,'),('unbound iterator method',row)\n            contract='owned_iterator_cursor'"), 1)
+        self.assertEqual(text.count("elif f=='src/boxed/slice.rs' and fn in ('next','next_back','drop','as_slice','as_mut_slice'):contract='cursor_before_read'"), 1)
+
+    def test_vec_capacity_contracts_take_rule_a_and_each_unsound_case_is_refused(self):
+        import local_acceptance as la
+        import owner_closure
+        from premise_status import INSTANTIATED_LOCAL, disposition
+        closed = self.CLOSED
+        vec = {n for n, row in la.CONTRACTS.items() if row.get('area') == 'vec'}
+        self.assertEqual(vec, {'resized_owner', 'push_growth_caller'})
+        accepted = la.check(ROOT, closed)
+        for contract in vec:
+            self.assertEqual(la.owners(la.CONTRACTS[contract]), ('Vec',))
+            self.assertEqual(accepted[contract], [la.VEC_INSTANTIATIONS])
+            self.assertEqual(disposition(contract, {contract}, closed), INSTANTIATED_LOCAL)
+            with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                disposition(contract, {contract}, {**closed, 'Vec': dict(closed=False)})
+            with self.assertRaisesRegex(AssertionError, 'not verified'):
+                la.check(ROOT, closed, verified=set(la.CONTRACTS) - {contract} | set(la.ENTRIES))
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            la.check(ROOT, {**closed, 'Vec': dict(closed=False)})
+        model = la.VEC_MODEL
+        # (1) A conjunct without a discharge, and a listed local fact that is missing.
+        for old, new in (('    requires owner_valid(s,size),s.len<=capacity<=s.limit,byte_valid(capacity,size),',
+                          '    requires owner_valid(s,size),s.len<=capacity<=s.limit,byte_valid(capacity,size),capacity>0,'),
+                         ('    requires owner_valid(s,size),s.len<=capacity<=s.limit,byte_valid(capacity,size),',
+                          '    requires owner_valid(s,size),s.len<=capacity<=s.limit,'),
+                         ('    requires len<=cap<=limit,byte_valid(cap,size),\n    ensures match r {Some(next)=>owner_valid(next,size) && next.len==len',
+                          '    requires len<=cap<=limit,byte_valid(cap,size),len>0,\n    ensures match r {Some(next)=>owner_valid(next,size) && next.len==len'),
+                         ('    requires len<=cap<=limit,byte_valid(cap,size),\n    ensures match r {Some(next)=>owner_valid(next,size) && next.len==len',
+                          '    requires len<=cap<=limit,\n    ensures match r {Some(next)=>owner_valid(next,size) && next.len==len')):
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
+                root = self.copy(tmp)
+                self.edit(root, model, old, new)
+                with self.assertRaisesRegex(AssertionError, 'undischarged or missing local fact'):
+                    la.check(root, closed)
+        # ... and the owner invariant removed from resized_owner.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.copy(tmp)
+            self.edit(root, model, '    requires owner_valid(s,size),s.len<=capacity<=s.limit,', '    requires s.len<=capacity<=s.limit,')
+            with self.assertRaisesRegex(AssertionError, 'does not have the owner invariant'):
+                la.check(root, closed)
+        # (2) The discharge harness out of its group, its stub weakened, a stub attribute
+        # removed or added, a caller no longer run, an added assumption.
+        for name in ('resize_callers_establish_the_local_facts', 'push_establishes_the_local_facts'):
+            groups = owner_closure.harness_groups()
+            groups.pop(la.VH + name)
+            with self.assertRaisesRegex(AssertionError, 'not in a group'):
+                la.check(ROOT, closed, groups=groups)
+        proof = la.VEC_PROOF
+        for old, new, message in [
+                ('            assert!(owner.len.get() <= cap && cap <= owner.limit.max_len());\n', '            assert!(cap <= owner.limit.max_len());\n',
+                 'precondition stub changed'),
+                ('            assert!(crate::layout::array::<T>(cap).is_ok());\n            Err(Error::Capacity)', '            Err(Error::Capacity)',
+                 'precondition stub changed'),
+                ('            assert!(len <= cap.get() && cap.get() <= max_len);\n', '            assert!(len <= cap.get());\n',
+                 'precondition stub changed'),
+                ('        #[kani::stub(crate::vec::Vec::resize_storage, resize_storage_precondition)]\n', '', 'does not stub the row callee'),
+                ('        #[kani::stub(crate::vec::grow_for_push, grow_for_push_precondition)]\n',
+                 '        #[kani::stub(crate::vec::grow_for_push, grow_for_push_precondition)]\n        #[kani::stub(crate::storage::allocate, allocate)]\n',
+                 'does not stub the row callee'),
+                ('                _ => owner.try_shrink_to(kani::any()),', '                _ => Ok(()),', 'does not run the product function'),
+                ('                let result = owner.try_push(value);', '                let result: Result<(), ()> = Err(());',
+                 'does not run the product function'),
+                ('            let cap = owner.capacity();\n            let result = match kani::any::<u8>() {',
+                 '            let cap = owner.capacity();\n            kani::assume(cap > 0);\n            let result = match kani::any::<u8>() {',
+                 'not admissible')]:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = self.copy(tmp)
+                self.edit(root, proof, old, new)
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check(root, closed)
+        # (3) A new product call of a stubbed callee, in any file of the module.
+        for file, old, new in (('src/vec.rs', '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.try_shrink_to(self.len.get())',
+                                '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.resize_storage(self.len.get())'),
+                               ('src/vec/convenience.rs', '        self.try_push(value)?;', '        self.grow_to(index, false).map_err(|error| Rejected { value: unreachable!(), error })?;'),
+                               ('src/vec/edit.rs', 'fn stage_push<', 'fn stage_grow<T>(p: &mut NonNull<T>, c: &mut crate::capacity::Capacity<T>) {\n'
+                                '    let _ = unsafe { super::grow_for_push(p, c, 0, 0, crate::budget::Accounting::Unmetered) };\n}\nfn stage_push<')):
+            with self.subTest(file=file), tempfile.TemporaryDirectory() as tmp:
+                root = self.copy(tmp)
+                self.edit(root, file, old, new)
+                with self.assertRaisesRegex(AssertionError, 'Vec call table changed'):
+                    la.check(root, closed)
+        # ... and a callee whose caller the harness does not enter.
+        with patch.dict(la.VEC_ENTRIES, {'resize_storage': ('grow', 'reserve_length')}):
+            with self.assertRaisesRegex(AssertionError, 'not run by the harness'):
+                la.check(ROOT, closed)
+        with patch.dict(la.VEC_ENTRIES, {'resize_storage': ('grow', 'try_shrink_to')}):
+            with self.assertRaisesRegex(AssertionError, 'not run by the harness'):
+                la.check(ROOT, closed)
+        # (4) Rows: inside the pinned functions only.
+        good = [(dict(file='src/vec.rs', function='resize_storage', context='Vec < T , P , L >', expression='self.cap = capacity'), 'resized_owner'),
+                (dict(file='src/vec.rs', function='grow_to', context='Vec < T , P , L >', expression='self.resize_storage(cap)'), 'resized_owner'),
+                (dict(file='src/vec.rs', function='grow_for_push', context='', expression='*cap = capacity'), 'push_growth_caller'),
+                (dict(file='src/vec.rs', function='try_push', context='Vec < T , P , L >', expression='self.cap = cap'), 'push_growth_caller')]
+        la.check(ROOT, closed, good)
+        for site, contract in ((dict(good[0][0], function='try_reserve'), 'resized_owner'),
+                               (dict(good[1][0], expression='self.cap = capacity'), 'resized_owner'),
+                               (dict(good[0][0], file='src/deque.rs'), 'resized_owner'),
+                               (dict(good[2][0], function='stage_push'), 'push_growth_caller'),
+                               (dict(good[3][0], context='VecDeque < T , P , L >'), 'push_growth_caller')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(site, contract)])
+
+    def test_vec_raw_parts_literal_is_the_public_unsafe_item(self):
+        import premise_status
+        from premise_status import TRUSTED, check_instantiated, check_trusted, disposition
+        closed = self.CLOSED
+        self.assertEqual(disposition('raw_parts_owner', {'raw_parts_owner'}, closed), TRUSTED)
+        self.assertNotEqual(disposition('raw_parts_owner', set(), closed), TRUSTED)
+        # The library calls of Vec::from_raw_parts are sites of the Vec closure: not closed, no basis.
+        for closure in (None, {**closed, 'Vec': dict(closed=False)}):
+            with self.assertRaisesRegex(AssertionError, 'library callers are sites of an owner that is not closed'):
+                disposition('raw_parts_owner', {'raw_parts_owner'}, closure)
+        with patch.dict(premise_status.INSTANTIATED_KANI, {}, clear=True), patch.dict(premise_status._LOCAL_ROWS, {}, clear=True):
+            with self.assertRaisesRegex(AssertionError, 'library callers are sites of an owner that is not closed'):
+                check_instantiated(ROOT, {**closed, 'Vec': dict(closed=False)})
+        site = dict(file='src/vec/ownership.rs', function='from_raw_parts', context='Vec < T , P , L >')
+        check_trusted(ROOT, [(site, 'raw_parts_owner')])
+        for other in (dict(site, function='try_from_std_in'), dict(site, file='src/vec.rs'), dict(site, context='IntoIter < T , P , L >'),
+                      dict(file='src/deque.rs', function='into_vec', context='VecDeque < T , P , L >')):
+            with self.assertRaisesRegex(AssertionError, 'outside its public unsafe fn'):
+                check_trusted(ROOT, [(other, 'raw_parts_owner')])
+        model = 'tools/memory-proof/owner-state.verus.rs'
+        old = '    requires vec_raw_parts_contract(len,cap,limit,size),\n'
+        for changed in ('    requires vec_raw_parts_contract(len,cap,limit,size),len>0,\n',
+                        '    requires len<=cap,vec_raw_parts_contract(len,cap,limit,size),\n',
+                        '    requires len<=cap<=limit,byte_valid(cap,size),\n'):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
+                root = self.copy(tmp)
+                self.edit(root, model, old, changed)
+                with self.assertRaisesRegex(AssertionError, 'not exactly its item'):
+                    check_trusted(root)
+        for file, old, new, message in (
+                (model, '    len<=cap && cap<=limit && byte_valid(cap,size)\n}', '    len<=cap && cap<=limit\n}', 'spec changed'),
+                ('src/vec/ownership.rs', '    pub unsafe fn from_raw_parts(', '    pub(crate) unsafe fn from_raw_parts(', 'not the public unsafe fn'),
+                ('src/vec/ownership.rs', '    /// valid array layout, len <= capacity <= limit.\n', '    /// valid array layout.\n',
+                 'does not state the trusted requirement'),
+                ('src/vec/ownership.rs', '    /// # Safety\n    /// Unique globally allocated storage', '    /// Unique globally allocated storage',
+                 'does not state the trusted requirement')):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                root = self.copy(tmp)
+                self.edit(root, file, old, new)
+                with self.assertRaisesRegex(AssertionError, message):
+                    check_trusted(root)
 
 
 if __name__=='__main__':unittest.main()

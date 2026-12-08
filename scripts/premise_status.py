@@ -598,7 +598,12 @@ TRUST_BOUNDARY_ITEMS = {
 # also reached from library callers in src/deque.rs), adopted_owner (also
 # requires the budget invariant), capacity_bytes (Capacity::from_validated_raw
 # is pub(crate), not a public unsafe contract).
-TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
+# Issue #16, Vec and Box local premises: raw_parts_owner binds the literal of the
+# public unsafe Vec::from_raw_parts. Its `# Safety` section states the three
+# words and the layout (the owner's rule restated on 2026-12-01: a requirement
+# stated there is the caller's obligation), and each library call of the
+# function is a site of the Vec closure, which must be closed (TRUST_TEXT).
+TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller', 'raw_parts_owner': 'public-unsafe-caller'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -702,7 +707,34 @@ TRUST_TEXT = {
               'len<=cap&&cap<=limit&&raw_valid(s)&&s.cap==cap&&s.size==1&&s.align==1'),
         file='src/string/convert.rs', impl='String', function='from_raw_parts',
         signature='pubunsafefnfrom_raw_parts(ptr:NonNull<u8>,len:usize,cap:usize,policy:P,limit:L,)->Self{'),
+    # `safety`: the clause the `# Safety` section of the function must state.
+    # `owner`: the closure owner whose sites include every library call of the
+    # function; the basis holds only while scripts/owner_closure.py reports it closed.
+    'raw_parts_owner': dict(
+        model='tools/memory-proof/owner-state.verus.rs',
+        requires=['vec_raw_parts_contract(len,cap,limit,size)'],
+        spec=('spec fn vec_raw_parts_contract(',
+              'specfnvec_raw_parts_contract(len:usize,cap:usize,limit:usize,size:usize)->bool{'
+              'len<=cap&&cap<=limit&&byte_valid(cap,size)'),
+        file='src/vec/ownership.rs', impl='Vec', function='from_raw_parts',
+        signature='pubunsafefnfrom_raw_parts(ptr:NonNull<T>,len:usize,capacity:usize,policy:P,limit:L,)->Self{',
+        safety='valid array layout, len <= capacity <= limit.', owner='Vec'),
 }
+
+
+def safety_section(root, file, name):
+    """The doc comment of the one `pub unsafe fn name` of `file`, from its `# Safety` heading on."""
+    lines = (Path(root) / file).read_text().splitlines()
+    heads = [i for i, line in enumerate(lines) if re.match(r'\s*pub unsafe fn ' + re.escape(name) + r'\s*[(<]', line)]
+    assert len(heads) == 1, ('not the public unsafe fn of the item', file, name)
+    i = heads[0] - 1
+    while i >= 0 and lines[i].strip().startswith('#['):
+        i -= 1
+    doc = []
+    while i >= 0 and lines[i].strip().startswith('///'):
+        doc.insert(0, lines[i].strip()[3:].strip())
+        i -= 1
+    return ' '.join(doc[doc.index('# Safety'):]) if '# Safety' in doc else ''
 
 
 def check_trusted(root, rows=(), table=None):
@@ -722,6 +754,9 @@ def check_trusted(root, rows=(), table=None):
             ('trust-boundary spec changed', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
+        if 'safety' in row:
+            assert row['safety'] in safety_section(root, row['file'], row['function']), \
+                ('the # Safety section does not state the trusted requirement', name)
     for site, contract in rows:
         if contract not in table:
             continue
@@ -774,6 +809,15 @@ OWNER_INVARIANT = {
                                 'T = u8, u64, [u64; 200] and a 64-aligned 64-byte type for the capacity paths '
                                 '(try_reserve, try_reserve_exact, grow, reserve_length, try_shrink_to, the capacity '
                                 'constructors), with the storage functions stubbed']),
+    # Issue #16, Vec and Box local premises: the pair owner vec::IntoIter (scripts/owner_closure.py,
+    # PAIRS). The harness invariant closure_iter_invariant (front <= back <= owner.cap, owner.len == 0)
+    # with the Vec invariant of its owner implies this text.
+    'IntoIter': dict(requires='{front}<={back}<={cap},byte_valid({cap},size)',
+                     files=('src/vec/ownership.rs',),
+                     instantiations=['T = () for the literal of Vec::into_iter, the two cursor steps, the whole-value '
+                                     'exchange of try_clone_from and every method of the iterator (zero-sized element, '
+                                     'Unmetered, LengthLimit of any word and Unlimited), on a Vec closed by '
+                                     'scripts/owner_closure.py; every other use of the two fields is a pinned read']),
 }
 _BUFFER_EVIDENCE = ('scripts/owner_closure.py reports Buffer closed at the zero-sized element (constructor new, the '
                     'writes of reserve, push, append and finish, the lends of collect and collect_rest, each under '
@@ -787,7 +831,12 @@ _VEC_EVIDENCE = ('scripts/owner_closure.py reports Vec closed at the zero-sized 
                  'closed with the retain loop contract approved on 2026-11-28); the maintained requires is the Vec '
                  'invariant len <= cap <= limit with the byte bound, which is vacuous at T = () and asserted by the '
                  'sized capacity harnesses')
-_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE}
+_ITER_EVIDENCE = ('scripts/owner_closure.py reports the pair owner IntoIter (src/vec/ownership.rs) closed at the zero-sized '
+                  'element: its one literal, its two cursor transitions and its whole-value exchange each under a closure '
+                  'harness that assumes only the pair invariant and the Vec invariant and asserts both on every exit, every '
+                  'other use of its two private fields a pinned read, and Vec closed; the maintained requires is the pair '
+                  'invariant front <= back <= cap with the byte bound of the Vec capacity')
+_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE, 'IntoIter': _ITER_EVIDENCE}
 INSTANTIATED_KANI = {
     'buffer_reserve': dict(owner='Buffer', maintained='tools/memory-proof/owner-state.verus.rs',
                            words=dict(len='len', cap='cap'), call_requires=()),
@@ -797,6 +846,12 @@ INSTANTIATED_KANI = {
                           words=dict(len='len', cap='cap'), call_requires=()),
     'buffer_collect': dict(owner='Buffer', maintained='tools/memory-proof/operation-closure.verus.rs',
                            words=dict(len='initial', cap='initial_cap'), call_requires=('cb', 'alloc')),
+    # Issue #16, Vec and Box local premises: Buffer::append, restated without a limit.
+    # Issue #16, Vec and Box local premises: the methods of the Vec iterator.
+    'owned_iterator_cursor': dict(owner='IntoIter', maintained='tools/memory-proof/wrapping-memory.verus.rs',
+                                  words=dict(front='front', back='back', cap='cap'), call_requires=()),
+    'buffer_append': dict(owner='Buffer', maintained='tools/memory-proof/operation-closure.verus.rs',
+                          words=dict(len='len', cap='cap'), call_requires=()),
     # Vec (issue #16, unit 4 step E): requires exactly the Vec invariant, every row in Vec<T, P, L>.
     **{name: dict(owner='Vec', maintained='tools/memory-proof/' + file, words=dict(s=s), call_requires=())
        for name, file, s in (('checked_owner_length', 'owner-state.verus.rs', 's'),
@@ -816,7 +871,8 @@ INSTANTIATED_KANI = {
     **{name: dict(owner='Vec', maintained='tools/memory-proof/wrapping-memory.verus.rs', form='expanded',
                   words=dict(len='len', cap='cap', limit='limit'), call_requires=())
        for name in ('checked_index_before_access', 'removal_before_moves', 'swap_remove_before_moves',
-                    'spare_view_before_slice', 'owned_resize_in_owner', 'clone_within_owner')},
+                    'spare_view_before_slice', 'owned_resize_in_owner', 'clone_within_owner',
+                    'owned_iterator_constructor')},
 }
 
 
@@ -864,6 +920,10 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
             ('instantiated-kani row outside a function of the owner generic in its element', contract, site)
     # trust-boundary (issue #16, unit 9): exactly one fixed item, checked; not listed.
     check_trusted(root, rows)
+    for contract, row in TRUST_TEXT.items():
+        if 'owner' in row:
+            assert closure is not None and closure.get(row['owner'], {}).get('closed') is True, \
+                ('trust-boundary contract whose library callers are sites of an owner that is not closed', contract)
     # Rule A (instantiated-kani+local), checked separately and listed under its name.
     if _LOCAL_ROWS:
         for contract, instantiations in _local.check(root, closure, rows, verified, groups).items():
@@ -888,7 +948,7 @@ STATED = {
                'extract_next_loop', 'extraction_before_move', 'hole_move', 'hole_restore',
                'initialized_operation', 
                'owned_resize_operation', 'prefix_storage_connection',
-               'reservation_before_bulk_write', 'resized_owner',
+               'reservation_before_bulk_write',
                'retained_loop', 'splice_fill_loop',
                'splice_operation', 'stage_operation',
                'vectored_owner', 'owner_remaining_limit',
@@ -923,12 +983,6 @@ STATED = {
               'staged_collection_extent (tools/direct-verus/vec-adapters.rs) restates the same '
               'requires',
               ['staged_collection_extent']),
-    **_stated('len <= cap <= limit and the byte bound are the public unsafe contract of '
-              'Vec::from_raw_parts (src/vec/ownership.rs). For an external caller it is a promise no '
-              'library proof establishes (trust boundary). The library also calls it itself '
-              '(src/deque.rs, src/vec/convenience.rs, src/string/convert.rs) and those calls are not '
-              'verified to meet it',
-              ['raw_parts_owner']),
     **_stated('Requires wf and read < original. compact_one (src/vec/compaction_driver.rs) is verified '
               'and establishes it, but VecDeque::try_retain_mut (src/deque/edit.rs) also calls '
               'keep_live/remove_live and is unverified Rust; caller_bindings.py does not see that '
@@ -1067,13 +1121,19 @@ _BORROWED_EVIDENCE = ('scripts/local_acceptance.py: the Scratch invariant len <=
 _SCRATCH_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant (and, for the copy, the storage pairing of rule B), '
                      'closed in scripts/owner_closure.py with ScratchBuf a wrapper of Vec; the maintained callers '
                      'tools/memory-proof/scratch.verus.rs, whole product bodies pinned in scripts/scratch_callers.py')
+_VEC_LOCAL_EVIDENCE = ('scripts/local_acceptance.py (issue #16, Vec and Box local premises): the Vec invariant, closed in '
+                       'scripts/owner_closure.py; the local facts of the capacity handed to Vec::resize_storage and of the '
+                       'words handed to grow_for_push, discharged by actual-Rust Kani precondition-stub harnesses that run '
+                       'every product function calling the callee (src/vec/growth_proofs.rs, module sized::local; the '
+                       'product call table is pinned)')
 _TRUST_EVIDENCE = (' Rule C (approved 2026-11-29): the source premises of the copy (raw_valid(source), its length, its '
                    'element layout and its disjointness from the destination) are the validity of the borrowed &[T] '
                    'argument, the fixed trust item: ' + TRUST_BOUNDARY_ITEMS['core-semantics'])
 _LOCAL_ROWS = {name: dict(status=_local.basis(name), basis=_local.basis(name), owner=_local.owners(row)[0],
                           owners=_local.owners(row), instantiations=_local.instantiations(row),
                           trust=sorted(set(row.get('trust', {}).values())),
-                          evidence=(_BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
+                          evidence=(_BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch'
+                                    else _VEC_LOCAL_EVIDENCE if row.get('area') == 'vec' else _LOCAL_EVIDENCE)
                           + (_TRUST_EVIDENCE if row.get('trust') else ''))
                for name, row in _local.CONTRACTS.items()}
 _INSTANTIATED_ROWS = {name: dict(status=INSTANTIATED, basis=INSTANTIATED, owner=row['owner'],
@@ -1148,6 +1208,9 @@ def disposition(contract, verified, closure=None, site=None):
             (status + ' contract whose owner is not closed', contract)
         return status
     if status == TRUSTED:
+        owner = TRUST_TEXT[contract].get('owner')
+        assert owner is None or (closure is not None and closure.get(owner, {}).get('closed') is True), \
+            ('trust-boundary contract whose library callers are sites of an owner that is not closed', contract)
         return TRUSTED
     return STATED_NOT_PROVED
 

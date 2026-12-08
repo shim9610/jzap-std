@@ -10311,3 +10311,55 @@ run above):
   `try_into_array`, `try_default` (a typed transfer through `from_raw` with a
   caller or compiler promise beside the credit);
 - the `native_shape` byte copy (needs the `std` feature harness).
+
+#### Merges of unit 5 and of unit 6, second step: coordinator verification (2026-12-08)
+
+`claude/i16-hash` at `d1b789f` was merged in `d7be86a`, and
+`claude/i16-shared` at `c7a0507` in `43ffd6a` (both labelled WIP). The
+second merge also removed duplicated rows 5 and 6 that the coordinator's
+earlier conflict resolution had left in the Units table. Run by the
+coordinator, one after another.
+
+On `d7be86a` (no file under `src/` changed):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_hash_map.py --kani --mutations` | pass, complete |
+| `python3 scripts/test_verify.py` | 102 tests OK |
+| `python3 scripts/verify_shared.py` | pass |
+| `python3 scripts/credit_closure.py --controls`, `charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+
+On `43ffd6a`:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/allocation_closure.py --controls --kani --kani-controls` | pass; 59 site keys, 31 rows, 8 splits, 10 harnesses, 12 text controls refused, 8 Kani product-defect controls detected |
+| `python3 scripts/verify_shared.py --kani --mutations` | pass |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | pass |
+| `python3 scripts/test_verify.py` | 103 tests OK |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| machine code of the five product binaries against `72c1872` | same 691/834/706/645/573, different 0 |
+| certificate recount (local; fresh `hash-map` and `shared` summaries, the others reused) | below |
+
+Not run: `scripts/source_certificate.py`, `verify_hash_set.py`, `cargo test`,
+clippy, Miri, Loom. The NEON rows are aarch64-only; nothing on this host
+executes them.
+
+| Disposition | Before (`b9d87f6`) | After unit 5 | After unit 6 step 2 |
+| --- | ---: | ---: | ---: |
+| `solver-and-source-connected` | 139 | 140 | 140 |
+| `instantiated-kani` | 38 | 38 | 39 |
+| `instantiated-kani+local` | 79 | 79 | 109 |
+| `trust-boundary` | 15 | 24 | 24 |
+| `premise-stated-not-proved` | 757 | 747 | 716 |
+| total | 1,197 | 1,197 | 1,197 |
+
+Applied by precedent and reported to the owner: four rows outside the 33 of
+the approved list, the fresh-guard rows of `try_clone_payload_with`
+(`src/shared/value.rs` 104, 105) and of `try_make_mut` (127, 145). The
+coordinator read both bodies: each holds a guard from `Allocation::new` and
+hands its pointer to `control` and `clone_into`.
+
+The 13 rebound auto-trait rows of unit 5 stay stated. The draft rule
+"auto-trait shadow" and the composition rule for the 13 payload rows of
+unit 6 are not applied to any row.

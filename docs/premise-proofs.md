@@ -11199,6 +11199,155 @@ resumable result file, the exact commands and tool versions), runnable on any
 number of machines. Starting a paid run needs the owner's explicit go ahead
 at that time; it is not started by this record.
 
+#### Unit 6: owner decision on the composition of the credit and allocation closures (2026-12-08)
+
+The 13 rows of group (a) (the payload of a block reached through an existing
+handle: `shared_value_caller` in `try_unwrap`, `into_inner`, `get_mut`,
+`drop_slow`, `as_ref`, `try_make_mut` and the cyclic constructors;
+`shared_payload_extent` and `shared_prefix_driver` in `try_init_slice_in`;
+the byte copy of `try_make_mut`) need "the block this handle points to holds
+the payload at the place and layout its guard built". Two approved bases each
+give half: the credit closure (`pinned-credit-induction+trust`: a live handle
+keeps the block allocated) and the allocation closure (`Allocation` as an
+owner: at construction the block's payload place and layout are right).
+
+The coordinator proposed joining them, and the owner approved it, in the
+owner's words: "가로 진행해" (go with option a). Conditions, all required:
+
+1. **Writer set of the handle pointer.** A scanner pins every write of the
+   pointer field of `Strong`/`Weak` (and of any handle type the rows use);
+   each written value is either the result of `Allocation::finish` on a
+   guard of the allocation closure, or a copy of the pointer of another live
+   handle of the same block. Any other source fails the check. This is the
+   same kind of pinned writer-set induction as `pinned-ownership-induction`.
+2. **Liveness.** The credit closure is checked on the same source (its
+   marker and Kani controls in the verified set), so the block is not freed
+   while a handle is live.
+3. **Initialization.** For the cyclic constructors, where `Weak` handles
+   exist before the payload is written, a row closes only if the credit
+   closure shows that a strong count above zero implies the payload is
+   initialized; otherwise the row stays stated.
+4. **Controls.** Product-defect controls (a handle pointer from another
+   source; a pointer offset; a cyclic read before initialization) must be
+   refused or detected.
+5. **Report.** The rows are reported under their own basis name (proposed
+   `pinned-handle-induction`, with `+trust` if any row inherits a trust item
+   from the credit closure), counted separately, never as a solver proof.
+
+No product change; any `cfg(kani)` addition needs the machine-code identity
+check.
+
+#### Unit 6, composition: owner decision on question A, inline `finish` (2026-12-08)
+
+Condition 1 of the composition record (`699434f`) admits a handle pointer only
+from `Allocation::finish` or from a copy of another live handle. The unit
+found three sites that write `finish` out inline instead of calling it:
+`try_new_cyclic_in` and `try_init_cyclic_in` (`src/shared.rs`: the guard's
+pointer cast, `core::mem::forget(a)`, then the `Weak` and `Strong` literals)
+and the move branch of `try_make_mut` (`src/shared/value.rs`: `this.ptr = ptr`
+from `control::<C, P>(a.ptr)`, then `forget(a)`). `finish`'s whole body is
+`core::mem::forget(self); Strong { ptr, .. }`.
+
+The owner's answer, in the owner's words: "ㅇㅇ 인정해 진행해" (yes, accepted,
+go ahead). Condition 1 now also admits, as equal to `finish`, exactly these
+three sites, each only while all of the following are pinned on the source:
+the pointer is derived from that function's own guard `a`; `forget(a)` of that
+guard is in the same function; the guard is not used after the `forget`; the
+order of the statements. Product-defect controls: the `forget` removed, the
+pointer taken from another guard or another source, a use of the guard after
+the `forget`; each must be refused. A new inline site is not covered and
+fails the check. Condition 3 (initialization for the two cyclic constructors)
+is unchanged. Question B (`from_raw` sources) is still open.
+
+#### Merge of the Vec and Box local premises: coordinator verification (2026-12-08)
+
+`claude/i16-vec-box-local` at `674a408` was merged in `0e0d415` (labelled
+WIP). The coordinator reconciled two semantic clashes with the VecDeque unit
+in that commit (no conflict marker): the Vec discharge constants of
+`local_acceptance.py` renamed `_VEC_RESIZE` and `_VEC_PUSH`; the new
+exact-local check of `split()` skips the VecDeque kernel rows, which are
+discharged by their callers through the pinned call tables;
+`FOUNDATION_CONTROLS` 199 and the `check_instantiated` count 79 recounted on
+the merged tree. No file under `src/` outside the proof modules changed.
+
+Run by the coordinator on `0e0d415`, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/test_verify.py` | 113 tests OK |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass |
+| `python3 scripts/verify_source.py --group vec-cursors --group vec-layout-growth --group owner-metadata --mutations` | pass; 66 controls detected |
+| `python3 scripts/verify_source.py --group deque-closure --mutations` | pass; 29 controls detected |
+
+A first run of the `verify_source.py` step with all four groups together was
+stopped by the coordinator's two-hour job limit before it finished; it is not
+counted. The two runs above replace it.
+
+Not run: `scripts/source_certificate.py`, the other `verify_source.py`
+groups, `cargo test`, clippy, Miri.
+
+Recount: `instantiated-kani` 39 to 117, `instantiated-kani+local` 118 to 129,
+`trust-boundary` 25 to 31, `premise-stated-not-proved` 694 to 599 (95 rows).
+Reported to the owner as applied by the unit beyond the record's wording: the
+two `Vec<u8>` suffix-guard rows of `try_write_fmt`, which decision 3 keeps
+stated, are rebound to the stated contract `extend_operation`; they stay
+stated.
+
+#### Unit 6, composition: owner decision on question B, `from_raw` sources (2026-12-08)
+
+Every handle rebuilt by `Strong::from_raw` / `Weak::from_raw` is also a
+handle of the induction. Sources: (1) a user call of the public `unsafe fn
+from_raw`; (2) the library callers that take a pointer from `into_raw` of a
+live handle of the same block and rebuild it with a type change
+(`into_slice`, `into_bytes`, `try_into_array`, the two `assume_init`,
+`downcast`, `decrement_strong_count`); (3) the library's macros expanded at a
+user site (`rc_unsize`, `rc_weak_unsize`, `pin_rc_unsize`).
+
+The coordinator proposed: (1) is the caller's promise stated in the `# Safety`
+section, so those rows take the `+trust` form with the existing item
+`public-unsafe-caller`; (2) and (3) are library code, so no trust: each cast
+is pinned on the source, and a Kani harness rebuilds the handle through the
+real cast and reads the payload through the new handle, checking its place
+and extent, at stated instantiations, with a product-defect control per cast
+(a wrong length, a wrong offset). The owner's answer, in the owner's words:
+"ㅇㅇ 인정해 진행해" (yes, accepted, go ahead).
+
+Scope: only the listed library callers and macros; a new caller or macro
+fails the check until it has its own pin and harness. The rows report the
+instantiations of those harnesses. Conditions 1 to 5 of `699434f` and the
+decision on question A (`07fe4e4`) are unchanged.
+
+#### Auto-trait rows: owner decision on the form of (W) (2026-12-08)
+
+The hash unit stopped at condition (W) of the auto-trait direction
+(`6860804` item 1): a source-text scanner cannot resolve the receiver of
+many method calls (closure parameters, iterator adapters, calls through a
+generic bound), so its findings depend on approximations the rule would have
+to trust. Options put to the owner: (a) a (W) checker over the compiler's MIR
+text of the pinned nightly toolchain Kani already uses, with callees resolved
+and every local typed; (b) the source-text scanner with a pinned reviewed list
+of unresolved sites; (c) leave (W) stated. The owner's answer, in the owner's
+words: "가" (option a).
+
+Scope and conditions:
+
+- (W) is checked on MIR text produced by the pinned toolchain from the
+  unchanged product source; the toolchain version and flags are recorded with
+  each run. No product file changes.
+- Taint starts at every method that takes `&self` of the impl's type and
+  follows only pointer- and reference-typed values; a write through a value
+  derived from the type's raw pointer field fails the check. Calls are
+  followed by their resolved callee; an unresolvable call (a dynamic or
+  external callee that can receive such a value) fails the check rather than
+  being assumed safe.
+- Product-defect controls: a deliberate `&self` write through the pointer in
+  a scratch copy must be detected, directly and through a helper call.
+- Rows still close only with (E), (O) and (W) together. Hash rows need (O),
+  which waits on the hash table's own decisions; types that already have an
+  owner closure or ownership induction may close first.
 ### Auto-trait rows: the draft rule and the hash probe (owner decision of 2026-12-08, item 1)
 
 Authority: "Owner decisions of 2026-12-08: `Send`/`Sync` direction and the

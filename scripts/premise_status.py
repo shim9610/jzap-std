@@ -1235,7 +1235,7 @@ STATED = {
                'deque_drain_drop_caller', 'deque_extend_copy_caller', 'deque_front_caller', 'deque_get_caller',
                'deque_grow_caller', 'deque_insert_caller', 'deque_normalize_caller', 'deque_pop_back_caller',
                'deque_pop_front_caller', 'deque_push_back_caller', 'deque_push_front_caller',
-               'deque_remove_caller', 'deque_resize_copy_caller',
+               'deque_remove_caller', 'deque_drain_fmt_guard', 'deque_slot_caller', 'deque_resize_copy_caller',
                'deque_rotate_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
     **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '

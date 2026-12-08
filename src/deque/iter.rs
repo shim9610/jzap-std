@@ -436,3 +436,7 @@ macro_rules! owned_fallible {
 }
 owned_fallible!(IntoIter);
 owned_fallible!(Drain,'a);
+// Kani harnesses of the Drain guard invariant (issue #16, unit 4).
+#[cfg(kani)]
+#[path = "guard_proofs.rs"]
+mod guard_proofs;

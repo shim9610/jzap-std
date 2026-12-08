@@ -319,7 +319,10 @@ EXTRA = {
     )], cfgs=['jzap_closure_stubs'], stubbing=True)],
     'deque-closure': [dict(harnesses=[
         'deque::proofs::closure::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner',
-    ], cfgs=['jzap_closure_stubs'], stubbing=True)],
+    ], cfgs=['jzap_closure_stubs'], stubbing=True),
+        # Issue #16, unit 4 (owner decision of 2026-12-08): the Drain guard invariant on the product guard.
+        dict(harnesses=['deque::iter::guard_proofs::guard_' + name for name in (
+            'constructor_establishes_the_invariant', 'steps_preserve_the_invariant', 'drop_restores_the_owner_invariant')])],
     # Issue #16, unit 7 (rule A): the local facts of the heap entry callers at
     # the call, each by a precondition stub of the callee at the row.
     'heap-closure': [dict(harnesses=['collections::binary_heap::proofs::closure::local::closure_' + name for name in (
@@ -982,6 +985,23 @@ CONTROLS = [
      '        let new = if exact {\n            needed\n        } else {',
      '        let new = if exact {\n            sub(needed, 1)\n        } else {\n            return Ok(());\n            #[allow(unreachable_code)]',
      'deque::proofs::closure::closure_reservation_establishes_the_local_facts'),
+    # Issue #16, unit 4: product defects of the Drain guard.
+    ('guard-deque-drain-tail', 'deque-closure', 'src/deque/iter.rs',
+     '        let tail = sub(self.len(), end);',
+     '        let tail = sub(self.len(), start);',
+     'deque::iter::guard_proofs::guard_constructor_establishes_the_invariant'),
+    ('guard-deque-next-from-back', 'deque-closure', 'src/deque/iter.rs',
+     '        self.span.next().map(|i| {',
+     '        self.span.next_back().map(|i| {',
+     'deque::iter::guard_proofs::guard_steps_preserve_the_invariant'),
+    ('guard-deque-next-back-from-front', 'deque-closure', 'src/deque/iter.rs',
+     '        self.span.next_back().map(|i| {',
+     '        self.span.next().map(|i| {',
+     'deque::iter::guard_proofs::guard_steps_preserve_the_invariant'),
+    ('guard-deque-finish-length', 'deque-closure', 'src/deque/iter.rs',
+     '                d.owner.len = Checked::new(add(d.start, d.tail));',
+     '                d.owner.len = Checked::new(add(d.end, d.tail));',
+     'deque::iter::guard_proofs::guard_drop_restores_the_owner_invariant'),
     ('closure-deque-push-back-length', 'deque-closure', 'src/deque.rs',
      '        self.len = Checked::new(add(len, 1));',
      '        self.len = Checked::new(add(len, 2));',

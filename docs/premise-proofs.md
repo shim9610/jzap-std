@@ -10642,3 +10642,108 @@ What this permits and what it does not:
 - If the attempt fails (Kani limits, memory, a needed product change), the
   unit stops and reports the state and the reason; options (a) and (c) go
   back to the owner.
+
+## Unit 4, question 3: Kani proof of the product Drain guard (2026-12-08)
+
+Authority: "Unit 4, question 3: owner decision on the Drain guard basis"
+(commit `711ab1c`): try option (b), a Kani proof of the product guard through
+a `cfg(kani)`-only module inside `src/deque/iter.rs`, with the product machine
+code unchanged, and the rows not counted until the proof and its
+product-defect controls pass.
+
+**Result.** The proof passes for `Drain::next`, `Drain::next_back` and
+`Drop for Drain`/`Finish`, and not for `Debug for Drain`. Of the 10 rows of
+the draft basis, 7 keep `instantiated-kani+guard` (now resting on the Kani
+proof; the basis is still a draft for the owner to confirm) and 3 are back to
+`premise-stated-not-proved`:
+
+| Rows | Before this step | Now |
+| --- | ---: | ---: |
+| `instantiated-kani+guard`: `Drain::next` 1, `next_back` 1, `Finish::drop` 2, `copy_ring` 3 | 10 | 7 |
+| `premise-stated-not-proved`: `Debug for Drain` 1, the `unsafe fn slot` 2 | 30 | 33 |
+
+The deque rows are now 6 `no-premise`, 48 rule A, 5 rule C, 7 guard, 1
+`trust-boundary` and 33 stated (same local recount).
+
+**Why `fmt` is not proved.** `Debug for Drain` walks a copy of the span
+through `core::fmt::DebugList::entries` in a loop with no bound; a harness from
+an arbitrary guard state cannot bound it without an assumption, and no
+assumption beyond the fixture is admitted. Its Verus guard caller
+(`deque_drain_fmt_guard`) is verified but the row is not counted. `slot` is
+discharged only by its callers and `Drain::fmt` is one of them, so its 2 rows
+are stated too. This is a departure from the 10 rows of the draft and is
+reported to the owner (a bounded harness, or acceptance of the Verus caller
+for this one read-only method, would be the owner's decision).
+
+**Product edit (the whole of it)**, at the end of `src/deque/iter.rs`:
+
+```
+// Kani harnesses of the Drain guard invariant (issue #16, unit 4).
+#[cfg(kani)]
+#[path = "guard_proofs.rs"]
+mod guard_proofs;
+```
+
+No other non-proof file changed. In `cfg(kani)` proof files:
+`src/deque/proofs.rs` (`mod closure` is `pub(in crate::deque)`),
+`src/deque/closure_proofs.rs` (`closure_deque` and `closure_exit` are
+`pub(in crate::deque)`), and the new `src/deque/guard_proofs.rs`.
+
+**Machine code.** The five benchmark executables (`deque`,
+`jzap-throughput-analysis`, `string`, `binary_heap`, `scratch_slice` of
+`tools/throughput-analysis`), `cargo build --release --locked` with
+`RUSTFLAGS="-C symbol-mangling-version=v0"`, in `/home/user/cgA/w`
+(`git archive 72c1872`), `/home/user/cgB/w` (the tree before the edit,
+`711ab1c`) and `/home/user/cgC/w` (this tree):
+`tools/perf-audit/codegen_diff.py` reports 691, 834, 706, 645 and 573 function
+bodies, 0 different and none present in one build only, for A against C and
+for B against C. The files are not byte-identical across the three
+directories (not rebuilt in one directory this time; the comparison is by
+function body).
+
+**Harnesses** (`deque::iter::guard_proofs::`, group `deque-closure`, an extra
+invocation; `T = ()`, `Unmetered`, `LengthLimit` of every word and
+`Unlimited`). The fixture `closure_guard` builds a `Drain` literal over a
+`closure_deque` owner with arbitrary span, `start`, `end` and `tail` and
+assumes only `closure_guard_invariant`: the owner's length is `start`,
+`start <= span.front <= span.back <= end`, and `end + tail <= capacity`
+without overflow (registered in `owner_closure.HELPERS`, owner VecDeque).
+
+| Harness | Runs | Asserts | Solver time (alone) |
+| --- | --- | --- | ---: |
+| `guard_constructor_establishes_the_invariant` | `drain` with any pair of bounds on an arbitrary closed owner | the guard invariant; `end + tail` is the old length | 3.0 s |
+| `guard_steps_preserve_the_invariant` | `next` or `next_back` from an arbitrary guard | `Some` exactly when the span is not empty; the index read is inside the drained range and below `end + tail`; the other span end, `end` and `tail` unchanged; the guard invariant | 2.4 s |
+| `guard_drop_restores_the_owner_invariant` | `drop` from an arbitrary guard (`kani::unwind(2)`, unwinding assertions succeed) | the owner's length is `start + tail`; the owner invariant and limit | 1.9 s |
+
+All covers are satisfied (a nonempty drained range with a prefix and a tail;
+a step that leaves a nonempty span). `local_acceptance.check_guard_kani`
+requires, for a guard caller: its harnesses in a certificate group, admissible
+and on a closed owner; the pinned pair invariant and the pinned assertions;
+and each harness's product-defect control registered. The Verus guard callers
+and the writer-set pins of the draft remain conditions as well.
+
+**Controls.** Four product defects, each a solver counterexample of the named
+harness (`verify_source.CONTROLS`): `guard-deque-drain-tail` (`drain` computes
+the tail from `start`), `guard-deque-next-from-back`,
+`guard-deque-next-back-from-front` (a step takes the other end of the span),
+`guard-deque-finish-length` (`Finish::drop` publishes `end + tail`).
+`FOUNDATION_CONTROLS` is 193. Script controls in
+`test_deque_growth_and_guard_refuse_each_unsound_case`: a harness out of its
+group, with an assumption or a weaker assertion, a weaker pair invariant, a
+missing control; `deque_drain_fmt_guard` and `deque_slot_caller` stay stated.
+
+**Run**, one at a time on the final tree:
+
+| Check | Result |
+| --- | --- |
+| the three guard harnesses alone (`cargo kani --lib --exact`, `--object-bits 10`) | 3 of 3 verified |
+| `python3 scripts/verify_source.py --group deque-closure --mutations` | pass, 1,183 s; 29 of 29 controls detected (4 new) |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass, 969 s, `complete=True`; 471 maintained functions verified, 0 errors; 9 Kani model harnesses; 61 solver, 18 text and 11 compiled controls detected |
+| `python3 scripts/owner_closure.py --controls` | pass; six owners closed, 26 of 26 controls detected |
+| `python3 scripts/test_verify.py` | 105 tests OK |
+| `cargo test --locked --features std` | 463 passed, 0 failed |
+| `python3 scripts/charge_closure.py --controls` | pass; 20 scanner, 5 group closure and 7 trust row controls refused |
+| `python3 scripts/verify.py --area deque --check clippy`, `cargo fmt --all --check` | PASS, clean |
+
+Not run: `scripts/source_certificate.py`, the other `verify_source.py` groups,
+`scripts/verify_owner_protocol.py`, Miri.

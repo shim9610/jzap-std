@@ -183,6 +183,10 @@ DEQUE_LEFT = {
     'deque_grow_caller': 'raw_valid of the storage returned by the reallocation is the allocator trust item, which '
                          'rule C does not admit, beside the capacity facts of Capacity::try_new',
     'deque_write_slice_caller': 'discharged only by its callers; try_append is not accepted',
+    'deque_drain_fmt_guard': 'Debug for Drain: the guard invariant is proved on the product guard by Kani for next, '
+                             'next_back and Drop only; fmt walks a copy of the span through core::fmt in a loop with no '
+                             'bound, which the harnesses do not run (the Verus guard caller is verified)',
+    'deque_slot_caller': 'discharged only by its callers; Drain::fmt is not accepted',
     'deque_clone_slice_caller': 'discharged only by its callers; clone_to and try_clone_from are not accepted',
     'deque_append_caller': 'the reservation result, and the validity and disjointness of the two slices of another '
                            'owner (not a slice argument of the function, so not a rule C conjunct)',
@@ -258,6 +262,34 @@ GUARD_SPEC = ('spec fn drain_guard(', 'specfndrain_guard(start:usize,end:usize,t
               'span.wf()&&start<=span@.front&&span@.back<=end&&endasint+tailasint<=capasint')
 GUARD_CONSTRUCTOR = ('deque_drain_entry', 'drain_guard(out.unwrap().0,out.unwrap().1,out.unwrap().2,cap,out.unwrap().3)')
 GUARD_PRESERVED = 'drain_guard(start,end,tail,cap,*final(span))'
+# Owner decision of 2026-12-08 (unit 4, question 3): the guard invariant on the
+# product guard, by actual-Rust Kani harnesses in the cfg(kani) module below
+# deque::iter. The fixture `closure_guard` builds every guard state under the
+# pinned pair invariant; the constructor harness establishes it, the step
+# harness preserves it and bounds the slot read, the drop harness returns the
+# owner to its invariant. Each harness has pinned assertions and a product
+# defect control in verify_source.CONTROLS.
+GUARD_PROOF = 'src/deque/guard_proofs.rs'
+GUARD_H = 'deque::iter::guard_proofs::guard_'
+GUARD_KANI_INVARIANT = ('fn closure_guard_invariant<', 'drain.owner.len()==drain.start&&drain.start<=drain.span.front()'
+                        '&&drain.span.front()<=drain.span.back()&&drain.span.back()<=drain.end'
+                        '&&drain.end.checked_add(drain.tail).is_some_and(|length|length<=drain.owner.capacity())')
+GUARD_HARNESSES = {
+    'constructor_establishes_the_invariant': (
+        ['ifletOk(drain)=owner.drain((closure_bound(),closure_bound())){assert!(closure_guard_invariant(&drain));'
+         'assert!(drain.end.checked_add(drain.tail)==Some(len));'], ['guard-deque-drain-tail']),
+    'steps_preserve_the_invariant': (
+        ['lettaken=drain.next();assert!(taken.is_some()==(front<back));assert!(taken.is_none()||(front<end&&front<end+tail));',
+         'lettaken=drain.next_back();assert!(taken.is_some()==(front<back));'
+         'assert!(taken.is_none()||(drain.span.back()<end&&drain.span.back()<end+tail));',
+         'assert!(closure_guard_invariant(&drain));assert!(drain.end==end&&drain.tail==tail);'],
+        ['guard-deque-next-from-back', 'guard-deque-next-back-from-front']),
+    'drop_restores_the_owner_invariant': (
+        ['drop(drain);assert!(owner.len()==start+tail);closure_exit(&owner,max);'], ['guard-deque-finish-length']),
+}
+GUARD_NEEDS = {'deque_drain_next_guard': ('constructor_establishes_the_invariant', 'steps_preserve_the_invariant'),
+               'deque_drain_next_back_guard': ('constructor_establishes_the_invariant', 'steps_preserve_the_invariant'),
+               'deque_drain_finish_guard': ('constructor_establishes_the_invariant', 'drop_restores_the_owner_invariant')}
 # The writer set of the guard in the hash-pinned src/deque/iter.rs, as counts of
 # compacted text: one literal, no assignment or `&mut` borrow of a guard word,
 # the span changed only through the verified Span transitions, and the owner
@@ -277,8 +309,6 @@ DEQUE_GUARDS = {
     'deque_drain_next_back_guard': ([(DEQUE_ITER, 'Drain', 'next_back')],
                                     [('deque/iter.rs', '> DoubleEndedIterator for Drain<', 'fn next_back(')],
                                     'drain_guard(start,end,tail,cap,*old(span))'),
-    'deque_drain_fmt_guard': ([(DEQUE_ITER, 'Drain', 'fmt')], [('deque/iter.rs', 'for Drain<\'_, T, P, L>\n{', 'fn fmt(')],
-                              'drain_guard(start,end,tail,cap,span)'),
     'deque_drain_finish_guard': ([(DEQUE_ITER, 'Finish', 'drop')],
                                  [('deque/iter.rs', "Drop for Finish<'_, '_, T, P, L> {", 'fn drop('),
                                   ('deque/iter.rs', "> Drop for Drain<'_, T, P, L> {", 'fn drop(')],
@@ -287,18 +317,6 @@ DEQUE_GUARDS = {
 # The unsafe helpers whose every conjunct is discharged by their callers: the
 # pinned product call table (file, impl, function) -> (calls, maintained caller).
 DEQUE_KERNELS = {
-    'deque_slot_caller': dict(pattern=r'\.slot\(', rows=[(DEQUE, 'VecDeque', 'slot')], bodies=[('deque.rs', '', 'unsafe fn slot(')], calls={
-        (DEQUE, 'VecDeque', 'get'): (1, 'deque_get_entry'), (DEQUE, 'VecDeque', 'get_mut'): (1, 'deque_get_entry'),
-        (DEQUE, 'VecDeque', 'try_push_back'): (1, 'deque_push_back_entry'),
-        (DEQUE, 'VecDeque', 'try_push_back_mut'): (1, 'deque_push_back_entry'),
-        (DEQUE, 'VecDeque', 'pop_back'): (1, 'deque_pop_back_entry'), (DEQUE_EDIT, 'VecDeque', 'swap'): (2, 'deque_swap_entry'),
-        (DEQUE_EDIT, 'VecDeque', 'try_insert_mut'): (1, 'deque_insert_entry'),
-        (DEQUE_EDIT, 'VecDeque', 'remove'): (1, 'deque_remove_entry'),
-        (DEQUE_EDIT, 'VecDeque', 'try_retain_mut'): (2, 'deque_retain_caller'),
-        (DEQUE_EDIT, 'VecDeque', 'binary_search_by'): (1, 'deque_search_caller'),
-        (DEQUE_EDIT, 'VecDeque', 'partition_point'): (1, 'deque_search_caller'),
-        (DEQUE_ITER, 'Drain', 'fmt'): (1, 'deque_drain_fmt_guard'), (DEQUE_ITER, 'Drain', 'next'): (1, 'deque_drain_next_guard'),
-        (DEQUE_ITER, 'Drain', 'next_back'): (1, 'deque_drain_next_back_guard')}),
     'deque_copy_ring_caller': dict(pattern=r'\.copy_ring\(', rows=[(DEQUE_EDIT, 'VecDeque', 'copy_ring')],
                                    bodies=[('deque/edit.rs', '', 'unsafe fn copy_ring(')], calls={
         (DEQUE_EDIT, 'VecDeque', 'try_insert_mut'): (2, 'deque_insert_entry'),
@@ -603,6 +621,7 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
                     continue
                 if discharge['kind'] == 'guard':
                     check_guard(root, name, fact)
+                    check_guard_kani(root, name, closed, groups)
                     accept(GUARD_CONSTRUCTOR[0], stack + (name,))
                     continue
                 assert discharge['kind'] == 'kani', ('unknown discharge', name, fact)
@@ -668,6 +687,31 @@ def check_reservation(root, discharge, closed, groups):
         ('reservation harness does not assert the fact after the idiom', discharge['body'])
 
 
+def check_guard_kani(root, name, closed, groups):
+    """The Kani proof of the product guard for one guard caller: its harnesses are
+    run by the certificate, admissible (the guard from the pinned fixture, no
+    other assumption) and on a closed owner; the pair invariant and the harness
+    assertions are the pinned texts; each harness has its product defect controls."""
+    import verify_source
+    from owner_closure import admissible, strip_comments
+    proof = compact(strip_comments((Path(root) / GUARD_PROOF).read_text()))
+    head, pinned = GUARD_KANI_INVARIANT
+    assert proof.count(compact(head)) == 1 and pinned in proof, ('Kani guard invariant changed', name)
+    controls = {row[0]: row[5] for row in verify_source.CONTROLS}
+    for short in GUARD_NEEDS[name]:
+        harness = GUARD_H + short
+        assert harness in groups, ('guard harness not in a group the certificate runs', harness)
+        uses = set()
+        reason = admissible(Path(root), harness, 'lend', {}, uses=uses)
+        assert reason is None, ('guard harness not admissible', harness, reason)
+        assert uses <= closed, ('guard harness assumes an owner that is not closed', harness, uses)
+        assertions, defects = GUARD_HARNESSES[short]
+        for text in assertions:
+            assert proof.count(text) == 1, ('guard harness assertion changed', harness, text)
+        for control in defects:
+            assert controls.get(control) == harness, ('guard harness without its product defect control', harness, control)
+
+
 def check_guard(root, name, fact):
     """Guard induction for one Drain caller: the pinned guard predicate; the
     constructor caller ensures it and a caller that changes the span ensures it
@@ -716,8 +760,9 @@ def instantiations(row):
                 'owner, with the storage functions stubbed'] + (
             ['the reservation facts by ' + RESERVATION + ' at T = () (Unmetered; LengthLimit of every word and Unlimited)']
             if any(d.get('kind') == 'reservation' for d in row['local'].values()) or row.get('kernel') else []) + (
-            ['the Drain guard invariant by induction over the maintained callers (Verus, every word): established by '
-             'deque_drain_entry, preserved by each guard caller, writer set pinned in src/deque/iter.rs']
+            ['the Drain guard invariant on the product guard by actual-Rust Kani harnesses (' + GUARD_H + '*) from every '
+             'guard state at T = () (Unmetered; LengthLimit of every word and Unlimited), and by induction over the '
+             'maintained callers (Verus, every word); writer set pinned in src/deque/iter.rs']
             if row.get('guard') or row.get('kernel') else [])
     if row.get('owner') == 'Scratch':
         return ['T = () (zero-sized element) over a dangling slice of every length for every Scratch constructor and '

@@ -11,6 +11,8 @@ from verify_edit_loops import block
 from callsite_projection import PINNED_BODIES,STATE_CALLERS
 from verify_source import verify as direct
 from premise_status import verified_function_names
+import credit_closure
+import allocation_closure
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'target/verification/shared/proofs'
 VERUS=Path(os.environ.get('JZAP_VERUS','/workspace/.devtools/verus/verus-x86-linux/verus'))
@@ -40,7 +42,7 @@ def core_bindings():
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--kani',action='store_true');p.add_argument('--mutations',action='store_true');p.add_argument('--loom',action='store_true');a=p.parse_args()
     OUT.mkdir(parents=True,exist_ok=True);(OUT/'summary.json').unlink(missing_ok=True)
-    files=sorted((ROOT/'src').rglob('*.rs'))+[ROOT/'scripts/shared_bindings.py',ROOT/'scripts/premise_status.py',ROOT/'scripts/callsite_projection.py',ROOT/'scripts/verify_source.py',ROOT/'scripts/verify_direct_verus.py',ROOT/'scripts/verus_composition.py',Path(__file__),ROOT/'tools/memory-proof/shared.verus.rs',*storage_kernel.INPUTS,ROOT/'tools/panic-audit/Cargo.toml',ROOT/'tools/panic-audit/Cargo.lock']+sorted((ROOT/'tools/panic-audit/src').rglob('*.rs'))+sorted(f for f in (ROOT/'tools/shared-loom').rglob('*') if f.is_file() and 'target' not in f.relative_to(ROOT).parts)
+    files=sorted((ROOT/'src').rglob('*.rs'))+[ROOT/'scripts/shared_bindings.py',ROOT/'scripts/premise_status.py',ROOT/'scripts/credit_closure.py',ROOT/'scripts/allocation_closure.py',ROOT/'scripts/callsite_projection.py',ROOT/'scripts/verify_source.py',ROOT/'scripts/verify_direct_verus.py',ROOT/'scripts/verus_composition.py',Path(__file__),ROOT/'tools/memory-proof/shared.verus.rs',*storage_kernel.INPUTS,ROOT/'tools/panic-audit/Cargo.toml',ROOT/'tools/panic-audit/Cargo.lock']+sorted((ROOT/'tools/panic-audit/src').rglob('*.rs'))+sorted(f for f in (ROOT/'tools/shared-loom').rglob('*') if f.is_file() and 'target' not in f.relative_to(ROOT).parts)
     digest=lambda:hashlib.sha256(b''.join(str(f.relative_to(ROOT)).encode()+b'\0'+f.read_bytes()for f in files)).hexdigest()
     before=digest();results=[]
     direct_numeric=direct(['shared-numeric'],OUT/'direct-numeric',a.mutations)
@@ -52,6 +54,10 @@ def main():
         return row,log
     run('parsers',['cargo','build','--locked','--offline','--manifest-path','tools/panic-audit/Cargo.toml','--bin','state_sites','--bin','unsafe_sites','--target-dir','target/panic-inventory'])
     bindings=check();core=core_bindings()
+    # Issue #16 unit 6: the pinned site inventory and proof items of the Rc credit closure.
+    credit_sites=credit_closure.check(ROOT);credit_rows=credit_closure.check_rows(ROOT,bindings);credit_controls=[]
+    # The pinned sites, proof items, rows and requires splits of the allocation guard closure.
+    allocation_sites=allocation_closure.check(ROOT);allocation_rows=allocation_closure.check_rows(ROOT,bindings);allocation_controls=[]
     # The storage kernel is placed in front of the model in every composition.
     template=storage_kernel.kernel()+(ROOT/'tools/memory-proof/shared.verus.rs').read_text()
     squeeze=lambda text:re.sub(r'\s+','',re.sub(r'//[^\n]*','',text))
@@ -76,9 +82,14 @@ def main():
     assert '{'+strip(block(prefix_source,'unsafe fn initialize_one<'))+'}'==STATE_CALLERS[('src/init/prefix.rs','initialize_one','')][1],'prefix initialize_one body changed'
     model('actual-numeric-calls-and-phase-models',template)
     if a.kani:
-        for name,pattern,count in [('kani','shared::proofs::',20),('kani-budget','budget::concurrent::proofs::',2)]:
+        for name,pattern,count in [('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.HARNESSES)),('kani-budget','budget::concurrent::proofs::',2)]:
             _,log=run(name,['cargo','kani','--lib','--harness',pattern])
             assert f'Complete - {count} successfully verified harnesses, 0 failures, {count} total.'in log
+        # The credit harnesses again by exact name, with every cover satisfied, and the product-defect controls.
+        credit_closure.kani(ROOT,OUT/'credit')
+        if a.mutations:credit_controls=credit_closure.kani_controls(ROOT,OUT/'credit')
+        allocation_closure.kani(ROOT,OUT/'allocation')
+        if a.mutations:allocation_controls=allocation_closure.kani_controls(ROOT,OUT/'allocation')
         reduced=['reduced_model_guard_matches_every_bounded_raw_reservation',
             'buffered_increment_rolls_back_exactly_its_own_credit',
             'flagged_weak_clone_release_preserves_layout_and_lock_separation',
@@ -102,6 +113,17 @@ def main():
           ('slice-copy-shifted','    distinct_nonoverlap_caller(source,p,0,0,len);','    distinct_nonoverlap_caller(source,p,0,1,len);'),
           ('value-on-any-storage','    requires raw_valid(p),p.cap==1,\n','    requires raw_valid(p),\n'),
           ('prefix-source-shorter','requires raw_valid(p),p.cap==length,raw_valid(source),source.cap==length,\n{\n    let mut state','requires raw_valid(p),p.cap==length,raw_valid(source),\n{\n    let mut state'),
+          # Issue #16 unit 6: the public unsafe count callers without the caller's contract.
+          ('raw-increment-without-contract','fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)\n    requires shared_raw_credit_contract(h,strong),\n','fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)\n'),
+          ('raw-decrement-without-contract','fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)\n    requires shared_raw_credit_contract(h,strong),\n','fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)\n'),
+          ('raw-credit-contract-without-storage','    raw_valid(h) && strong>=1\n','    strong>=1\n'),
+          # Issue #16 unit 6, questions 4 and 5 (applied by precedent): the total kernels and the NonNull caller.
+          ('count-read-live-above-maximum','    let live=if word<=crate::shared::count::MAX_COUNT {word} else {0};','    let live=word;'),
+          ('take-last-of-any-word','    if old!=1 {\n        return None;\n    }\n    Some(0)','    Some(0)'),
+          ('unique-with-weak-owners','    strong==1 && weak==1\n}','    strong==1\n}'),
+          ('publish-two','    ensures out==1,\n{\n    1\n}','    ensures out==1,\n{\n    2\n}'),
+          ('non-null-without-source','    requires shared_non_null_source(address),\n',''),
+          ('non-null-source-any-address','    address!=0\n}\nfn shared_non_null_caller','    true\n}\nfn shared_non_null_caller'),
         ]:model('mutation-caller-'+name,replace_once(template,old,new),True)
         model('mutation-admission-arguments',replace_once(template,'crate::budget::admission::admit(limit,used,bytes)','crate::budget::admission::admit(used,limit,bytes)'),True)
         model('mutation-unbounded-debt',replace_once(template,'0<=pending<maximum','0<=pending'),True)
@@ -122,7 +144,7 @@ def main():
           ('buffer-native-without-bound','src/shared/count.rs','pub const BUFFERED_STRONG: bool = cfg!(any(\n    jzap_small_counts,\n    all(\n        target_os = \"linux\",\n        target_arch = \"x86_64\",\n        target_pointer_width = \"64\"\n    )\n));','pub const BUFFERED_STRONG: bool = true;'),
           ('slice-clone-count','src/shared/value.rs','crate::init::prefix::initialize(ptr, self.len(), &mut initialize)','crate::init::prefix::initialize(ptr, self.len().wrapping_add(1), &mut initialize)'),
           ('slice-init-pointer','src/shared/value.rs','NonNull::new_unchecked(data(owner.ptr).cast::<T>())','NonNull::new_unchecked(data(owner.ptr).cast::<T>().add(1))'),
-          ('budget-compare','src/budget/concurrent.rs','.compare_exchange(used, next, Ordering::Relaxed, Ordering::Relaxed)','.compare_exchange(next, next, Ordering::Relaxed, Ordering::Relaxed)'),
+          ('budget-compare','src/budget/concurrent.rs','match self.used.compare_exchange(\n                used,\n                next,','match self.used.compare_exchange(\n                next,\n                next,'),
         ]
         for name,file,old,new in changes:
             with tempfile.TemporaryDirectory(prefix='shared-source-',dir=OUT)as temporary:
@@ -178,9 +200,11 @@ def main():
                     row['detected']=True
     assert digest()==before,'shared source changed during verification'
     report=dict(status='pass',source_sha256=before,source_unchanged=True,bindings=bindings,core=core,results=results,kani_run=a.kani,loom_run=a.loom,
+        credit_closure=dict(sites=len(credit_sites),rows=sum(credit_rows.values()),harnesses=[credit_closure.qualify(n) for n in credit_closure.HARNESSES],kani_controls=credit_controls),
+        allocation_closure=dict(sites=len(allocation_sites),rows=allocation_rows,harnesses=[allocation_closure.qualify(n) for n in allocation_closure.HARNESSES],kani_controls=allocation_controls),
         direct_numeric=direct_numeric,word_domain='Verus Either32Or64; no word-type body rewriting',
         verified_functions=sorted(verified_function_names(template)),
-        kani_harnesses=['shared::proofs::'+n for n in re.findall(r'#\[kani::proof\](?:\s*#\[[^\n]+\])*\s*fn (\w+)\(', (ROOT/'src/shared/proofs.rs').read_text())]+['budget::concurrent::proofs::concurrent_budget_admission_all_machine_words','budget::concurrent::proofs::actual_concurrent_reservation_commit_and_cancel'],
+        kani_harnesses=['shared::proofs::'+n for n in re.findall(r'#\[kani::proof\](?:\s*#\[[^\n]+\])*\s*fn (\w+)\(', (ROOT/'src/shared/proofs.rs').read_text())]+[credit_closure.qualify(n) for n in credit_closure.HARNESSES]+[allocation_closure.qualify(n) for n in allocation_closure.HARNESSES]+['budget::concurrent::proofs::concurrent_budget_admission_all_machine_words','budget::concurrent::proofs::actual_concurrent_reservation_commit_and_cancel'],
         platform_refinement=dict(native_fast_target='Linux x86-64, 64-bit pointers, four/five-level paging native ABI',
             assumptions=['at most positive-i32 native task IDs','distinct suspended native activations occupy nonempty valid storage below the 2^56-byte user address ceiling'],
             pending_bound='less than 2^56 + 2^31, hence less than isize::MAX',

@@ -8443,3 +8443,19 @@ owner chose this direction on 2026-12-08 and told the unit to proceed:
 This approves the direction only. The basis has no name and no rule text yet:
 the unit drafts both, and no row changes its disposition until the owner
 confirms the rule text.
+
+#### Unit 6 decisions (owner, 2026-12-08)
+
+Unit 6 (shared ownership) stopped at its design and asked five questions (the
+unit's section on the branch `claude/i16-shared`). Decisions recorded here as
+the owner gives them.
+
+1. **Credit induction for Rc handles: approved.** "A live `Strong`/`Weak`
+   handle holds one credit of its block" may be closed in the manner of
+   `pinned-ownership-induction`: a scanner-pinned inventory of the sites that
+   create and retire handles and call the counter writers, each mapped to an
+   actual-Rust Kani harness (the word delta equals the handle delta, from
+   arbitrary words), trusting move semantics and at-most-once `Drop`. Rc
+   instantiations only; Arc is not covered. It is a basis of its own name, not
+   `pinned-ownership-induction` itself; the unit drafts the rule text, pins and
+   controls in the pattern of `scripts/charge_closure.py`.

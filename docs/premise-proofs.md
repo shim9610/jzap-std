@@ -11236,3 +11236,25 @@ owner's words: "가로 진행해" (go with option a). Conditions, all required:
 
 No product change; any `cfg(kani)` addition needs the machine-code identity
 check.
+
+#### Unit 6, composition: owner decision on question A, inline `finish` (2026-12-08)
+
+Condition 1 of the composition record (`699434f`) admits a handle pointer only
+from `Allocation::finish` or from a copy of another live handle. The unit
+found three sites that write `finish` out inline instead of calling it:
+`try_new_cyclic_in` and `try_init_cyclic_in` (`src/shared.rs`: the guard's
+pointer cast, `core::mem::forget(a)`, then the `Weak` and `Strong` literals)
+and the move branch of `try_make_mut` (`src/shared/value.rs`: `this.ptr = ptr`
+from `control::<C, P>(a.ptr)`, then `forget(a)`). `finish`'s whole body is
+`core::mem::forget(self); Strong { ptr, .. }`.
+
+The owner's answer, in the owner's words: "ㅇㅇ 인정해 진행해" (yes, accepted,
+go ahead). Condition 1 now also admits, as equal to `finish`, exactly these
+three sites, each only while all of the following are pinned on the source:
+the pointer is derived from that function's own guard `a`; `forget(a)` of that
+guard is in the same function; the guard is not used after the `forget`; the
+order of the statements. Product-defect controls: the `forget` removed, the
+pointer taken from another guard or another source, a use of the guard after
+the `forget`; each must be refused. A new inline site is not covered and
+fails the check. Condition 3 (initialization for the two cyclic constructors)
+is unchanged. Question B (`from_raw` sources) is still open.

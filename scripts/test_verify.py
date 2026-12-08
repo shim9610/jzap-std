@@ -733,7 +733,7 @@ class PremiseTests(unittest.TestCase):
                                     check_instantiated, disposition, premise)
         from source_certificate import BPLUS_ANCESTOR, obligation_counts, obligations
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         vec = {'checked_owner_length', 'split_owner', 'shortened_owner', 'owner_to_array',
                'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'}
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect'} | vec)
@@ -756,8 +756,9 @@ class PremiseTests(unittest.TestCase):
         for contract in stays:
             self.assertEqual(disposition(contract, verified, closed), STATED_NOT_PROVED)
         # 12 instantiated-kani contracts, 11 instantiated-kani+local heap contracts
-        # and the eight scratch contracts (rules A and C, issue #16 unit 8).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 31)
+        # the eight scratch contracts (rules A and C, issue #16 unit 8) and the 17
+        # VecDeque entry callers (rule A, issue #16 deque local premises).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 48)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -819,7 +820,7 @@ class PremiseTests(unittest.TestCase):
         import local_acceptance
         heap = list(local_acceptance.verify_binary_heap_contracts())
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         self.assertEqual(set(local_acceptance.LEFT), {'heap_peek_caller', 'heap_restore_caller'})
         for contract in heap:
             expected = STATED_NOT_PROVED if contract in local_acceptance.LEFT else INSTANTIATED_LOCAL
@@ -843,7 +844,7 @@ class PremiseTests(unittest.TestCase):
         import local_acceptance as la
         import heap_callers
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         self.assertEqual(set(la.check(ROOT, closed)), set(la.CONTRACTS))
 
         def copy(tmp):
@@ -919,7 +920,7 @@ class PremiseTests(unittest.TestCase):
         import premise_status
         from premise_status import INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, disposition
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         self.assertEqual(la.basis('scratch_buf_copy_caller'), INSTANTIATED_TRUST)
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},

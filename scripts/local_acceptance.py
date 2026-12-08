@@ -33,6 +33,13 @@ and slices) is admitted. Each listed conjunct occurs exactly once, and any
 other conjunct refuses the contract. The ScratchBuf contracts (issue #16,
 unit 8) are checked against the hash-pinned scratch files and their pinned
 bodies (verify_scratch_slice.REVIEWED, scratch_callers.BODIES).
+
+VecDeque (issue #16, deque local premises): the entry callers of
+tools/memory-proof/deque.verus.rs require exactly the closed VecDeque invariant
+in its accepted text and the storage pairing, with no local fact: each models
+the guards of its pinned product body (deque_callers.BODIES) and proves the
+facts the unsafe blocks need. They are checked against the hash-pinned deque
+files (verify_deque.REVIEWED) by `check_deque`.
 """
 import re
 from pathlib import Path
@@ -112,6 +119,89 @@ SOURCE_SLICE = (('raw_valid(source)', 'core-semantics'), ('source.cap==count', '
                 ('source.size==s.size', 'core-semantics'), ('source.align==s.align', 'core-semantics'),
                 ('source.baseasint+source.capasint*source.sizeasint<=s.baseasint'
                  '||s.baseasint+s.capasint*s.sizeasint<=source.baseasint', 'core-semantics'))
+# VecDeque (issue #16, deque local premises). The accepted text of the closed
+# VecDeque invariant (`closure_invariant` of src/deque/closure_proofs.rs, pinned
+# in owner_closure.OWNERS): `len <= cap <= limit`, the byte bound of
+# `layout::array::<T>(cap)`, and the head conjunct `ring_head`.
+DEQUE_MODEL = 'tools/memory-proof/deque.verus.rs'
+DEQUE_INVARIANT = '{len}<={cap}<={limit},byte_valid({cap},size),ring_head({head},{cap},size)'
+DEQUE_WORDS = dict(WORDS, head='head')
+DEQUE, DEQUE_EDIT, DEQUE_ITER = 'src/deque.rs', 'src/deque/edit.rs', 'src/deque/iter.rs'
+# The definitions the deque model adds to the rule B text, as compacted text:
+# the head conjunct (compared with the pinned Kani invariant in `check_deque`)
+# and the lemma that gives the ring and storage premises of the inner callers.
+DEQUE_HEAD = ('spec fn ring_head(', 'specfnring_head(head:usize,cap:usize,size:usize)->bool{'
+              'ifsize==0||cap==0{head==0}else{head<cap}')
+DEQUE_HEAD_KANI = ('ifmem::size_of::<T>()==0||owner.cap.get()==0{owner.head.get()==0}'
+                   'else{owner.head.get()<owner.cap.get()}')
+DEQUE_LEMMA = ('proof fn closed_ring(', 'prooffnclosed_ring(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,'
+               'size:usize)requireslen<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),'
+               'paired_storage(s,cap,size),ensuresraw_valid(s),s.cap==cap,ring(head,len,cap,size==0),'
+               '{paired_raw(s,cap,size);')
+# contract -> (rows as (file, impl, function), deque_callers.BODIES keys of the modeled product bodies).
+DEQUE_ENTRIES = {
+    'deque_segments_entry': ([(DEQUE, 'VecDeque', 'as_slices'), (DEQUE, 'VecDeque', 'as_mut_slices'),
+                              (DEQUE, 'VecDeque', 'drop'), (DEQUE, 'Tail', 'drop'), (DEQUE_ITER, 'IntoIter', 'fold')],
+                             [('deque.rs', '', 'pub fn as_slices('), ('deque.rs', '', 'pub fn as_mut_slices('),
+                              ('deque.rs', 'Drop for VecDeque<T, P, L> {', 'fn drop('),
+                              ('deque/iter.rs', '', 'fn fold<B, F: FnMut(B, T) -> B>(mut self')]),
+    'deque_get_entry': ([(DEQUE, 'VecDeque', 'get'), (DEQUE, 'VecDeque', 'get_mut')],
+                        [('deque.rs', '', 'pub fn get('), ('deque.rs', '', 'pub fn get_mut(')]),
+    'deque_swap_entry': ([(DEQUE_EDIT, 'VecDeque', 'swap')], [('deque/edit.rs', '', 'pub fn swap(')]),
+    'deque_front_entry': ([(DEQUE, 'VecDeque', 'front'), (DEQUE, 'VecDeque', 'front_mut')],
+                          [('deque.rs', '', 'pub fn front('), ('deque.rs', '', 'pub fn front_mut(')]),
+    'deque_pop_front_entry': ([(DEQUE, 'VecDeque', 'pop_front')], [('deque.rs', '', 'pub fn pop_front(')]),
+    'deque_pop_back_entry': ([(DEQUE, 'VecDeque', 'pop_back')], [('deque.rs', '', 'pub fn pop_back(')]),
+    'deque_truncate_entry': ([(DEQUE, 'VecDeque', 'truncate')], [('deque.rs', '', 'pub fn truncate(')]),
+    'deque_contiguous_entry': ([(DEQUE, 'VecDeque', 'make_contiguous')], [('deque.rs', '', 'pub fn make_contiguous(')]),
+    'deque_normalize_entry': ([(DEQUE, 'VecDeque', 'normalize')], [('deque.rs', '', 'fn normalize(')]),
+    'deque_shrink_entry': ([(DEQUE, 'VecDeque', 'try_shrink_to')], [('deque.rs', '', 'pub fn try_shrink_to(')]),
+    'deque_remove_entry': ([(DEQUE_EDIT, 'VecDeque', 'remove')], [('deque/edit.rs', '', 'pub fn remove(')]),
+    'deque_rotate_left_entry': ([(DEQUE_EDIT, 'VecDeque', 'rotate_left')], [('deque/edit.rs', '', 'pub fn rotate_left(')]),
+    'deque_rotate_right_entry': ([(DEQUE_EDIT, 'VecDeque', 'rotate_right')], [('deque/edit.rs', '', 'pub fn rotate_right(')]),
+    'deque_into_vec_entry': ([(DEQUE, 'VecDeque', 'into_vec')], [('deque.rs', '', 'pub fn into_vec(')]),
+    'deque_search_caller': ([(DEQUE_EDIT, 'VecDeque', 'binary_search_by'), (DEQUE_EDIT, 'VecDeque', 'partition_point')],
+                            [('deque/edit.rs', '', 'pub fn binary_search_by('), ('deque/edit.rs', '', 'pub fn partition_point(')]),
+    'deque_retain_caller': ([(DEQUE_EDIT, 'VecDeque', 'try_retain_mut'), (DEQUE_EDIT, 'Repair', 'drop')],
+                            [('deque/edit.rs', '', 'pub fn try_retain_mut<')]),
+    'deque_deallocate_caller': ([(DEQUE, 'Allocation', 'drop')],
+                                [('deque.rs', "impl Drop for Allocation<'_> {", 'fn drop('),
+                                 ('deque.rs', 'Drop for VecDeque<T, P, L> {', 'fn drop(')]),
+}
+# The deque contracts left stated, with the reason (checked, with DEQUE_ENTRIES,
+# to be every maintained caller bound to a deque site).
+DEQUE_LEFT = {
+    'deque_get_caller': 'the rows are in the unsafe fn slot, whose callers include Drain, and in Drain::next, '
+                        'Drain::next_back and Drain::fmt, entered from user code: the index bound is the invariant of '
+                        'the Drain guard (its span lies below the length the drain started with), not an owner invariant',
+    'deque_drain_drop_caller': 'Finish::drop runs with the Drain guard words start, end and tail: a guard invariant, '
+                               'not an owner invariant',
+    'deque_front_caller': 'the row of try_push_front_mut follows a successful try_push_front: len > 0 is a result of '
+                          'the growth and the push inside the function, and the row has no product callee to stub',
+    'deque_push_back_caller': 'len < cap is the reservation result of grow inside the function; the length store has '
+                              'no product callee to stub',
+    'deque_push_front_caller': 'len < cap is the reservation result of grow inside the function; neither row has a '
+                               'product callee to stub',
+    'deque_insert_caller': 'len < cap is the reservation result of try_reserve inside the function; the length store '
+                           'has no product callee to stub',
+    'deque_grow_caller': 'raw_valid of the storage returned by the reallocation is the allocator trust item, which '
+                         'rule C does not admit, beside the capacity facts of Capacity::try_new',
+    'deque_copy_ring_caller': 'discharged only by its callers; Finish::drop (the Drain guard) and try_insert_mut are '
+                              'not accepted',
+    'deque_write_slice_caller': 'discharged only by its callers; try_append and try_extend_copy are not accepted',
+    'deque_clone_slice_caller': 'discharged only by its callers; clone_to, try_clone_from and try_extend_copy are not '
+                                'accepted',
+    'deque_append_caller': 'the reservation result, and the validity and disjointness of the two slices of another '
+                           'owner (not a slice argument of the function, so not a rule C conjunct)',
+    'deque_split_off_caller': 'the reservation result of the fresh owner and the validity and disjointness of its '
+                              'storage (the allocator trust item, which rule C does not admit)',
+    'deque_clone_slices_caller': 'the fresh allocation (allocator trust item) or the reservation result, and the '
+                                 'slices of the source owner',
+    'deque_extend_copy_caller': 'the reservation result; the length store has no product callee to stub',
+    'deque_resize_copy_caller': 'the reservation result; the rows have no product callee to stub',
+    'deque_raw_parts_caller': 'try_from_std_in: raw_valid of storage adopted from std is the std-adoption trust item; '
+                              'binding a contract to trust-boundary needs an owner decision',
+}
 # contract -> entry. `owner_words`: the (i)/(ii) mapping, or None for a contract
 # discharged by its callers. `rows`: (file, impl, function, call text or None).
 CONTRACTS = {
@@ -162,6 +252,11 @@ CONTRACTS = {
     'scratch_buf_cloned_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
                                       owner_words=dict(WORDS, len='start'), storage=False, local={},
                                       rows=[(OWNED, 'ScratchBuf', 'try_extend_cloned', None)]),
+    # VecDeque entry callers: (i) and (ii) only, no local fact.
+    **{name: dict(area='deque', owner='VecDeque', wrapper=None, model=DEQUE_MODEL, product=None,
+                  invariant=DEQUE_INVARIANT, owner_words=DEQUE_WORDS, local={},
+                  rows=[(f, impl, fn, None) for f, impl, fn in rows])
+       for name, (rows, _) in DEQUE_ENTRIES.items()},
     # Rule C: the source of the copy is the borrowed `&[T]` argument.
     'scratch_buf_copy_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
                                     owner_words=WORDS, local={}, trust=dict(SOURCE_SLICE),
@@ -340,6 +435,7 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
     assert closure is not None, ('instantiated-kani+local owner is not closed', 'no closure report')
     closed = {o for o, r in closure.items() if r.get('closed')}
     check_scratch(root)
+    check_deque(root)
     phases = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in verify_binary_heap.FILES}
     assert phases == verify_binary_heap.REVIEWED, 'heap files changed: the call table needs review'
     verify_binary_heap.correspondence(root)
@@ -404,6 +500,12 @@ def owners(row):
 
 
 def instantiations(row):
+    if row.get('owner') == 'VecDeque':
+        return ['T = () (zero-sized element, where head is 0 and the pointer is dangling) for every VecDeque '
+                'constructor and write, jointly with Vec (scripts/owner_closure.py); 15 head stores are not executed '
+                'at T = () and have no sized harness',
+                'T = u8, u64, [u64; 200] and a 64-aligned 64-byte type for the capacity constructors from an empty '
+                'owner, with the storage functions stubbed']
     if row.get('owner') == 'Scratch':
         return ['T = () (zero-sized element) over a dangling slice of every length for every Scratch constructor and '
                 'write, except the loop store of try_resize_with_init, which is closed by rule D (guarded-store, '
@@ -436,6 +538,47 @@ def check_scratch(root):
             start = text.index(head)
             return compact(text[start:text.index('\n}\n', start)])
         assert definition(heap) == definition(scratch), ('rule B definition differs from the heap model', head)
+
+
+def check_deque(root):
+    """The deque files are the reviewed ones and their pinned bodies match; each
+    entry contract is the maintained caller bound to its sites and every body it
+    models is pinned; the rule B definitions of the deque model are the heap
+    model's text; the head conjunct and the lemma are the pinned texts, and the
+    head conjunct is the one of the Kani closure invariant."""
+    import hashlib
+    import deque_callers
+    import owner_closure
+    import verify_deque
+    root = Path(root)
+    phases = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in verify_deque.FILES}
+    assert phases == verify_deque.REVIEWED, 'deque files changed: the bindings need review'
+    verify_deque.correspondence(root)
+    bound = set(deque_callers.SITES.values())
+    assert set(DEQUE_ENTRIES) | set(DEQUE_LEFT) == bound and not set(DEQUE_ENTRIES) & set(DEQUE_LEFT), \
+        ('deque contract list changed', sorted(bound ^ (set(DEQUE_ENTRIES) | set(DEQUE_LEFT))))
+    for name, (rows, bodies) in DEQUE_ENTRIES.items():
+        sites = {(f.split('/')[-1], fn, impl) for f, impl, fn in rows}
+        actual = {(f, fn, impl) for (f, fn, impl), caller in deque_callers.SITES.items() if caller == name}
+        assert {(f, fn, None if (f, fn, None) in deque_callers.SITES else impl) for f, fn, impl in sites} == actual, \
+            ('deque site not bound to', name, sorted(map(str, actual)))
+        for key in bodies:
+            assert key in deque_callers.BODIES, ('deque entry body is not pinned', name, key)
+        assert {fn for _, _, fn in rows} <= {re.search(r'fn (\w+)', head).group(1) for _, _, head in bodies} | {'drop'}, \
+            ('deque entry row without a pinned body', name)
+    heap, deque = ((root / f).read_text() for f in (MODEL, DEQUE_MODEL))
+    for head in PAIRING:
+        def definition(text):
+            assert text.count(head) == 1, ('rule B definition missing or duplicated', head)
+            start = text.index(head)
+            return compact(text[start:text.index('\n}\n', start)])
+        assert definition(heap) == definition(deque), ('rule B definition differs from the heap model', head)
+    for head, pinned in (DEQUE_HEAD, DEQUE_LEMMA):
+        assert deque.count(head) == 1, ('deque invariant definition missing or duplicated', head)
+        start = deque.index(head)
+        assert compact(deque[start:deque.index('\n}\n', start)]) == pinned, ('deque invariant definition changed', head)
+    assert DEQUE_HEAD_KANI in owner_closure.OWNERS['VecDeque']['invariant'][1], \
+        'the Kani closure invariant of VecDeque no longer has the head conjunct'
 
 
 def verify_binary_heap_contracts():

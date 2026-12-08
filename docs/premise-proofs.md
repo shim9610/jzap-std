@@ -10613,3 +10613,32 @@ owner as pending: counted with them the stated rows are 701. Applied by
 precedent and reported to the owner: `value: &T` of `resize` as a rule C
 conjunct (3 rows), and the existing item `std-adoption` for
 `VecDeque::try_from_std_in` (1 row).
+
+#### Unit 4, question 3: owner decision on the Drain guard basis (2026-12-08)
+
+The coordinator put three options to the owner for the 10 rows of the draft
+basis `instantiated-kani+guard`: (a) accept the draft under a name that says
+it is a projection, (b) prove the real product guard with Kani through a
+`cfg(kani)`-only module inside the product file, (c) leave the rows stated.
+The owner's answer, in the owner's words: "나 한번 시도해봐" (try option b).
+
+What this permits and what it does not:
+
+- A `cfg(kani)`-only module may be added inside `src/deque/iter.rs` so that a
+  Kani harness can build an arbitrary `Drain` guard state and run the real
+  guard methods (`next`, `next_back`, `fmt`, `Drop`/`Finish`) and the helpers
+  behind them. This is an attempt, one step wider than the approved
+  `cfg(kani)`-only loop invariant annotations: a module instead of an
+  annotation, limited to this file and this guard.
+- The product build must not change: after the edit the machine code of the
+  five product binaries is compared with `72c1872` and must be identical.
+- No runtime check, clamp, branch, reordering or field may be added; no
+  visibility of a product item may change outside `cfg(kani)`.
+- Until the Kani proof of the product guard passes with product-defect
+  controls, the 10 rows are not counted as closed. The draft basis
+  `instantiated-kani+guard` is not confirmed; the unit returns the 10 rows to
+  `premise-stated-not-proved` or keeps them reported separately as pending,
+  and no other row takes the draft basis.
+- If the attempt fails (Kani limits, memory, a needed product change), the
+  unit stops and reports the state and the reason; options (a) and (c) go
+  back to the owner.

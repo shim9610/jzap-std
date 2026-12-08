@@ -11198,3 +11198,127 @@ unit prepares a case generator and a runner (each case a separate run, a
 resumable result file, the exact commands and tool versions), runnable on any
 number of machines. Starting a paid run needs the owner's explicit go ahead
 at that time; it is not started by this record.
+
+### Auto-trait rows: the draft rule and the hash probe (owner decision of 2026-12-08, item 1)
+
+Authority: "Owner decisions of 2026-12-08: `Send`/`Sync` direction and the
+B-tree internal-children forms", item 1 (coordinator branch, `6860804`).
+Status: (E) built and checked for the six hash types; (W) stopped (below);
+not extended to the other 30 impl lines, because the method does not hold yet.
+No row moved. No file under `src/` changed (`git diff 336ef86 -- src` is
+empty).
+
+#### Draft rule text (awaiting owner confirmation)
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` of a
+> type has this basis only when all three of the following hold for the type,
+> each established by its checker on the pinned source, and each checker's
+> deliberate-defect controls are detected.
+>
+> (E) *Equivalence.* `scripts/auto_trait_shadow.py` generates a shadow of
+> every struct of the domain from the census, field by field, replacing only
+> the fields of the pinned table `REPLACE` (each with its reading: owner,
+> shared borrow, exclusive borrow, index or marker, and a reason); a raw
+> pointer field without a reading, and a reading without its field, refuse.
+> For every impl, a generic assertion with exactly the impl's generics and
+> `where` clause compiles (a compiler proof for every type argument), and for
+> each `Send`/`Sync` bound of the impl the assertion without it fails to
+> compile, unless the bound is listed in `CONSERVATIVE` with its reason, when
+> it must compile. The borrow readings rest on pinned constructor signatures
+> (`CONSTRUCTORS`), and a field read through one sub-field only on an access
+> pin (`ACCESS`).
+>
+> (O) *Ownership.* The type's owner closure or ownership induction already in
+> this document is cited on the row, with its instantiations; a type without
+> one does not get the basis.
+>
+> (W) *No shared write.* A checker shows that no function reached from a
+> `&self` method writes through a raw pointer of the type (raw writes, copy
+> destinations, drops and frees, `&mut` made through a dereference,
+> interior-mutability calls), with deliberate-defect controls.
+>
+> Types whose `&self` methods write through the pointer on purpose (the
+> atomic counters of `Strong` and `Weak` over `AtomicCount`) do not fit (W)
+> and stay stated. Trusted and stated with every row: the compiler item of
+> the fixed trust list (auto-trait derivation and the `Send`/`Sync` impls of
+> `Box`, references and `PhantomData`).
+
+#### (E) for the hash types: built, passes
+
+`scripts/auto_trait_shadow.py` (domain `hash`: `hash_map.rs`,
+`hash_map/iter.rs`, `hash_map/raw.rs`). The generated shadow is written to
+`target/verification/auto-trait-shadow/hash/positive.rs`, compiled with
+`rustc` 1.95.0 against the library built as an rlib.
+
+| Table | Entries |
+| --- | --- |
+| `REPLACE` | `RawTable.ctrl` -> `Box<[(K, V)]>` (owner); `Iter.scan` -> `&'a RawTableShadow<K, V>` (shared); `IterMut.scan` -> `&'a mut RawTableShadow<K, V>` (exclusive); `IterMut.marker` -> `PhantomData<&'a mut (K, V)>` (marker; the product marker `(&'a K, &'a mut V)` would need `K: Sync`, the impl has `K: Send` as std's `IterMut`); `IntoIter.scan`, `Drain.scan`, `ExtractIf.scan` -> `usize` (index into the owned or borrowed table); `Drain.map`, `ExtractIf.map` -> `&'a mut RawTableShadow<K, V>` (exclusive, with the access pin) |
+| `CONSTRUCTORS` | `Iter::new(table: &'a RawTable<K, V>)`, `IterMut::new(table: &'a mut RawTable<K, V>)`, `Drain::new(map: &'a mut HashMap<K, V, S, P>)`, `ExtractIf::new(map: &'a mut HashMap<K, V, S, P>, predicate: F)` |
+| `ACCESS` | `Drain.map` and `ExtractIf.map` are reached only as `.map.table` (every root in the census of the domain) |
+| `CONSERVATIVE` | the `P: Send` and `P: Sync` bounds of `Drain` and `ExtractIf` (4): the shadow does not need them; the product keeps them |
+
+Shadow structs that no longer name a type parameter (`S` and `P` of `Drain`
+and `ExtractIf`) carry `PhantomData<fn() -> (S, P,)>`, which is `Send` and
+`Sync` for every argument.
+
+| Check (2026-12-08) | Result | Time |
+| --- | --- | ---: |
+| positive assertions, 12 impls | compile | 8 s with the library build |
+| negative variants, one per needed `Send`/`Sync` bound | 32 of 32 fail to compile | |
+| conservative variants | 4 of 4 compile | |
+| controls (`--controls`) | 7 of 7 detected: a raw pointer field added to `Iter` (refused); `V: Send` removed from the `HashMap` impl (positive fails); the `Iter` reading changed to exclusive (positive fails); `self.map.hasher` read in `Drain::drop` (access pin refuses); `IterMut::new` taking a shared borrow (constructor pin refuses); a reading without its field (refused); a needed bound listed as conservative (its variant fails) | 21 s |
+| `test_verify.py`, new test `test_auto_trait_shadow_generation_refuses_unread_pointers_and_stale_readings` | OK | under 1 s |
+
+What (E) does not establish: that each raw pointer is used only as its
+reading says ((O)), and that no shared method writes through it ((W)).
+
+#### (O) for the hash types: no owner closure
+
+The hash table has no owner closure or ownership induction in this document
+(unit 5 questions 1 and 2 are undecided). Under the draft rule the 12 hash
+rows cannot close, whatever (E) and (W) give.
+
+#### (W): stopped
+
+The owner asked for "the same kind of pinned writer-set scanner as the
+existing ones". A syntactic census was built for it
+(`tools/panic-audit/src/bin/shared_access.rs`: per function the receiver,
+parameters, output type, calls with their receiver chains, bindings, returns
+and every write with the roots of its destination) and a forward taint check
+over it (`scripts/shared_writes.py`: taint from every `&self` method,
+field-sensitive roots, return summaries, freshness of constructors, type
+inference from struct fields and outputs). Neither is wired into any check;
+both are exploratory and committed as such (`ffc5a20`).
+
+It does not hold. On the whole crate, and then limited to the hash files,
+the check reports findings that are not real; on the hash files, after the
+refinements, 6 violation candidates and 100 boundary entries remain. Every
+one traced so far comes from a method call whose receiver type the text
+cannot infer (a closure parameter, an iterator adapter, a `Formatter`
+builder chain, a call through a generic bound), so the call is resolved by
+name to every crate method of that name: for example `Iter::fold` resolved
+to `Drain::fold`, which reaches `RawTable::set_control`. Each further
+heuristic (cutting generic or external receivers, typing external results,
+module scoping) would be a new approximation that the rule would have to
+trust; together they are not "the same kind of" scanner as the existing
+writer-set scanners, which pin a closed set of sites rather than resolve
+calls.
+
+A precise check needs the types and the resolved callees, which the
+compiler has. Options, for the owner:
+
+1. a (W) checker over the compiler's MIR (the pinned nightly toolchain that
+   Kani already uses, `-Zunpretty=mir`): every call is resolved, every local
+   has its type, and taint follows only pointer- and reference-typed values;
+   still a pinned text scanner, of the compiler's output instead of the
+   source;
+2. the syntactic check with the approximations named above made explicit
+   rule text, and a pinned, reviewed list of the sites it cannot resolve;
+3. another form the owner prefers.
+
+#### Not done
+
+The other 30 impl lines (`boxed.rs`, `boxed/slice.rs`, `btree_map*`,
+`deque.rs`, `shared.rs`, `string/edit.rs`, `vec.rs`) were not shadowed and
+their rows were not touched: the coordinator's instruction extends the
+method only if it holds for the hash types.

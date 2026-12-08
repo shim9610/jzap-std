@@ -501,6 +501,34 @@ class ReplayTests(unittest.TestCase):
             premise_status.TRUST_BOUNDARY.clear()
             premise_status.TRUST_BOUNDARY.update(saved)
 
+    def test_auto_trait_shadow_generation_refuses_unread_pointers_and_stale_readings(self):
+        # Issue #16 unit 5, draft rule auto-trait-shadow, condition (E): the
+        # shadow is generated from the census; a raw pointer field without a
+        # reading, a reading without its field and a broken access pin refuse.
+        import copy
+        import auto_trait_shadow as ats
+        data = ats.census(ROOT, ats.DOMAINS['hash']['files'])
+        text = ats.generate(data, 'hash')
+        self.assertIn('ctrl: Box<[(K, V)]>,', text)
+        self.assertIn("scan: &'a RawTableShadow<K, V>,", text)
+        self.assertIn('__unused: PhantomData<fn() -> (S, P,)>,', text)
+        self.assertEqual(len(ats.impls(data, 'hash')), 12)
+        ats.check_pins(data, 'hash')
+        bad = copy.deepcopy(data)
+        next(s for s in bad['structs'] if s['name'] == 'Iter')['fields'].append(dict(name='spare', type='NonNull < u8 >', cfg=[]))
+        with self.assertRaisesRegex(AssertionError, 'raw pointer field without a reading'):
+            ats.generate(bad, 'hash')
+        with self.assertRaisesRegex(AssertionError, 'replacement without its field'):
+            ats.generate(data, 'hash', {**ats.REPLACE, ('Iter', 'gone'): ('usize', 'index', 'test')})
+        bad = copy.deepcopy(data)
+        drop = next(f for f in bad['functions'] if f['function'] == 'drop' and 'Drain' in f['context']
+                    and f['file'].endswith('hash_map/iter.rs'))
+        drop['returns'] = list(drop['returns']) + ['self.map.hasher']
+        with self.assertRaisesRegex(AssertionError, 'access pin'):
+            ats.check_pins(bad, 'hash')
+        self.assertEqual(ats.auto_bounds(dict(generics="K:Send,V:Send,S,P:AllocationPolicy+Send")),
+                         [('K', 'Send'), ('V', 'Send'), ('P', 'Send')])
+
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
         # must not change the selection or count of the four scratch model harnesses.

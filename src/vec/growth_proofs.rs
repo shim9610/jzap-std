@@ -414,6 +414,11 @@ mod sized {
 
     #[repr(align(64))]
     struct Aligned([u8; 64]);
+    impl kani::Arbitrary for Aligned {
+        fn any() -> Self {
+            Aligned(kani::any())
+        }
+    }
     macro_rules! every_type {
         ($case:ident $(, $argument:expr)*) => {{
             $case::<u8, _>(LengthLimit::new(kani::any()) $(, $argument)*);
@@ -478,5 +483,90 @@ mod sized {
         constructors::<u64>();
         constructors::<[u64; 200]>();
         constructors::<Aligned>();
+    }
+
+    // Rule A (issue #16, Vec and Box local premises; approved by the owner on
+    // 2026-11-28): the local facts of `resized_owner` and `push_growth_caller`
+    // at the call of the product callee, each by a precondition stub of that
+    // callee. A stub refuses after its assertion, so no storage is touched.
+    mod local {
+        use super::super::super::query_proofs::closure_owner;
+        use super::*;
+
+        /// `resized_owner`, local facts `s.len<=capacity<=s.limit` and
+        /// `byte_valid(capacity,size)`: the capacity handed to resize_storage.
+        fn resize_storage_precondition<T, P: AllocationPolicy, L: LengthPolicy>(
+            owner: &mut Vec<T, P, L>,
+            cap: usize,
+        ) -> Result<(), Error> {
+            assert!(owner.len.get() <= cap && cap <= owner.limit.max_len());
+            assert!(crate::layout::array::<T>(cap).is_ok());
+            Err(Error::Capacity)
+        }
+        /// `push_growth_caller`, local facts `len<=cap<=limit` and
+        /// `byte_valid(cap,size)`: the words handed to grow_for_push.
+        unsafe fn grow_for_push_precondition<T>(
+            _ptr: &mut NonNull<T>,
+            cap: &mut crate::capacity::Capacity<T>,
+            len: usize,
+            max_len: usize,
+            _budget: Accounting<'_>,
+        ) -> Result<(), Error> {
+            assert!(len <= cap.get() && cap.get() <= max_len);
+            assert!(crate::layout::array::<T>(cap.get()).is_ok());
+            Err(Error::Capacity)
+        }
+
+        fn resize_run<T, L: LengthPolicy>(mut owner: Vec<T, Unmetered, L>) {
+            let cap = owner.capacity();
+            let result = match kani::any::<u8>() {
+                0 => owner.grow(kani::any(), kani::any()),
+                1 => owner.reserve_length(kani::any()).map(|_| ()),
+                2 => owner.try_reserve(kani::any()),
+                3 => owner.try_reserve_exact(kani::any()),
+                _ => owner.try_shrink_to(kani::any()),
+            };
+            // The stub refuses with this error, and only the stub does so below the limit.
+            kani::cover!(result == Err(Error::Capacity) && owner.capacity() == cap);
+        }
+        fn resize_case<T, L: LengthPolicy>(limit: L) {
+            resize_run(closure_sized_owner::<T, _>(limit));
+        }
+        #[kani::proof]
+        #[kani::stub(crate::vec::Vec::resize_storage, resize_storage_precondition)]
+        #[kani::stub(crate::storage::deallocate, deallocate)]
+        fn closure_resize_callers_establish_the_local_facts() {
+            every_type!(resize_case);
+            resize_run(closure_owner::<(), _, _>(
+                Unmetered,
+                LengthLimit::new(kani::any()),
+            ));
+            resize_run(closure_owner::<(), _, _>(Unmetered, Unlimited));
+        }
+
+        fn push_run<T, L: LengthPolicy>(mut owner: Vec<T, Unmetered, L>, value: T, full: bool) {
+            // A sized fixture owns no storage: only the growth path runs, which is
+            // every execution that reaches the callee.
+            if full || owner.len() >= owner.capacity() {
+                let result = owner.try_push(value);
+                kani::cover!(result.is_err());
+                core::mem::forget(result);
+            }
+        }
+        fn push_case<T: kani::Arbitrary, L: LengthPolicy>(limit: L) {
+            push_run(closure_sized_owner::<T, _>(limit), kani::any(), false);
+        }
+        #[kani::proof]
+        #[kani::stub(crate::vec::grow_for_push, grow_for_push_precondition)]
+        #[kani::stub(crate::storage::deallocate, deallocate)]
+        fn closure_push_establishes_the_local_facts() {
+            every_type!(push_case);
+            push_run(
+                closure_owner::<(), _, _>(Unmetered, LengthLimit::new(kani::any())),
+                (),
+                true,
+            );
+            push_run(closure_owner::<(), _, _>(Unmetered, Unlimited), (), true);
+        }
     }
 }

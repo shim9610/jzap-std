@@ -145,6 +145,20 @@ fn initialized_operation<F:Fn(usize)->u8>(s:OwnerState,size:usize,target:usize,c
     INITIALIZED_OPERATION
 }
 
+// Buffer::append (issue #16, Vec and Box local premises): the reservation of
+// `count` more elements and the span the copy then writes. Buffer has no
+// length limit, so the premise is exactly the Buffer invariant.
+fn buffer_append(len:usize,cap:usize,size:usize,count:usize,accepted:bool)
+    ->(r:Option<(usize,usize)>)
+    requires len<=cap,byte_valid(cap,size),
+    ensures match r {Some((l,c))=>l as int==len as int+count as int && l<=c && cap<=c
+        && byte_valid(c,size),None=>true},
+{
+    let Some((needed,next_cap))=buffer_reserve(len,cap,size,count,count,accepted) else{return None;};
+    proof {memory_span(next_cap,size,len as int,count as int);}
+    Some((needed,next_cap))
+}
+
 fn buffer_push(len:usize,cap:usize,size:usize,hint:usize,accepted:bool)
     ->(r:Option<(usize,usize)>)
     requires len<=cap,byte_valid(cap,size),
@@ -199,6 +213,19 @@ fn resized_owner(s:OwnerState,size:usize,capacity:usize)->(r:OwnerState)
     requires owner_valid(s,size),s.len<=capacity<=s.limit,byte_valid(capacity,size),
     ensures owner_valid(r,size),r.len==s.len,r.cap==capacity,r.limit==s.limit,
 { OwnerState{cap:capacity,..s} }
+
+// The growth of a full owner's push (issue #16, Vec and Box local premises):
+// `grow_for_push` receives the owner's words by value and publishes the grown
+// capacity through them, or refuses. The words are local facts of the call in
+// `Vec::try_push`, discharged there by a precondition stub (rule A).
+fn push_growth_caller(len:usize,cap:usize,limit:usize,size:usize,accepted:bool)->(r:Option<OwnerState>)
+    requires len<=cap<=limit,byte_valid(cap,size),
+    ensures match r {Some(next)=>owner_valid(next,size) && next.len==len && next.limit==limit
+        && len<next.cap,None=>true},
+{
+    let Some((next,needed))=reserve_owner(OwnerState{len,cap,limit},size,1,false,accepted) else{return None;};
+    Some(next)
+}
 
 fn shortened_owner(s:OwnerState,size:usize,target:usize)->(r:OwnerState)
     requires owner_valid(s,size),

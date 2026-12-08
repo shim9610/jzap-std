@@ -316,7 +316,14 @@ EXTRA = {
         'shrink_preserves_the_invariant_of_every_sized_owner',
         'push_growth_preserves_the_invariant_of_every_sized_owner',
         'capacity_constructors_establish_the_invariant_of_every_sized_owner',
-    )], cfgs=['jzap_closure_stubs'], stubbing=True)],
+    )], cfgs=['jzap_closure_stubs'], stubbing=True),
+        # Issue #16, Vec and Box local premises (rule A): the local facts of
+        # resized_owner and push_growth_caller at the call of the product callee,
+        # each by a precondition stub of that callee.
+        dict(harnesses=['vec::growth_proofs::sized::local::closure_' + name for name in (
+            'resize_callers_establish_the_local_facts',
+            'push_establishes_the_local_facts',
+        )], cfgs=['jzap_closure_stubs'], stubbing=True)],
     'deque-closure': [dict(harnesses=[
         'deque::proofs::closure::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner',
     ], cfgs=['jzap_closure_stubs'], stubbing=True),
@@ -796,6 +803,16 @@ CONTROLS = [
      '        let back = self.len.get();\n        self.len = Checked::new(0);',
      '        let back = self.len.get();\n        self.len = Checked::new(usize::MAX);',
      'vec::ownership::panic_proofs::closure_iter_default_establishes_the_pair_invariant'),
+    # Issue #16, Vec and Box local premises: the pair invariant of the iterator
+    # with its owner (the pair owner IntoIter of scripts/owner_closure.py).
+    ('closure-vec-iter-pair-constructor-span', 'owner-metadata', 'src/vec/ownership.rs',
+     '            span: crate::span::Span::full(back),',
+     '            span: crate::span::Span::full(usize::MAX),',
+     'vec::ownership::panic_proofs::closure_into_iter_preserves_the_invariant'),
+    ('closure-vec-iter-pair-step-back', 'owner-metadata', 'src/span.rs',
+     '        let next = Checked::new(wrapping_sub(self.back.get(), 1));\n        self.back = next;',
+     '        let next = Checked::new(wrapping_sub(self.back.get(), 1));\n        self.back = Checked::new(usize::MAX);',
+     'vec::ownership::panic_proofs::closure_iter_steps_preserve_the_pair_invariant'),
     ('closure-vec-resize-capacity', 'vec-layout-growth', 'src/vec.rs',
      'crate::capacity::Capacity::try_new(cap)?;',
      'crate::capacity::Capacity::try_new(cap.wrapping_add(1))?;',
@@ -912,6 +929,24 @@ CONTROLS = [
      'Self::new_in(policy);\n        result.try_reserve_exact(capacity)?;',
      'Self::new_in(policy);\n        let _ = capacity;',
      'vec::growth_proofs::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner'),
+    # Issue #16, Vec and Box local premises (rule A): a product caller that hands
+    # the callee a capacity or words outside the local facts fails the stub.
+    ('local-vec-resize-shrink-below-length', 'vec-layout-growth', 'src/vec.rs',
+     'let cap = self.len.get().max(minimum_capacity);',
+     'let cap = self.len.get().min(minimum_capacity);',
+     'vec::growth_proofs::sized::local::closure_resize_callers_establish_the_local_facts'),
+    ('local-vec-resize-grow-above-limit', 'vec-layout-growth', 'src/vec.rs',
+     'required_len(self.len.get(), additional, self.max_len())?;\n        self.grow_to(needed, exact)',
+     'required_len(self.len.get(), additional, usize::MAX)?;\n        self.grow_to(needed, exact)',
+     'vec::growth_proofs::sized::local::closure_resize_callers_establish_the_local_facts'),
+    ('local-vec-resize-grow-byte-bound', 'vec-layout-growth', 'src/vec.rs',
+     '            mem::size_of::<T>(),\n            exact,',
+     '            0,\n            exact,',
+     'vec::growth_proofs::sized::local::closure_resize_callers_establish_the_local_facts'),
+    ('local-vec-push-growth-words', 'vec-layout-growth', 'src/vec.rs',
+     '(self.ptr, self.cap, self.len.get(), self.max_len());',
+     '(self.ptr, self.cap, self.max_len(), self.len.get());',
+     'vec::growth_proofs::sized::local::closure_push_establishes_the_local_facts'),
     ('closure-vec-witness-length', 'clone', 'src/vec.rs',
      '                    source.len(),\n                )\n            };\n            self.len = Checked::new(needed);',
      '                    source.len(),\n                )\n            };\n            self.len = Checked::new(needed.wrapping_add(1));',

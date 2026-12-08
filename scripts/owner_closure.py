@@ -92,6 +92,8 @@ PROOF_FILES = {
     'boxed::buffer::proofs::': 'src/boxed/buffer_proofs.rs',
     'vec::metadata_proofs::': 'src/vec/metadata_proofs.rs',
     'vec::growth_proofs::': 'src/vec/growth_proofs.rs',
+    # Issue #16 (owner decision of 2026-12-08): the two harness contracts of the Vec rows.
+    'vec::cursor_proofs::': 'src/vec/cursor_proofs.rs',
     'vec::edit::panic_proofs::': 'src/vec/edit_proofs.rs',
     'vec::ownership::panic_proofs::': 'src/vec/ownership_proofs.rs',
     'deque::proofs::closure::': 'src/deque/closure_proofs.rs',
@@ -520,7 +522,7 @@ def resolve(sources, file, scope, name):
 # The proof files whose functions a harness of each owner may call.
 PROOF_SETS = {
     'Vec': ['src/vec/query_proofs.rs', 'src/vec/metadata_proofs.rs', 'src/vec/growth_proofs.rs',
-            'src/vec/edit_proofs.rs', 'src/vec/ownership_proofs.rs'],
+            'src/vec/edit_proofs.rs', 'src/vec/ownership_proofs.rs', 'src/vec/cursor_proofs.rs'],
     'Buffer': ['src/boxed/buffer_proofs.rs'],
     'VecDeque': ['src/deque/closure_proofs.rs', 'src/deque/guard_proofs.rs'],
     'BinaryHeap': ['src/collections/binary_heap/closure_proofs.rs'],
@@ -628,7 +630,7 @@ def admissible(root, harness, kind, cache, fresh=False, allowed=(), uses=None):
     extra = re.findall(ASSUME, text)
     if 'any_where' in text or text.count('kani::assume') != len(extra) or sorted(extra) != sorted(allowed):
         return 'assumes more than a fixture helper'
-    if (re.search(r'(?<![\w:])(Vec|Buffer|VecDeque|BinaryHeap|ScratchBuf|Scratch)(::<[^{}]*>)?\{', text)
+    if (re.search(r'(?<![\w:])(Vec|Buffer|VecDeque|BinaryHeap|ScratchBuf|Scratch|IntoIter)(::<[^{}]*>)?\{', text)
             or re.search(r'(?<![\w:])(Vec|Buffer)(::<.*?>)?::from_raw_parts\(', text) or re.search(r'(?<![\w.])units\(', text)):
         return 'builds an owner outside the fixture helpers'
     # A harness that stores to or lends an owner word itself narrows the state
@@ -929,6 +931,167 @@ WRAPPERS = {
 }
 
 
+# Issue #16, Vec and Box local premises: a pair owner keeps one Vec and a cursor
+# state, and its invariant ties the cursor to the capacity of that Vec (the
+# pair invariant of PAIR_INVARIANTS, assumed by its fixture helper). Its fields
+# are private to one file, so every site is read from that file: each struct
+# literal (scanner inventory) and each use of a field is mapped to a harness
+# that runs it and asserts the pair invariant, or is a pinned read.
+def pr(reason):
+    return dict(disposition='read', reason=reason)
+
+
+PAIRS = {
+    'IntoIter': dict(
+        struct=('src/vec/ownership.rs', 'IntoIter'), fields='owner:Vec<T,P,L>,span:crate::span::Span',
+        words=('owner', 'span'), inner='Vec',
+        invariant=('src/vec/ownership_proofs.rs', 'closure_iter_invariant'),
+        helper=('src/vec/ownership_proofs.rs', 'closure_iter'),
+        # The cursor getters take `&self`: whole compacted signatures in the cursor's file.
+        getters=('src/span.rs', ('pub(crate)fnfront(&self)->usize{', 'pub(crate)fnlen(&self)->usize{')),
+        # (kind, function, expression, occurrence) -> entry.
+        sites={
+            ('constructor', 'into_iter', 'IntoIter{owner,span}', 1): h(O + 'into_iter_preserves_the_invariant'),
+            ('use', 'next', 'self.span.next()', 1): h(O + 'iter_steps_preserve_the_pair_invariant'),
+            ('use', 'next_back', 'self.span.next_back()', 1): h(O + 'iter_steps_preserve_the_pair_invariant'),
+            ('swap', 'try_clone_from', 'mem::swap(self,&mutreplacement)', 1):
+                h(O + 'iter_clone_from_replaces_the_whole_value_under_the_pair_invariant',
+                  O + 'whole_value_exchange_keeps_both_invariants'),
+            **{('use', function, 'self.span.' + getter + '()', occurrence): pr('a `&self` getter of the cursor')
+               for function, getter, occurrence in (
+                   ('as_slice', 'front', 1), ('as_slice', 'len', 1), ('size_hint', 'len', 1), ('drop', 'len', 1),
+                   ('drop', 'front', 1), ('as_mut_slice', 'front', 1), ('as_mut_slice', 'len', 1),
+                   ('try_clone_in', 'len', 1), ('try_clone_in', 'len', 2))},
+            **{('use', function, 'self.owner.ptr.as_ptr()', 1): pr('reads the pointer word of the Vec; no word is written')
+               for function in ('as_slice', 'next', 'next_back', 'drop', 'as_mut_slice')},
+            **{('use', function, 'self.owner.policy.try_clone()', 1): pr('`TryClone::try_clone(&self)` of the policy')
+               for function in ('try_clone_from', 'try_clone')},
+            **{('use', function, 'self.owner.limit', 1): pr('a copy of the limit word')
+               for function in ('try_clone_from', 'try_clone', 'try_clone_in')},
+        }),
+}
+
+
+def pair_sites(root, out, name, row):
+    """The sites of a pair owner: its literals from the scanner inventory and every use of a field in its file."""
+    from caller_bindings import inventory
+    root = Path(root)
+    file, struct = row['struct']
+    text = strip_comments((root / file).read_text())
+    m = re.search(r'\bstruct\s+' + struct + r'\s*<', text)
+    assert m, ('pair struct missing', name)
+    fields = compact(block(text, m.end())).rstrip(',')
+    # Private fields: only this file (and proof files it includes) can name them.
+    assert fields == row['fields'], ('pair fields changed', name, fields)
+    assert not (root / file[:-3]).is_dir(), ('pair module has child files', name)
+    for target in re.findall(r'#\[path\s*=\s*"([^"]+)"\]', text):
+        assert target.endswith('proofs.rs'), ('pair module includes another file', file, target)
+    getter_file, getters = row['getters']
+    cursor = compact(strip_comments((root / getter_file).read_text()))
+    for head in getters:
+        assert cursor.count(head) == 1, ('cursor getter no longer takes &self', name, head)
+    words = list(row['words'])
+    assert all(re.search(r'(?:^|,)' + w + ':', row['fields']) for w in words), ('pair words are not its fields', name)
+    found = []
+    for r in inventory(root, Path(out) / ('pair-' + name)):
+        if r['file'] != file or r['kind'] != 'field':
+            continue
+        context = compact(r.get('context', '')).split('<')[0]
+        ctor = compact(r['detail']['constructor'])
+        if (ctor == 'Self' and context == struct) or ctor == struct:
+            found.append((r['line'], 'constructor', r['function'], compact(r['detail']['field'])))
+    literals = {}
+    for line, kind, function, field in found:
+        literals.setdefault(function, []).append((line, field))
+    result = []
+    for function, items in literals.items():
+        assert sorted(f for _, f in items) == sorted(words), ('pair literal without every field', name, function, items)
+        result.append(dict(kind='constructor', function=function, expression=struct + '{' + ','.join(words) + '}',
+                           line=min(l for l, _ in items)))
+    # A literal or a pattern of the struct that the inventory did not list, and a field reached
+    # through a receiver that is not a plain name, are refused.
+    assert len(re.findall(r'(?<![:\w])' + struct + r'\s*\{', text)) == len(result), ('pair literal or pattern outside the inventory', name)
+    assert not re.search(r'[)\]?]\s*\.(?:' + '|'.join(words) + r')\b', text), ('pair field of an unnamed receiver', name)
+    # Every use of a field: `x.word` with the calls chained to it, and every whole-value exchange.
+    fns = [(n.group(1), text.index('{', n.end()), n.start()) for n in re.finditer(r'\bfn\s+(\w+)', text)
+           if ';' not in text[n.end():text.index('{', n.end())]]
+    bodies = [(fn, start, start + len(block(text, head)) + 2) for fn, start, head in fns]
+
+    def enclosing(position):
+        inside = [fn for fn, start, end in bodies if start <= position < end]
+        return inside[-1] if inside else ''
+    pattern = (r'(?<![\w.])\w+\.(?:' + '|'.join(words) + r')\b(?:\.\w+(?:\([^()]*\))?)*'
+               r'|mem::(?:swap|replace|take)\([^;]*\)')
+    for use in re.finditer(pattern, text):
+        expression = compact(use.group(0))
+        kind = 'swap' if expression.startswith('mem::') else 'use'
+        if kind == 'use':
+            # Keep the field and at most two links after it, each with a call's arguments.
+            expression = re.match(r'\w+\.\w+(?:\.\w+(?:\([^()]*\))?){0,2}', expression).group(0)
+        result.append(dict(kind=kind, function=enclosing(use.start()), expression=expression,
+                           line=text.count('\n', 0, use.start()) + 1))
+    count = {}
+    for s in result:
+        base = (s['kind'], s['function'], s['expression'])
+        count[base] = count.get(base, 0) + 1
+        s['occurrence'] = count[base]
+        s['key'] = base + (count[base],)
+    return result
+
+
+def pair_report(root, out, closed, groups, cache, pairs=None):
+    """A pair owner is closed while its inner owner is closed, every literal, cursor transition and
+    whole-value exchange has an admissible harness, and every other use of a field is a pinned read."""
+    result = {}
+    for name, row in (PAIRS if pairs is None else pairs).items():
+        assert row['invariant'] in PAIR_INVARIANTS and row['helper'] in HELPERS, ('pair invariant or helper is not pinned', name)
+        assert HELPER_OWNERS[row['helper']] == row['inner'], ('pair helper of another owner', name)
+        file = row['struct'][0]
+        found = pair_sites(root, out, name, row)
+        keys = [s['key'] for s in found]
+        assert len(keys) == len(set(keys)), ('duplicate pair site', name)
+        missing = [s['key'] for s in found if s['key'] not in row['sites']]
+        assert not missing, ('pair site without an entry', missing)
+        stale = sorted(set(row['sites']) - set(keys))
+        assert not stale, ('pair entry without a site', stale)
+        rows = []
+        for s in found:
+            entry = row['sites'][s['key']]
+            r = dict(kind=s['kind'], file=file, line=s['line'], context=name, function=s['function'], expression=s['expression'],
+                     occurrence=s['occurrence'], disposition=entry['disposition'])
+            if entry['disposition'] == 'harness':
+                evidence, refused = [], []
+                for harness in entry['harnesses']:
+                    assert harness in groups, ('harness is not in a group that the certificate runs', harness)
+                    uses = set()
+                    reason = admissible(Path(root), harness, 'write' if s['kind'] != 'constructor' else s['kind'], cache, uses=uses)
+                    if reason is None and not uses <= closed:
+                        reason = 'assumes the invariant of an owner that is not closed: ' + ', '.join(sorted(uses - closed))
+                    (refused if reason else evidence).append(dict(harness=harness, groups=groups[harness], reason=reason,
+                                                                  uses=sorted(uses)))
+                r.update(harnesses=evidence, refused=refused, note=entry.get('note'))
+                # Every listed harness is needed: a refused one leaves the site uncovered.
+                if refused or not evidence:
+                    r['disposition'] = 'uncovered'
+            else:
+                assert entry['disposition'] == 'read' and s['kind'] == 'use', ('only a field use can be a read', s['key'])
+                r.update(reason=entry['reason'])
+            rows.append(r)
+        blocking = [r for r in rows if r['disposition'] == 'uncovered']
+        inner = row['inner'] in closed
+        result[name] = dict(closed=inner and not blocking, instantiation='zero-sized element', pair_of=row['inner'],
+                            sites=rows, depends_on=[row['inner']],
+                            blocking=[dict(kind=r['kind'], file=r['file'], line=r['line'], function=r['function'],
+                                           expression=r['expression'], disposition=r['disposition'],
+                                           reason=[x['reason'] for x in r.get('refused', [])]) for r in blocking]
+                            + ([] if inner else [dict(kind='inner', file=file, line=0, function='',
+                                                      expression=row['fields'], disposition='inner-not-closed',
+                                                      reason=row['inner'] + ' is not closed')]),
+                            sized_capacity_harnesses=[], sized_types=[],
+                            counts={k: sum(r['disposition'] == k for r in rows) for k in sorted({r['disposition'] for r in rows})})
+    return result
+
+
 def wrapper_sites(root, out, name, row):
     """The sites of a wrapper from the scanner inventory, with the structural pins."""
     from caller_bindings import inventory
@@ -1040,7 +1203,7 @@ def wrapper_report(root, out, closed, groups, cache, wrappers=None):
     return result
 
 
-def report(root=ROOT, out=None, table=None, groups=None, wrappers=None):
+def report(root=ROOT, out=None, table=None, groups=None, wrappers=None, pairs=None):
     root = Path(root)
     out = Path(out or ROOT / 'target/verification/owner-closure')
     out.mkdir(parents=True, exist_ok=True)
@@ -1179,6 +1342,7 @@ def report(root=ROOT, out=None, table=None, groups=None, wrappers=None):
                              sized_capacity_harnesses=sized, sized_types=SIZED_TYPES if sized else [],
                              counts={k: sum(r['disposition'] == k for r in rows) for k in sorted({r['disposition'] for r in rows})})
     result.update(wrapper_report(root, out, closed, groups, cache, wrappers))
+    result.update(pair_report(root, out, closed, groups, cache, pairs))
     (out / 'summary.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
 
@@ -1332,6 +1496,40 @@ def controls(root=ROOT, out=None):
             ('scratchbuf-unmapped-literal', 'src/scratch/owned.rs', '    pub fn into_vec(self) -> Vec<T, P, L> {\n        self.values\n    }',
              '    pub fn into_vec(self) -> Vec<T, P, L> {\n        self.values\n    }\n    pub fn rewrap(values: Vec<T, P, L>) -> Self {\n        Self { values }\n    }',
              'wrapper site without an entry')]:
+        work = copy()
+        mutate(work, file, old, new)
+        try:
+            report(work, out / name)
+            results.append(dict(name=name, detected=False))
+        except AssertionError as error:
+            results.append(dict(name=name, detected=expected in str(error), error=str(error)[:300]))
+    # Issue #16, Vec and Box local premises: the pair owner IntoIter.
+    r = report(root, out / 'iterator-vec-open', table=table)
+    results.append(dict(name='iterator-inner-not-closed', detected=not r['IntoIter']['closed'] and r['Vec']['closed'] is False,
+                        blocking=r['IntoIter']['blocking']))
+    work = copy()
+    mutate(work, 'src/vec/ownership_proofs.rs', '    let remaining = back - front;\n    assert!(it.as_slice().len() == remaining',
+           '    let remaining = back - front;\n    kani::assume(remaining > 0);\n    assert!(it.as_slice().len() == remaining')
+    r = report(work, out / 'iterator-assume')
+    results.append(dict(name='iterator-harness-assumption', detected=not r['IntoIter']['closed'] and r['Vec']['closed'],
+                        blocking=r['IntoIter']['blocking']))
+    step = '        let index = self.span.next()?;\n'
+    for name, file, old, new, expected in [
+            ('iterator-unmapped-transition', 'src/vec/ownership.rs', step, '        self.span.clear();\n' + step,
+             'pair site without an entry'),
+            ('iterator-field-write', 'src/vec/ownership.rs', step, '        self.span = crate::span::Span::full(usize::MAX);\n' + step,
+             'pair site without an entry'),
+            ('iterator-field-lend', 'src/vec/ownership.rs', step, '        let _ = &mut self.owner;\n' + step,
+             'pair site without an entry'),
+            ('iterator-unmapped-literal', 'src/vec/ownership.rs', 'impl<T> Default for IntoIter<T> {',
+             'impl<T> IntoIter<T> {\n    pub fn rewrap(owner: Vec<T>, span: crate::span::Span) -> Self {\n        IntoIter { owner, span }\n    }\n}\n'
+             'impl<T> Default for IntoIter<T> {', 'pair site without an entry'),
+            ('iterator-pattern', 'src/vec/ownership.rs', step, '        let IntoIter { span, .. } = self;\n        span.clear();\n' + step,
+             'pair literal or pattern outside the inventory'),
+            ('iterator-third-field', 'src/vec/ownership.rs', '    span: crate::span::Span,\n}', '    span: crate::span::Span,\n    extra: usize,\n}',
+             'pair fields changed'),
+            ('iterator-getter-writes', 'src/span.rs', '    pub(crate) fn front(&self) -> usize {', '    pub(crate) fn front(&mut self) -> usize {',
+             'cursor getter no longer takes &self')]:
         work = copy()
         mutate(work, file, old, new)
         try:

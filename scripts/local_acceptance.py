@@ -71,6 +71,43 @@ def kani(harness, target, stub, body, runs):
 
 
 CALLERS = dict(kind='callers')
+# Issue #16, Vec and Box local premises: the capacity paths of Vec itself. The
+# owner is Vec (no wrapper); the discharge harnesses are in the stubbed module
+# of src/vec/growth_proofs.rs, whose fixture owner needs the storage stub of
+# `deallocate` when it is dropped.
+VEC = 'src/vec.rs'
+VEC_MODEL = 'tools/memory-proof/operation-closure.verus.rs'
+VEC_PROOF = 'src/vec/growth_proofs.rs'
+VH = 'vec::growth_proofs::sized::local::closure_'
+VEC_STORAGE_STUBS = ('crate::storage::deallocate,deallocate',)
+VEC_INVARIANT = 'owner_valid({s},size)'
+# The product calls of the two callees, in every non-proof file of the module
+# `vec` (both are private to it): callee -> {(file, function): count}.
+VEC_FUNCTIONS = {'resize_storage': r'(?<!fn )\bresize_storage\(', 'grow_to': r'(?<!fn )\bgrow_to\(',
+                 'grow_for_push': r'(?<!fn )\bgrow_for_push\('}
+VEC_CALLS = {'resize_storage': {(VEC, 'grow_to'): 1, (VEC, 'try_shrink_to'): 1},
+             'grow_to': {(VEC, 'grow'): 1, (VEC, 'reserve_length'): 1},
+             'grow_for_push': {(VEC, 'try_push'): 1}}
+# A callee stubbed in a harness must be entered through every product function
+# that calls it; `grow_to` is entered through its two callers.
+VEC_ENTRIES = {'resize_storage': ('grow', 'reserve_length', 'try_shrink_to'), 'grow_for_push': ('try_push',)}
+VEC_INSTANTIATIONS = ('T = () and T = u8, u64, [u64; 200] and a 64-aligned 64-byte type, each under LengthLimit (any word) '
+                      'and Unlimited, from the pinned fixture owners closure_owner and closure_sized_owner; the callee '
+                      'at the row is replaced by its precondition stub, which refuses after its assertion')
+
+
+def vkani(harness, target, stub, body, runs):
+    return dict(kind='kani', harness=VH + harness, target=target, stub=stub, body=body, runs=runs,
+                proof=VEC_PROOF, storage_stubs=VEC_STORAGE_STUBS)
+
+
+_VEC_RESIZE = ('resize_callers_establish_the_local_facts', 'crate::vec::Vec::resize_storage', 'resize_storage_precondition',
+           'assert!(owner.len.get()<=cap&&cap<=owner.limit.max_len());assert!(crate::layout::array::<T>(cap).is_ok());'
+           'Err(Error::Capacity)',
+           ['owner.grow(', 'owner.reserve_length(', 'owner.try_reserve(', 'owner.try_reserve_exact(', 'owner.try_shrink_to('])
+_VEC_PUSH = ('push_establishes_the_local_facts', 'crate::vec::grow_for_push', 'grow_for_push_precondition',
+         'assert!(len<=cap.get()&&cap.get()<=max_len);assert!(crate::layout::array::<T>(cap.get()).is_ok());'
+         'Err(Error::Capacity)', ['owner.try_push(value)'])
 # Product functions, as (file, impl type or '', function chain): the call
 # pattern of each, and the maintained caller of each function that calls one.
 FUNCTIONS = {
@@ -358,6 +395,19 @@ CONTRACTS = {
                                 rows=[(CORE, 'Hole', 'new', None), (CORE, 'Hole', 'get', None)]),
     'heap_move_caller': dict(product='Hole::move_to', owner_words=None, local=CALLERS,
                              rows=[(CORE, 'Hole', 'move_to', None)]),
+    # Issue #16, Vec and Box local premises. resized_owner: entered with the Vec
+    # invariant (i) and two local facts of the capacity handed to resize_storage.
+    'resized_owner': dict(area='vec', owner='Vec', wrapper=None, model=VEC_MODEL, product='resize_storage',
+                          invariant=VEC_INVARIANT, owner_words=dict(s='s', cap='s.cap'), storage=False,
+                          local={'s.len<=capacity<=s.limit': vkani(*_VEC_RESIZE), 'byte_valid(capacity,size)': vkani(*_VEC_RESIZE)},
+                          rows=[(VEC, 'Vec', 'resize_storage', None), (VEC, 'Vec', 'grow_to', 'self.resize_storage('),
+                                (VEC, 'Vec', 'try_shrink_to', 'self.resize_storage(')]),
+    # push_growth_caller: the words try_push hands to grow_for_push; every conjunct
+    # is a local fact of that call.
+    'push_growth_caller': dict(area='vec', owner='Vec', wrapper=None, model=VEC_MODEL, product='grow_for_push',
+                               owner_words=None,
+                               local={'len<=cap<=limit': vkani(*_VEC_PUSH), 'byte_valid(cap,size)': vkani(*_VEC_PUSH)},
+                               rows=[(VEC, '', 'grow_for_push', None), (VEC, 'Vec', 'try_push', None)]),
     # Issue #16, unit 8: the ScratchBuf rows of the copy and clone callers, split
     # per owner. ScratchBuf is a wrapper of its one Vec word.
     # The borrowed Scratch (issue #16, unit 8): owner Scratch, invariant
@@ -442,6 +492,10 @@ def split(root, name, row):
     """The exact split of rule A (2), and of rule C (2'); returns the local conjuncts."""
     conjuncts = requires(root, name, row.get('model', MODEL))
     if row['owner_words'] is None:
+        if row['local'] is not CALLERS and not row.get('kernel'):
+            # Every conjunct is a listed local fact with its own discharge.
+            assert sorted(conjuncts) == sorted(row['local']) and len(set(conjuncts)) == len(conjuncts), \
+                ('requires has an undischarged or missing local fact', name, conjuncts, sorted(row['local']))
         return conjuncts
     owner = conjuncts_of(compact(row.get('invariant', INVARIANT).format(**row['owner_words'])))
     storage = compact(STORAGE.format(**row['owner_words']))
@@ -545,15 +599,18 @@ def check_kani(root, discharge, closed, groups):
     reason = admissible(Path(root), name, 'lend', {}, uses=uses)
     assert reason is None, ('discharge harness not admissible', name, reason)
     assert uses <= closed, ('discharge harness assumes an owner that is not closed', name, uses)
-    text = strip_comments((Path(root) / PROOF).read_text())
+    proof = discharge.get('proof', PROOF)
+    text = strip_comments((Path(root) / proof).read_text())
     short = name.rsplit('::', 1)[1]
-    head = re.search(r'#\[kani::proof\]\s*#\[kani::stub\(([^,]+),\s*(\w+)\s*\)\]\s*fn\s+' + short + r'\(', text)
-    assert head and compact(head.group(1)) == discharge['target'] and head.group(2) == discharge['stub'], \
+    # The stub attributes of the harness: the row callee, then exactly the listed storage stubs.
+    head = re.search(r'#\[kani::proof\]\s*((?:#\[kani::stub\([^\]]*\)\]\s*)+)fn\s+' + short + r'\(', text)
+    stubs = [compact(s) for s in re.findall(r'#\[kani::stub\(([^\]]*)\)\]', head.group(1))] if head else []
+    assert stubs == [discharge['target'] + ',' + discharge['stub']] + list(discharge.get('storage_stubs', ())), \
         ('discharge harness does not stub the row callee', name)
-    stub = re.search(r'unsafe\s+fn\s+' + discharge['stub'] + r'\b', text)
+    stub = re.search(r'(?:unsafe\s+)?fn\s+' + discharge['stub'] + r'\b', text)
     assert stub and compact(owner_closure.block(text, stub.end())) == discharge['body'], \
         ('precondition stub changed', discharge['stub'])
-    bodies = owner_closure.functions(root, PROOF)
+    bodies = owner_closure.functions(root, proof)
     harness = compact(bodies[short][0][0])
     reached = harness + ''.join(compact(b[0]) for n, rows in bodies.items() if n + '(' in harness for b in rows)
     for call in discharge['runs']:
@@ -570,6 +627,7 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
     assert closure is not None, ('instantiated-kani+local owner is not closed', 'no closure report')
     closed = {o for o, r in closure.items() if r.get('closed')}
     check_scratch(root)
+    check_vec(root)
     check_deque(root)
     phases = {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in verify_binary_heap.FILES}
     assert phases == verify_binary_heap.REVIEWED, 'heap files changed: the call table needs review'
@@ -752,6 +810,8 @@ def owners(row):
 
 
 def instantiations(row):
+    if row.get('area') == 'vec':
+        return [VEC_INSTANTIATIONS]
     if row.get('owner') == 'VecDeque':
         return ['T = () (zero-sized element, where head is 0 and the pointer is dangling) for every VecDeque '
                 'constructor and write, jointly with Vec (scripts/owner_closure.py); 15 head stores are not executed '
@@ -798,6 +858,45 @@ def check_scratch(root):
         assert definition(heap) == definition(scratch), ('rule B definition differs from the heap model', head)
 
 
+def vec_call_table(root):
+    """The product calls of the stubbed Vec callees, read from every non-proof file of the module `vec`."""
+    from owner_closure import strip_comments
+    root = Path(root)
+    files = [VEC] + sorted(str(p.relative_to(root)) for p in (root / 'src/vec').glob('*.rs') if not p.name.endswith('proofs.rs'))
+    table = {callee: {} for callee in VEC_FUNCTIONS}
+    for f in files:
+        text = strip_comments((root / f).read_text())
+        fns, _ = functions(text)
+        for callee, pattern in VEC_FUNCTIONS.items():
+            for m in re.finditer(pattern, text):
+                inside = [n for n, s, e, h in sorted(fns, key=lambda x: x[1]) if s <= m.start() < e]
+                key = (f, inside[-1] if inside else '')
+                table[callee][key] = table[callee].get(key, 0) + 1
+    return table
+
+
+def check_vec(root):
+    """The Vec callees a discharge harness stubs are called only where the pinned table says, the
+    harness enters each through every calling function, and the stubbed paths are the callee paths."""
+    assert vec_call_table(root) == VEC_CALLS, ('Vec call table changed', vec_call_table(root))
+    for name, row in CONTRACTS.items():
+        if row.get('area') != 'vec':
+            continue
+        product = row['product']
+        assert product in VEC_FUNCTIONS and VEC_CALLS[product], ('no product caller', name)
+        discharges = list(row['local'].values())
+        assert len({d['harness'] for d in discharges}) == 1 and all(d == discharges[0] for d in discharges), \
+            ('one harness stubs the callee of a Vec contract', name)
+        discharge = discharges[0]
+        assert discharge['target'].rsplit('::', 1)[1] == product, ('the stub does not replace the product callee', name)
+        for entry in VEC_ENTRIES[product]:
+            assert any(run.startswith('owner.' + entry + '(') for run in discharge['runs']), \
+                ('discharge harness does not enter the callee through', name, entry)
+        # Every function that calls the callee is an entry, or is entered through all of its own callers.
+        for _, caller in VEC_CALLS[product]:
+            entered = caller in VEC_ENTRIES[product] or (
+                caller in VEC_CALLS and all(c in VEC_ENTRIES[product] for _, c in VEC_CALLS[caller]))
+            assert entered, ('a caller of the stubbed callee is not run by the harness', name, caller)
 def check_deque(root):
     """The deque files are the reviewed ones and their pinned bodies match; each
     entry contract is the maintained caller bound to its sites and every body it

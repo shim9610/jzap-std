@@ -8748,15 +8748,15 @@ that the product bodies are the reviewed ones of `btree_callers.BODIES`
 
 | Part | Control | Defect | Result |
 | --- | --- | --- | --- |
-| A | `split-links-from-edge-one` | `split` relinks the right node from edge one (`fix(right, 1, n)`) | detected (Kani: failed check `split_post`, 113 s) |
-| A | `split-keeps-one-more-pair` | `split` stores `mid + 1` as the left count | detected (Kani: failed check `split_post`, 78 s) |
-| A | `insert-skips-the-relink` | `insert` starts its relink one edge late | detected (Kani: failed check `insert_post`, 158 s) |
+| A | `split-links-from-edge-one` | `split` relinks the right node from edge one (`fix(right, 1, n)`) | detected (Kani: failed check `split_post`, 111 s) |
+| A | `split-keeps-one-more-pair` | `split` stores `mid + 1` as the left count | detected (Kani: failed check `split_post`, 82 s) |
+| A | `insert-skips-the-relink` | `insert` starts its relink one edge late | detected (Kani: failed check `insert_post`, 172 s) |
 | A | `root-link-wrong-index` | `set_child` stores `i + 1` as the parent index | detected (Kani: failed check `node_ok`, 13 s) |
-| C | `statement-without-upper-children` | `spec_split_post` without the moved upper children | detected (Verus: 18 verified, 2 errors, 1 s) |
-| C | `statement-without-right-child` | `spec_insert_post` without the new right child | detected (Verus: 18 verified, 2 errors, 1 s) |
-| B | `model-without-occupancy-of-split` | `split_gives_halves` without `t.count == 11` | detected (Verus: 19 verified, 1 error, 1 s) |
-| B | `model-invariant-floor-raised` | the occupancy floor of `valid` raised to six | detected (Verus: 19 verified, 1 error, 1 s) |
-| C | `predicate-skips-last-edge` | `node_ok` stops one edge early | detected (Verus: 19 verified, 1 error, 1 s) |
+| C | `statement-without-upper-children` | `spec_split_post` without the moved upper children | detected (Verus: 19 verified, 2 errors, 1 s) |
+| C | `statement-without-right-child` | `spec_insert_post` without the new right child | detected (Verus: 19 verified, 2 errors, 1 s) |
+| B | `model-without-occupancy-of-split` | `split_gives_halves` without `t.count == 11` | detected (Verus: 20 verified, 1 error, 1 s) |
+| B | `model-invariant-floor-raised` | the occupancy floor of `valid` raised to six | detected (Verus: 20 verified, 1 error, 1 s) |
+| C | `predicate-skips-last-edge` | `node_ok` stops one edge early | detected (Verus: 20 verified, 1 error, 1 s) |
 | C | `statement-file-changed` | a conjunct removed from the statement file | refused by `btree_local.check` |
 | C | `harness-assertion-dropped` | the `split_post` assertion removed from its harness (file re-pinned) | refused by `btree_local.check` |
 | C | `harness-assumption-added` | `kani::assume(height == 0)` added to the split harness (re-pinned) | refused by `btree_local.check` |
@@ -8767,19 +8767,19 @@ that the product bodies are the reviewed ones of `btree_callers.BODIES`
 
 #### Runs (2026-12-08, this tree, 4 cores, 15 GB)
 
-Each harness ran alone, one Kani process at a time; no benchmark ran. The
-final campaign below ran while `bash scripts/verify.sh` (the quick profile)
-was building and testing, so its times include that load.
+Each harness ran alone, one Kani process at a time, with nothing else
+running; no benchmark ran. The numbers are those of the last campaign, on the
+tree that also holds the merge statement and its two open harnesses.
 
 | Run | Result | Time | Peak RSS of the largest child |
 | --- | --- | ---: | ---: |
-| `local_split_keeps_the_node_condition` | pass, 2 of 2 covers | 99 s | 2.9 GB |
-| `local_insert_keeps_the_node_condition` | pass, 2 of 2 covers | 152 s | 4.0 GB |
-| `local_root_link_gives_the_node_condition` | pass, 1 of 1 covers | 17 s | not measured separately (below the 4.0 GB of the run before it) |
-| Verus `btree-tree-model.rs` (`--no-cheating`) | 20 verified, 0 errors | 1.4 s | 0.3 GB (run alone) |
-| 4 Kani controls, 5 Verus controls, 7 text controls | all detected or refused | 361 s Kani, 6 s Verus | at most 4.0 GB |
+| `local_split_keeps_the_node_condition` | pass, 2 of 2 covers | 104 s | 3.0 GB |
+| `local_insert_keeps_the_node_condition` | pass, 2 of 2 covers | 156 s | 4.0 GB |
+| `local_root_link_gives_the_node_condition` | pass, 1 of 1 covers | 15 s | not measured separately (below the 4.0 GB of the run before it) |
+| Verus `btree-tree-model.rs` (`--no-cheating`) | 21 verified, 0 errors | 2.0 s | 0.3 GB (run alone) |
+| 4 Kani controls, 5 Verus controls, 7 text controls | all detected or refused | 379 s Kani, 6 s Verus | at most 4.0 GB |
 | `python3 scripts/btree_local.py --kani --verus --controls` as a whole | `status: pass`, `complete: true` | the sum of the above | |
-| `bash scripts/verify.sh` (quick: `test_verify.py`, `cargo fmt --all --check`, `cargo test --locked --offline --all-features`, clippy with all features and with none, `-D warnings`) | PASS; 101 script tests OK, 463 Rust tests passed | 210 s for the script tests | |
+| `bash scripts/verify.sh` (quick: `test_verify.py`, `cargo fmt --all --check`, `cargo test --locked --offline --all-features`, clippy with all features and with none, `-D warnings`) | PASS; 101 script tests OK, 463 Rust tests passed (rerun on the final tree, with the merge statement and its open harnesses: the same totals) | 192 s for the script tests | |
 | `python3 scripts/check_unsafe_inventory.py`, `btree_bindings.check()` | pass (608 blocks routed; 225 bindings) | | |
 | `bash scripts/verify.sh --check docs` | PASS | | |
 | not run: `verify_btree.py --kani`, `verify_direct_verus.py`, `source_certificate.py`, Miri | | | |
@@ -8796,10 +8796,9 @@ untyped header words is the form that verifies.
 #### Does it scale, and the level-walking loops
 
 - *Kernels.* Split (one node, thirteen child headers) takes about 1.7 minutes
-  and 3 GB; insert about 2.5 minutes and 4 GB. `merge` and the two steals touch a
-  parent, two siblings and their children (three nodes, up to 36 child
-  headers); that is not run yet, and the first fixture shows that the object
-  count decides memory, so it is the next thing to measure, not a given.
+  and 3 GB; insert about 2.5 minutes and 4 GB. `merge` does not fit in this
+  form: see "Merge neighbourhood: out of memory" below. The steals touch the
+  same neighbourhood and were not tried.
 - *Model.* The whole model verifies in about a second. Removal needs the
   underflow path (`count == 4` transiently), which the invariant must admit
   inside an operation; not written yet.
@@ -8821,6 +8820,36 @@ untyped header words is the form that verifies.
   the loop body and its maintained caller is the existing whole-body text pin
   (`btree_callers.BODIES`). So for the loops, A proves kernels, not loop
   steps, and the loop body itself is on the projection side of the boundary.
+
+#### Merge neighbourhood: out of memory (not a pass)
+
+Tried after the milestone, as the first step toward removal. The statement
+`merge_post` (the merged child holds the left children then the right
+children, the parent loses separator `i` and its right edge, both nodes
+`node_ok`, headers unchanged) is in the statement file and Verus proves its
+predicate equal to `spec_merge_post` (21 verified with it). There is no model
+operation for it yet. The harness body `merge_step` builds a real parent, two
+real children at a free height, one header pool for the other siblings and one
+for the children's children, and runs the real `node::merge`.
+
+| Run (alone, 15 GB machine) | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| one harness for every height (`local_merge_keeps_the_node_condition`, since split in two) | out of memory | 57 s | 13.6 GB |
+| `local_merge_of_leaves_keeps_the_node_condition` (`height == 0`) | out of memory | 61 s | 13.6 GB |
+| the same with `--no-array-field-sensitivity` | out of memory | 64 s | 13.6 GB |
+| `local_merge_of_internal_nodes_keeps_the_node_condition` (`height > 0`) | not run | | |
+
+All three died in CBMC's post-processing after symbolic execution (about 11 s)
+and SSA conversion (about 12 s), with 243,887 program steps. The cause was not
+isolated; nothing was read from generated code. What differs from the split
+and insert neighbourhoods: three heap nodes and two pools instead of one or
+two nodes and one pool, two edges read at a symbolic index (`child(parent, i)`
+and `i + 1`), and a `free`. `scripts/btree_local.py` lists the two harnesses
+under `OPEN` with this outcome; they are evidence of nothing, their
+assumptions are pinned, and `--open` reruns them. Removal (merge, the steals,
+`remove_leaf`, `shrink_root`) is therefore not started beyond this, and
+whether a smaller neighbourhood (a fixed separator index per harness, the two
+children as one pooled object, a machine with more memory) verifies is open.
 
 #### Draft rule text for a new basis
 

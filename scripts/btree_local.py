@@ -49,8 +49,8 @@ OUT = ROOT / 'target/verification/btree-local'
 
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
-    FACTS: '6f3c7707f097c9ebade7e609fca9e8ead869ce16f4c36bd520bbe6a8b4543866',
-    HARNESSES: '9a3a7567e91102686bdad6e71cb4df9e2094471295bd9dc999c4cf8fa31237c8',
+    FACTS: '288e6c655629251505245e773f98e6e4c6dc62ff637851989961dd707a51e057',
+    HARNESSES: '3025f806ceb75d9fdd4806b901fbca295f3f22863fd4cca2e9941f71b256b50c',
     MODEL: 'c6b1f73d2e591c3e1643b647a55bd514bfca27964577cd0392a253c795221df3',
 }
 
@@ -84,6 +84,17 @@ STATEMENTS = {
         assumes=['height>0&&child_count<=11'], predicate='node_ok', spec='spec_node_ok(*n,internal)',
         refines='node_ok_is_model_node', requires='spec_node_ok(n,internal)', model='abs'),
 }
+# Harnesses that exist and do NOT verify here. They are evidence of nothing;
+# they are listed so that their assumptions stay pinned and their recorded
+# outcome is reported. `--open` reruns them and records the outcome again.
+OPEN = {
+    'merge-leaves': dict(harness='local_merge_of_leaves_keeps_the_node_condition', assumes=['height==0'],
+                         recorded='out-of-memory (13.6 GB peak on a 15 GB machine, CBMC post-processing, 2026-12-08)'),
+    'merge-internal': dict(harness='local_merge_of_internal_nodes_keeps_the_node_condition', assumes=['height>0'],
+                           recorded='not run (the leaf case does not fit; the unsplit harness ran out of memory)'),
+}
+OPEN_HELPER_ASSUMES = {'merge_step': ['0<parent_count&&parent_count<=11&&index<parent_count',
+                                      'left_count<=11&&right_count<=11&&left_count+right_count+1<=11']}
 # Assumptions of the fixture helpers, each the bound of a header word that the
 # node-local condition gives (a child's count is at most eleven).
 HELPER_ASSUMES = {'pooled': ['count<=11']}
@@ -93,7 +104,7 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('node.rs', '', 'fn splitpoint(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['ins_keeps_valid', 'insert_root_keeps_valid', 'split_refines', 'insert_refines', 'node_ok_is_model_node']
-MINIMUM_VERIFIED = 20
+MINIMUM_VERIFIED = 21
 
 
 def strip(text):
@@ -182,6 +193,10 @@ def check(root=ROOT, pins=None, statements=None):
         assert strip(block(source, head)) == BODIES[row['kernel']], ('product kernel body changed', name)
         rows.append(dict(statement=name, harness=PREFIX + row['harness'], kernel=head, predicate=row['predicate'],
                          refines=row['refines']))
+    for name, row in {**OPEN, **{key: dict(harness=key, assumes=value) for key, value in OPEN_HELPER_ASSUMES.items()}}.items():
+        body = strip(item(harnesses, 'fn ' + row['harness'] + '('))
+        assert macro_arguments(body, 'kani::assume') == row['assumes'], ('open harness assumptions changed', name)
+        seen += len(row['assumes'])
     assert len(macro_arguments(strip(harnesses), 'kani::assume')) == seen, 'unlisted assumption in the harness file'
     for key in PROJECTED:
         file, anchor, head = key
@@ -190,7 +205,7 @@ def check(root=ROOT, pins=None, statements=None):
     for theorem in THEOREMS:
         assert 'prooffn' + theorem + '(' in model, ('model theorem missing', theorem)
     assert 'assume(' not in model and 'external_body' not in model and 'admit(' not in model, 'model has an unproved step'
-    return dict(statements=rows, projected=[' '.join(key) for key in PROJECTED], theorems=THEOREMS,
+    return dict(statements=rows, open={name: row['recorded'] for name, row in OPEN.items()}, projected=[' '.join(key) for key in PROJECTED], theorems=THEOREMS,
                 pins={name: digest(texts[name]) for name in pins})
 
 
@@ -294,6 +309,18 @@ def run_kani(out=OUT):
     return rows
 
 
+def run_open(out=OUT):
+    """Rerun the harnesses that do not verify; the outcome is recorded, never required."""
+    out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for name, row in OPEN.items():
+        code, log, seconds, peak = measured(kani_command(ROOT / 'Cargo.toml', row['harness']), out / (name + '.kani.log'))
+        outcome = ('pass' if code == 0 and 'VERIFICATION:- SUCCESSFUL' in log else
+                   'out-of-memory' if 'out of memory' in log else 'fail')
+        rows.append(dict(statement=name, outcome=outcome, seconds=seconds, peak_child_rss_mb=peak))
+    return rows
+
+
 def verus_binary():
     sys.path.insert(0, str(ROOT / 'scripts'))
     from verify_direct_verus import executable
@@ -393,6 +420,7 @@ def main():
     parser.add_argument('--kani', action='store_true', help='run each node-local harness alone')
     parser.add_argument('--verus', action='store_true', help='run the tree model')
     parser.add_argument('--controls', action='store_true', help='run the deliberate defects of the selected parts')
+    parser.add_argument('--open', action='store_true', help='rerun the harnesses listed as not verifying')
     parser.add_argument('--pins', action='store_true', help='print the current digests and exit')
     args = parser.parse_args()
     if args.pins:
@@ -410,6 +438,8 @@ def main():
     if args.controls and (args.kani or args.verus):
         report['solver_controls'] = solver_controls(kani=args.kani, verus=args.verus)
         failures += [row for row in report['solver_controls'] if not row['detected']]
+    if args.open:
+        report['open_runs'] = run_open()
     report['status'] = 'fail' if failures else 'pass'
     report['complete'] = bool(args.kani and args.verus and args.controls and not failures)
     report['basis'] = 'none: the rule text awaits the owner (docs/premise-proofs.md, Unit 3)'

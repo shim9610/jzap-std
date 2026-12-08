@@ -45,6 +45,23 @@ pub open spec fn spec_split_post(old: Node, left: Node, right: Node, mid: usize,
             && spec_kids_moved(old, mid + 1, right, 0, 11 - mid))
         && spec_node_ok(left, internal) && spec_node_ok(right, internal)
 }
+/// `node::merge(parent, i, height, policy)`: `op`, `ol`, `or` are the parent
+/// and the two children at separator `i` before; `np` and `nl` the parent and
+/// the left child after (the right node is freed). `internal` is the kind of
+/// the children.
+pub open spec fn spec_merge_post(op: Node, ol: Node, or: Node, np: Node, nl: Node, i: usize, internal: bool) -> bool {
+    ol.count + or.count + 1 <= 11 && 0 < op.count <= 11 && i < op.count
+        && op.kids[i as int] == ol.id && op.kids[i + 1] == or.id
+        && nl.id == ol.id && nl.count == ol.count + or.count + 1
+        && (internal ==> spec_kids_moved(ol, 0, nl, 0, ol.count + 1)
+            && spec_kids_moved(or, 0, nl, ol.count + 1, or.count + 1))
+        && spec_node_ok(nl, internal)
+        && np.count == op.count - 1 && spec_same_header(op, np)
+        && spec_kids_moved(op, 0, np, 0, i as int)
+        && np.kids[i as int] == ol.id && np.kid_count[i as int] == nl.count
+        && spec_kids_moved(op, i + 2, np, i + 1, op.count - 1 - i)
+        && spec_node_ok(np, true)
+}
 pub open spec fn spec_insert_post(old: Node, new: Node, i: usize, right: usize, right_count: usize, internal: bool) -> bool {
     old.count < 11 && i <= old.count && new.count == old.count + 1
         && spec_same_header(old, new)
@@ -160,4 +177,46 @@ pub fn insert_post(
         return false;
     }
     node_ok(new, internal)
+}
+
+/// `node::merge(parent, i, height, policy)`; see `spec_merge_post`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_merge_post(*op, *ol, *or, *np, *nl, i, internal),))]
+pub fn merge_post(
+    op: &Node,
+    ol: &Node,
+    or: &Node,
+    np: &Node,
+    nl: &Node,
+    i: usize,
+    internal: bool,
+) -> bool {
+    if !(ol.count <= 11 && or.count <= 11 && ol.count + or.count + 1 <= 11) {
+        return false;
+    }
+    if !(0 < op.count && op.count <= 11 && i < op.count) {
+        return false;
+    }
+    if !(op.kids[i] == ol.id && op.kids[i + 1] == or.id) {
+        return false;
+    }
+    if !(nl.id == ol.id && nl.count == ol.count + or.count + 1) {
+        return false;
+    }
+    if internal
+        && !(kids_moved(ol, 0, nl, 0, ol.count + 1)
+            && kids_moved(or, 0, nl, ol.count + 1, or.count + 1))
+    {
+        return false;
+    }
+    if !node_ok(nl, internal) {
+        return false;
+    }
+    if !(np.count == op.count - 1 && same_header(op, np)) {
+        return false;
+    }
+    if !(kids_moved(op, 0, np, 0, i) && np.kids[i] == ol.id && np.kid_count[i] == nl.count) {
+        return false;
+    }
+    kids_moved(op, i + 2, np, i + 1, op.count - 1 - i) && node_ok(np, true)
 }

@@ -2118,6 +2118,9 @@ class BTreeLocalTests(unittest.TestCase):
         report = btree_local.check(ROOT)
         self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link'])
         self.assertEqual(report['pins'], btree_local.PINS)
+        self.assertEqual(sorted(report['open']), ['merge-internal', 'merge-leaves'])
+        self.assertTrue(all('out-of-memory' in text or 'not run' in text for text in report['open'].values()))
+        self.assertFalse(set(btree_local.OPEN) & set(btree_local.STATEMENTS))
         controls = btree_local.text_controls(ROOT)
         self.assertEqual([row['name'] for row in controls],
                          ['statement-file-changed', 'harness-assertion-dropped', 'harness-assumption-added',

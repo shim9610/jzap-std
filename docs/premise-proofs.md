@@ -8789,3 +8789,19 @@ each case assumes only its case values beside the pinned assumptions, and a
 missing case is refused by a control. The case list is generated, not written
 by hand, and the checker compares it with the generated range. Pooling the
 children with a weaker frame stays not admitted.
+
+#### NEON lane values and the `Send`/`Sync` rows (owner decisions of 2026-12-08)
+
+- **NEON, approved.** The rows `hash_neon_mask_octet` and
+  `hash_neon_nibble_pair` (2 rows) may be `trust-boundary` under the item "the
+  compiler, `core` and `alloc` behave as documented": the lane values are the
+  documented results of the NEON comparison intrinsics. The `neon_mask` and
+  `neon_nibbles` call arguments are pinned.
+- **`unsafe impl Send`/`Sync` rows, direction.** These rows are bound to
+  contracts that do not speak about them (for the hash table, the default
+  `hash_layout_ranges`). The owner wants them rebound to a contract that
+  states their real premise, and a way to close them found. Rebinding is a
+  correction of the classification and proceeds. The basis that closes them is
+  new: it is designed once for every unit that has such rows, drafted with its
+  rule text, pins and controls, and reported to the owner; no row gets it
+  before the owner confirms the text.

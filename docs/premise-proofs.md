@@ -11258,3 +11258,40 @@ pointer taken from another guard or another source, a use of the guard after
 the `forget`; each must be refused. A new inline site is not covered and
 fails the check. Condition 3 (initialization for the two cyclic constructors)
 is unchanged. Question B (`from_raw` sources) is still open.
+
+#### Merge of the Vec and Box local premises: coordinator verification (2026-12-08)
+
+`claude/i16-vec-box-local` at `674a408` was merged in `0e0d415` (labelled
+WIP). The coordinator reconciled two semantic clashes with the VecDeque unit
+in that commit (no conflict marker): the Vec discharge constants of
+`local_acceptance.py` renamed `_VEC_RESIZE` and `_VEC_PUSH`; the new
+exact-local check of `split()` skips the VecDeque kernel rows, which are
+discharged by their callers through the pinned call tables;
+`FOUNDATION_CONTROLS` 199 and the `check_instantiated` count 79 recounted on
+the merged tree. No file under `src/` outside the proof modules changed.
+
+Run by the coordinator on `0e0d415`, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/test_verify.py` | 113 tests OK |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass |
+| `python3 scripts/verify_source.py --group vec-cursors --group vec-layout-growth --group owner-metadata --mutations` | pass; 66 controls detected |
+| `python3 scripts/verify_source.py --group deque-closure --mutations` | pass; 29 controls detected |
+
+A first run of the `verify_source.py` step with all four groups together was
+stopped by the coordinator's two-hour job limit before it finished; it is not
+counted. The two runs above replace it.
+
+Not run: `scripts/source_certificate.py`, the other `verify_source.py`
+groups, `cargo test`, clippy, Miri.
+
+Recount: `instantiated-kani` 39 to 117, `instantiated-kani+local` 118 to 129,
+`trust-boundary` 25 to 31, `premise-stated-not-proved` 694 to 599 (95 rows).
+Reported to the owner as applied by the unit beyond the record's wording: the
+two `Vec<u8>` suffix-guard rows of `try_write_fmt`, which decision 3 keeps
+stated, are rebound to the stated contract `extend_operation`; they stay
+stated.

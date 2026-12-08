@@ -389,3 +389,7 @@ fn actual_owned_cyclic_publication_and_failure_refund() {
     assert_eq!(budget.occupied(), 0);
     assert_eq!(budget.reserved(), 0);
 }
+
+// Issue #16 unit 6: the credit closure harnesses for Rc (scripts/credit_closure.py).
+#[path = "credit_proofs.rs"]
+mod credit;

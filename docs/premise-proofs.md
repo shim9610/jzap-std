@@ -710,8 +710,11 @@ above and is not a basis for any contract.
 A contract whose every row rests only on one of these items has the basis
 `trust-boundary` (approved on 2026-11-26), recorded in `premise_status.py`
 (`TRUST_BOUNDARY_ITEMS` is this list; `TRUST_BOUNDARY` maps a contract to one
-item). One contract has it: `string_raw_parts_caller` (unit 9, item "public unsafe caller"), checked by
-`premise_status.check_trusted`.
+item). Four contracts have it, checked by `premise_status.check_trusted`:
+`string_raw_parts_caller` (unit 9, item "public unsafe caller"),
+`shared_raw_increment_caller` and `shared_raw_decrement_caller` (unit 6, the
+same item) and `shared_non_null_caller` (unit 6, item "the compiler, `core` and
+`alloc` behave as documented": a `NonNull` is not null).
 
 ## Supplementary evidence
 
@@ -754,7 +757,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
-| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Question 2 (`Allocation` as an owner: the payload and extent rows) is not decided |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -8423,6 +8426,590 @@ previous subsection.
 
 No Box/Vec credit row is stated now.
 
+## Unit 6: Shared ownership (Rc, Arc, Weak)
+
+Branch `claude/i16-shared`, started from `336ef86` on 2026-12-08. This section
+is the design of the unit under the approved bases. Its result: the approved
+bases, exactly as defined, close none of the 121 stated rows by an owner
+closure. Two rows are exactly the promise of a public unsafe caller
+(`trust-boundary`, below). No product file changed.
+
+### The stated rows
+
+From `shared_bindings.check()` on this tree (187 bindings): 137 rows are bound
+to a stated shared contract, 121 of them under `src/shared.rs` and
+`src/shared/` and 16 under `src/budget*` (`OwnedBudget`,
+`OwnedConcurrentBudget`, `MemoryBudget::limit`). The 121 rows by the premise
+each needs at its site:
+
+| Group | Rows | Contracts (rows) | Premise at the site |
+| --- | ---: | --- | --- |
+| L: a handle that exists on entry | 44 | `shared_header_caller` 22, `shared_value_caller` 7, `shared_source_retirement` 5, `shared_release_caller` 3, `shared_payload_extent` 3, `shared_last_strong` 1, `shared_typed_transfer` 1, `shared_bytes_copy_caller` 1, `shared_prefix_driver` 1 | the handle holds a strong or weak credit, so the control block is allocated and its header initialized; for a strong handle the payload is initialized and the strong word is at least 1 |
+| K: the counter kernels of `src/shared/count.rs` | 25 | `shared_count_credit` 15, `shared_release_caller` 2, `shared_cyclic_publish` 2, `shared_source_retirement` 2, `shared_buffered_clone_caller` 2, `shared_last_weak` 1, `shared_release_credit` 1 | the word the method loads is the word of a block in the phase its caller holds a credit for (`old >= 1` at a release, `shared_valid` with `phase == 1` at a strong clone, `bytes <= isize::MAX` at a retirement) |
+| F: constructor functions that hold a fresh `Allocation` | 17 | `shared_header_caller` 10, `shared_slice_copy_caller` 3, `shared_value_caller` 2, `shared_bytes_copy_caller` 1, `shared_payload_extent` 1 | the pointer is the one `Allocation::new` got from `storage::allocate` for `allocation_layout::<C, P>(value)`, and `Layout::extend` placed the payload inside it |
+| V: bodies of crate-private unsafe functions (`control`, `clone_into`, `control_from_value`) | 13 | `shared_header_caller` 5, `shared_bytes_copy_caller` 3, `shared_value_caller` 2, `shared_prefix_driver` 2, `shared_pointer_frame` 1 | the argument of the library caller (group F or L) |
+| M: macros that expand at user sites (`rc_unsize`, `arc_unsize`, the weak and pin forms, `downcast`) | 11 | `shared_header_caller` 4, `shared_payload_extent` 4, `shared_typed_transfer` 3 | the credit moved through `into_raw` inside the expansion, and the compiler's unsizing coercion |
+| A: `Allocation::new`, `data`, `drop` | 3 | `shared_value_caller` 2, `shared_data_caller` 1 | as F, for the allocation guard itself |
+| C: the cyclic constructors | 3 | `shared_value_caller` 2, `shared_header_caller` 1 | the construction weak credit keeps the forgotten allocation alive |
+| I: the two `assume_init` | 3 | `shared_typed_transfer` 2, `shared_header_caller` 1 | the credit from `into_raw` in the same function, and the caller's promise that the payload is initialized |
+| U: `try_increment_strong_count`, `decrement_strong_count` | 2 | `shared_header_caller` 1, `shared_typed_transfer` 1 | the caller's promise only |
+
+The 16 rows under `src/budget*` are `shared_typed_transfer` 12,
+`shared_count_credit` 2 and `shared_layout_extent` 2: forwarding bodies that
+reach the ledger through `Rc::as_ref`, `Rc::try_clone` and `Rc::try_new` (and
+the `Arc` forms). Their premise is that of groups L and F. (The two
+`shared_release_credit` rows under `src/budget*` are `direct-source` already.)
+
+### The invariant of a live control block
+
+In the words of `tools/memory-proof/shared.verus.rs`, the invariant is
+`shared_valid(strong, weak, phase, MAX_COUNT)` together with `raw_valid(h)` of
+the header storage. `strong` and `weak` are not machine words there: they are
+ghost credits, the numbers of live handles. Against the product words of an
+`Rc` block (`LocalCount`):
+
+| Phase | Strong word | Weak word | Storage |
+| --- | --- | --- | --- |
+| 0, constructing (cyclic) | 0, or `retired_state(layout.size())` under a metered policy | number of `Weak` handles, the construction weak included | allocated, header initialized, payload not |
+| 1, live | number of `Strong` handles, in `1..=MAX_COUNT` | number of `Weak` handles plus the implicit one | allocated, header and payload initialized |
+| 2, payload destruction | 0, then `retired_state(bytes)` under a metered policy | number of `Weak` handles plus the implicit one held by `WeakRelease` | allocated, header initialized |
+| 3, retired | as left by phase 2 | number of `Weak` handles | allocated while the weak word is not 0 |
+
+For `Arc` (`AtomicCount`) the strong word also carries the rejected
+reservations of `buffered_clone_strong` that are not yet rolled back, and the
+weak word the `RETIRED` flag and the transient `LOCK` of `unique`.
+
+So the invariant is a relation between a block and the set of all handles
+that point to it. It is not a predicate over the fields of one value. A
+predicate over one handle (`1 <= strong word <= MAX_COUNT`, `weak word >= 1`)
+is not preserved by the writers: `Strong::drop` on one of two handles keeps it
+for the other only if the word counted both.
+
+### Constructors and writers of the header words
+
+Every function body of the shared files is pinned as compacted text by
+`shared_bindings.PHASES`; the list below is read from it.
+
+| Kind | Sites |
+| --- | --- |
+| Header constructor | the one `Control { strong, weak, policy, data: () }` literal, in `Allocation::new` |
+| Counter writers (`LocalCount`) | `increment` (through `clone_strong`, `clone_weak`, `upgrade`), `release` (and `release_weak`), `take_last`, `publish`, `retire` |
+| Counter writers (`AtomicCount`) | `buffered_clone_strong`, `increment`, `clone_weak`, `upgrade`, `release`, `release_weak`, `take_last`, `publish`, `retire`, `unique` |
+| Calls of the writers | `clone_strong`: `Strong::try_clone`. `clone_weak`: `Strong::try_downgrade`, `Weak::try_clone`. `upgrade`: `Weak::try_upgrade`, `Strong::try_increment_strong_count`. `release`: `Strong::drop`, `Strong::into_inner`. `release_weak`: `WeakRelease::drop`. `take_last`: `Strong::try_unwrap`, `Strong::try_make_mut`. `publish`: the two cyclic constructors. `retire` (through the free `retire`): `try_unwrap`, `into_inner`, `drop_slow`, `try_make_mut`. `unique`: `get_mut`, `try_into_pin`, `try_make_mut` |
+| Policy word | `ManuallyDrop::take` in `Allocation::drop` and `WeakRelease::drop` |
+| Handles created | `Strong` literals in `Allocation::finish`, the two cyclic constructors, `try_clone`, `try_upgrade`, `from_raw`; `Weak` literals in `new` (empty), the two cyclic constructors, `try_downgrade`, `try_clone`, `from_raw` |
+| Handles retired without `Drop` | `into_raw` (both types), `try_unwrap`, `into_inner`, `mem::forget` of the allocation guard and of the construction weak, the store `this.ptr = ptr` and the replacement `*this = a.finish(ptr)` in `try_make_mut` |
+| Public unsafe entries | `Strong::from_raw`, `Weak::from_raw`, `try_increment_strong_count`, `decrement_strong_count`, the two `assume_init`, `into_pin_unchecked`, `into_inner_unchecked`; the macros of group M |
+
+### Why the approved bases do not close the groups
+
+| Basis | Needed by | Why it does not apply as defined |
+| --- | --- | --- |
+| `instantiated-kani` (and rules A, B, C on top of it) | L, K, C, I, and the 16 budget rows | The basis needs an owner invariant that each harness assumes on entry and an inductive closure over the owner's writers, pinned by the scanner (`scripts/owner_closure.py`: a struct, its words as fields, literals, assignments and lends). The invariant here is the count relation above. Its induction is over the sites that create and retire handles, with the counter word changing by the same amount; that is the argument of `pinned-ownership-induction`, which the rule limits to the charge-ownership premise of the four credit contracts of unit 2 |
+| `instantiated-kani` with `Allocation<C, P>` as the owner | A, F, V | `Allocation` is a struct with one literal and no writer, so its sites fit the scanner. Three points are outside the definition: (1) the rule lists a zero-sized element for whole methods and sized elements for pointer-free capacity paths, and every `Allocation` method reads or writes the header through the pointer at a layout that is never zero-sized (whole methods on stubbed storage are rule E, approved for `Vec<u8>` only and not applied); (2) `check_instantiated` requires every row in a function of the owner generic in its element type, and the rows of F and V are in `Strong` constructors and in `control`/`clone_into`; (3) the local facts at the rows of F and V (the payload type's layout is the `value` passed to `Allocation::new`; a source slice is apart from the new allocation) sit at calls of `core` functions (`ptr::write`, `copy_nonoverlapping`, `NonNull::new_unchecked`), and rule A discharges a local fact only at a product callee replaced by a precondition stub or by a verified maintained caller of the product function |
+| `instantiated-kani@method` | K | Admits the four `LedgerCell` methods and the two `budget` methods of `src/budget/owned.rs`, by name |
+| `relaxed-projection` | the `AtomicCount` rows of K | Exactly and only the location `ConcurrentMemoryBudget::used` behind `LedgerAtomic` |
+| `trust-boundary` | M, I | The premise is not one item: the credit comes from an `into_raw` call inside the expansion or the function (library code), and only the rest is the caller's promise or the compiler's coercion |
+| `trust-boundary` | U | Applies: each of the two rows is inside a public unsafe fn and its premise is that function's documented caller contract. See "Group U" below |
+
+Twelve rows of `shared_header_caller` are a `NonNull::new_unchecked` of a
+pointer that was just read out of a `NonNull` and cast (`control` for `[T]`,
+`str`, `CStr` and the native shapes, `uninit_slice`, the slice `assume_init`,
+`into_slice`, `into_bytes`, the four unsizing macros). The maintained contract
+asks `raw_valid(h)` of them; what they need is that a `NonNull` is not null.
+That is a `core` fact, but rule C admits `core-semantics` conjuncts only for a
+safe slice beside an owner invariant, and the contract-level `trust-boundary`
+check is written for a public unsafe fn. They stay stated.
+
+### Probes (disposable copy, not committed)
+
+Kani 0.68.0, CBMC 6.11.0, on a copy of `336ef86` with three harnesses appended
+to `src/shared/proofs.rs`; `Rc<u64>`, `Unmetered`:
+
+| Probe | Result |
+| --- | --- |
+| a live block with arbitrary words `1..=MAX_COUNT`; `try_clone` and `try_downgrade` change exactly one word by one or refuse at `MAX_COUNT` with no change | verified, 1.0 s |
+| the same block; `drop` of the handle: `strong - 1`; at 1 with other weak owners the word is 0 and the weak word falls by one; at 1 and 1 the block is freed | verified, 0.8 s, 3 of 3 covers |
+| `Allocation::<LocalCount, Unmetered>::new` over every valid value `Layout` on Kani's allocator, then the guard dropped: the fields equal `allocation_layout(value)` and the payload fits behind the offset | verified, 1.8 s, 1 of 1 cover |
+
+They show that per-transition harnesses over every counter word are feasible
+at an `Rc` instantiation. They are not evidence for any row: no basis admits
+them, and the fixture writes the two words itself.
+
+### Decisions for the owner
+
+1. **Credit induction for handles (groups L, C, the `LocalCount` rows of K,
+   the `Rc` rows under `src/budget*`; about 65 rows at `Rc`).** Approve a basis
+   for "a live handle holds one credit of its block", in the manner of
+   `pinned-ownership-induction`: the sites that create or retire a `Strong` or
+   `Weak` and the calls of the counter writers pinned by the scanner, each
+   mapped to an actual-Rust Kani harness that runs the real function from a
+   block with arbitrary words and shows the word moved by exactly the handles
+   created or retired; trusted: move semantics and at-most-once `Drop`. This
+   would be a new checker beside `scripts/charge_closure.py`, a `cfg(kani)`
+   harness file under `src/shared/`, a rule text here and its wiring in
+   `premise_status.py`. Without it these rows stay stated.
+2. **`Allocation` as an owner (groups A, F, V; 33 rows).** Approve the three
+   points of the table above: sized whole-method harnesses on Kani's allocator
+   model, rows in functions that hold the guard, and Kani's own pointer checks
+   of the real constructor as the discharge at a `core` callee.
+3. **Arc.** Either a trusted fact for the two `AtomicCount` words in the
+   manner of `relaxed-projection`, or the Arc rows of K (14) stay stated with
+   the Loom and reduced-count evidence they have today.
+4. **Rows of K that hold for every word** (`load`, `new`, `initial_weak`,
+   `live_count`, `external_weaks`, `take_last`, `unique`, `publish` of both
+   counters and `observed_live_word`; 17 rows).
+   They are bound to `shared_count_credit` and `shared_cyclic_publish`, whose
+   `requires` they do not need. Rebinding them to contracts without a
+   `requires`, or admitting them to `instantiated-kani@method`, is a rule
+   change and was not done.
+5. **The twelve `NonNull` rows.** Whether "a `NonNull` is not null" may be
+   bound as `core-semantics`.
+
+### Group U: the two public unsafe count functions as `trust-boundary`
+
+Applied on 2026-12-08 on the precedent of `string_raw_parts_caller` (unit 9).
+No file under `src/` changed (`git diff 336ef86 -- src` is empty), so no
+machine-code comparison applies.
+
+| Row | Function (`src/shared.rs`, `impl Strong<T, C, P>`) | Documented caller contract |
+| --- | --- | --- |
+| `unsafe { counts(ptr) }` | `pub unsafe fn try_increment_strong_count(ptr)` | "ptr names a live allocation of this exact type with an existing strong credit" |
+| `unsafe { Self::from_raw(ptr) }` | `pub unsafe fn decrement_strong_count(ptr)` | "ptr owns one live strong credit of this exact type, which is consumed" |
+
+Neither function has a caller inside the library, and each body passes the
+caller's pointer on unchanged. The premise of the row (the header behind `ptr`
+is a live allocation; one strong credit exists for the handle that `from_raw`
+builds) is the caller's promise and nothing else. The rows that follow in the
+same execution (`Counter::upgrade`, and `Strong::drop` of the rebuilt handle)
+are other rows, of groups K and L, and stay stated.
+
+**Contracts** (`tools/memory-proof/shared.verus.rs`). The two rows were bound
+to `shared_header_caller` and `shared_typed_transfer`. They are now bound to
+their own maintained callers, whose `requires` is one spec:
+
+```
+spec fn shared_raw_credit_contract(h:RawStorage,strong:usize)->bool {
+    raw_valid(h) && strong>=1
+}
+fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)
+    requires shared_raw_credit_contract(h,strong),
+    ensures doc_non_null_new_unchecked(address),strong>=1,
+{
+    representation_caller(h)
+}
+```
+
+`shared_raw_decrement_caller` has the same text under its own name.
+`shared_bindings.RAW_COUNT` routes the two blocks by function name, and
+`shared_bindings.CALLERS` lists the product call each caller must contain.
+`premise_status.TRUST_BOUNDARY` maps both contracts to `public-unsafe-caller`.
+
+**Check and pins** (`premise_status.check_trusted`, `TRUST_TEXT`). As for the
+String contract: the maintained `requires` is exactly the one conjunct, the
+spec equals its pinned text, the pinned `pub unsafe fn` signature occurs once,
+and every row of the contract is in that function of `Strong` in
+`src/shared.rs`. Two optional pins were added to the check for these entries;
+they refuse more, and the String entry does not use them:
+
+- `safety`: the function's whole `# Safety` section with its signature line,
+  as source text;
+- `body`: the whole function with whitespace removed.
+
+**Controls.** Each of the following is refused by the unit test
+`test_shared_raw_count_rows_are_exactly_the_public_unsafe_caller_contract`:
+a second conjunct, a conjunct placed before the item, and the item replaced by
+`raw_valid(h)`; a changed spec; either function made `pub(crate)`; a weaker
+`# Safety` text; a body that derives another pointer (`ptr.cast()`); a row in
+`from_raw`, in the other count function, in another file or in `Weak`; an item
+outside the fixed list. An unverified contract is `unproved`, and the three
+contracts the rows came from stay stated. Three Verus controls in
+`verify_shared.py --mutations`, each detected: the `requires` removed from
+either caller (456 verified, 1 error each) and `raw_valid(h)` removed from the
+spec (455 verified, 2 errors); the model itself is 457 verified, 0 errors.
+
+**Checks** (this tree, one at a time; Rust 1.95.0, Verus 0.2026.11.02, z3
+4.16.0, Kani 0.68.0, CBMC 6.11.0):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_shared.py` | PASS, 187 shared bindings, model 457 verified and 0 errors | 36 s |
+| `python3 scripts/verify_shared.py --mutations` | **did not complete**: the model, the 15 Verus controls (the 3 new ones among them) and 12 of the 13 compiled controls were detected; the last compiled control, `budget-compare`, raised `ValueError: source mutation anchor ... 0` | 4 min 10 s |
+| `bash scripts/verify.sh --area shared --check models --check kani` | PASS: `verify_shared.py`; Kani 20 of 20 `shared::proofs` and 2 of 2 `budget::concurrent::proofs` | 1 min 28 s |
+| `python3 scripts/test_verify.py` | 99 tests OK (98 and the new one) | 2 min 29 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks, 187 shared bindings | 14 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 3 min 2 s |
+
+The `budget-compare` anchor of `scripts/verify_shared.py`
+(`.compare_exchange(used, next, Ordering::Relaxed, Ordering::Relaxed)` in
+`src/budget/concurrent.rs`) does not occur in that file at `336ef86` either:
+the call moved into `src/budget/concurrent/ledger_atomic.rs` with the
+`LedgerAtomic` wrapper. The control belongs to the budget ledger (unit 2) and
+was not changed here; it is reported to the coordinator. Until it is fixed,
+`verify_shared.py --mutations` cannot pass on any tree, and the certificate
+stage `shared` runs that command.
+
+A first quick `verify.sh` run failed at `format` because the fresh container's
+1.95.0 toolchain had no `rustfmt` component; after installing `rustfmt` and
+`clippy` the run above passed. Not run: `scripts/source_certificate.py` (the
+full campaign), Loom, Miri, `verify_owner_protocol.py` (no file it hashes for
+the foundation areas changed except `scripts/shared_bindings.py` and
+`scripts/premise_status.py`), `owner_closure.py --controls` (no owner, wrapper
+or harness was added).
+
+**Row counts for the unit** (dispositions of the shared bindings under
+`src/shared.rs` and `src/shared/`, computed with `premise_status.disposition`
+from the bindings of `336ef86` and of this tree and the verified functions of
+the `verify_shared.py` run above):
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| solver-and-source-connected | 13 | 13 |
+| `trust-boundary` | 0 | 2 |
+| premise-stated-not-proved | 121 | 119 |
+| total | 134 | 134 |
+
+By the same two rows the certificate's stated count would go from 853 to 851
+and `trust-boundary` from 5 to 7; the certificate was not run. The 16 stated
+rows under `src/budget*` are unchanged.
+
+**Rows left stated** (119): groups L (44), K (25), F (17), V (13), M (11),
+A (3), C (3) and I (3), each for the reason in "Why the approved bases do not
+close the groups" above.
+
+### Pinned credit induction for Rc (owner decision 1 of 2026-12-08): closure built, no row assigned
+
+The owner approved question 1 on 2026-12-08; the record is the subsection
+"Unit 6 decisions (owner, 2026-12-08)" on `claude/busy-turing-9o50cg`
+(`773804b`). This step builds the closure the decision describes. It assigns
+the basis to no row yet: two points the decision does not settle are put to the
+owner below, and the status of every row is unchanged.
+
+The only files under `src/` that changed are `cfg(kani)` proof files:
+`src/shared/credit_proofs.rs` (new) and four lines of `src/shared/proofs.rs`
+that include it (`git diff 336ef86 --stat -- src`). No machine-code comparison
+applies.
+
+**Rule text (draft, for the "Rule" section when rows are assigned).**
+
+> **`pinned-credit-induction`.** The premise it covers is "a live `Strong` or
+> `Weak` handle of an `Rc` holds one credit of its block": while the handle
+> exists the block is not deallocated and its header is initialized, the strong
+> word is at least 1 while a `Strong` handle exists, and the weak word is at
+> least 1 while a `Weak` handle or a strong credit exists. It is reported under
+> its own name and is never merged into `pinned-ownership-induction`, any form
+> of `instantiated-kani` or any other basis. It is not a solver proof. The
+> checker `scripts/credit_closure.py` establishes:
+>
+> 1. *Inventory.* From the scanner (`state_sites`, `unsafe_sites`) over the
+>    non-proof shared files: every literal of a header word, every literal of
+>    a `Strong` or `Weak` (`ptr` field), every assignment to a handle or its
+>    pointer, every `mem::forget`, every `Cell::set` of `LocalCount`, every
+>    borrow of the header policy, and, counted in the scanner's body rows, every
+>    call of a counter writer, of `ManuallyDrop::new(this)`, of `from_raw`, of
+>    `retire`, `drop_slow`, `WeakRelease` and `Allocation::new`; the `from_raw`
+>    blocks of the macros. The inventory must equal the pinned table (a site
+>    without an entry, an entry without a site and a changed count are refused).
+> 2. *Harnesses.* Every site's function is mapped to actual-Rust Kani harnesses
+>    of `src/shared/credit_proofs.rs` at `C = LocalCount` that run the real
+>    function. A block that exists on entry has arbitrary words of its phase,
+>    assumed only in three pinned fixture helpers (live: `1..=MAX_COUNT` both;
+>    a held weak: weak `2..=MAX_COUNT`; retired: strong 0, weak
+>    `1..=MAX_COUNT`). Each harness asserts that the two words move by exactly
+>    the handles created or retired, or do not move on a refusal. The checker
+>    pins every item of the proof file by sha256, refuses an assumption outside
+>    the helpers and `kani::any_where`, requires the first harness of a site to
+>    contain the call of its function, and the run requires every harness
+>    verified with every cover satisfied.
+> 3. *Closure.* `closed` when every harness of every site is verified.
+> 4. *Trusted:* move semantics and at-most-once `Drop` (compiler item); Kani's
+>    own boundary. The instantiations are listed with the rows: `Rc<u64>`,
+>    `Rc<[u64]>` of length 2, `Rc<str>`, `Rc<dyn Any>`, `Unmetered` and, for
+>    retirement, `Budget::Limited`. Arc is not covered.
+
+**Inventory** (`python3 scripts/credit_closure.py`): 90 site keys (91 occurrences; the
+header literal calls `C::new` twice).
+
+| Disposition | Sites | What |
+| --- | ---: | --- |
+| `harness` | 84 | 53 calls, 10 handle literals (the empty `Weak::new` and `Allocation::finish` among them), 7 `mem::forget`, 5 `Cell::set`, 3 macro blocks (`rc_unsize`, `rc_weak_unsize`, `downcast`), 2 header words, 2 handle assignments (`try_make_mut`), 2 policy borrows |
+| `trust` | 2 | the literals of `pub unsafe fn Strong::from_raw` and `Weak::from_raw`: the credit is the caller's promise, and the clause of each `# Safety` section is pinned on the source |
+| `arc` | 2 | the `from_raw` blocks of `arc_unsize` and `arc_weak_unsize` |
+| `other` | 2 | in `WeakRelease::drop`: `alloc::boxed::Box::from_raw` (the deallocation) and `Accounting::release` (the ledger) |
+
+**Harnesses** (`shared::proofs::credit::`, Kani 0.68.0, CBMC 6.11.0; 15 of 15
+verified, 23 of 23 covers satisfied, 28 s of solver time in total):
+
+| Harness | Runs | Asserts |
+| --- | --- | --- |
+| `credit_allocation_new_writes_the_given_words` | `Allocation::new` for every `strong` argument, `Unmetered` and `Budget::Limited`; the guard dropped | words `(strong, 1)`; `(retired_state(size), 1)` for a metered `strong == 0`; ledger back at 0 |
+| `credit_sized_constructors_start_with_one_strong_credit` | `try_new`, `try_new_in`, `try_new_with_in` (accepted and refused), `try_new_uninit`, `try_new_zeroed`, `assume_init`, `try_clone_payload_with`, `try_from_ref` | each new block `(1, 1)`; the source block unchanged |
+| `credit_slice_constructors_start_with_one_strong_credit` | `try_from_slice`, `try_copy_from_slice`, the uninit and zeroed slices, slice `assume_init`, `try_init_slice_in` | `(1, 1)` |
+| `credit_converting_constructors_start_with_one_strong_credit` | `try_from_array`, `try_into_array` (accepted and refused), `into_slice`, `try_from_str`, `into_bytes`, `try_from_box_with` | `(1, 1)` across each typed transfer |
+| `credit_vector_constructors_start_with_one_strong_credit` | `try_from_vec_in`, `try_from_std_vec` | `(1, 1)` |
+| `credit_clone_and_downgrade_add_one_credit` | `try_clone`, `try_downgrade`, then the drop of the new handle | one word plus one, or a refusal at `MAX_COUNT` with no change; the drop restores it |
+| `credit_drop_releases_one_strong_credit` | `Strong::drop` | `strong - 1`; at 1 the weak word falls by one; at `(1, 1)` the block is freed |
+| `credit_metered_drop_retires_the_strong_word` | the same under `Budget::Limited`, then the last weak credit | the strong word is `retired_state(bytes)`; the last weak refunds exactly `bytes` |
+| `credit_unwrap_takes_only_the_last_strong_credit` | `try_unwrap`, `into_inner` | the value only at `strong == 1`; else the handle returned unchanged, or `strong - 1` |
+| `credit_raw_pointer_keeps_the_credit` | `into_raw`, `try_increment_strong_count`, `decrement_strong_count`, `from_raw` | words unchanged by the raw round trip; one credit added and released |
+| `credit_weak_of_a_live_block` | `try_upgrade`, `Weak::try_clone`, `into_raw`, `from_raw`, `Weak::drop` | one word by one or refused; drop gives `weak - 1` |
+| `credit_weak_of_a_retired_block` | the same on a retired block, and the empty handle | upgrade is `None` with no change; the last weak frees |
+| `credit_cyclic_constructors_publish_one_strong_credit` | `try_new_cyclic`, `try_init_cyclic_in`, with a callback that may keep a weak clone and may refuse | `(0, 1)` inside the callback and no upgrade; `(1, 1 + kept)` after publication; a refusal leaves only the kept weak |
+| `credit_make_mut_moves_exactly_one_strong_credit` | `try_make_mut` | unique: unchanged; moved: new block `(1, 1)`, old `(0, weak - 1)`; cloned: new `(1, 1)`, old `(strong - 1, weak)` |
+| `credit_unsizing_and_downcast_keep_the_credit` | `rc_unsize!`, `rc_weak_unsize!`, `downcast` (refused and accepted), `pin_rc_unsize!` | words unchanged |
+
+**Controls.** Refused by `credit_closure.py --controls` (16): a new handle
+literal; a handle retired by a new `mem::forget`; a counter writer call added; a
+`Cell::set` added; a handle pointer assigned; a writer call removed; a harness
+with an added `kani::assume`; a fixture helper with a wider assumption; a
+harness assertion removed; the credit clause removed from `Strong::from_raw`;
+an entry without a site; a changed site count; a function disposition without
+a site; a harness that does not run its site's function; a trust disposition
+outside the two constructors; a closure reported closed with any one harness
+not verified. Detected by Kani (`--kani-controls`, 8), each a failed assertion
+of the named harness in `credit_proofs.rs`:
+
+| Control | Product defect (in a disposable copy) | Harness |
+| --- | --- | --- |
+| `credit-clone-without-increment` | `try_clone` without `clone_strong` | clone and downgrade |
+| `credit-downgrade-without-increment` | `try_downgrade` without `clone_weak` | clone and downgrade |
+| `credit-header-two-weak` | the header literal with a weak word of 2 | allocation |
+| `credit-release-two` | `LocalCount::release` subtracts 2 | drop |
+| `credit-take-last-keeps-the-word` | `take_last` stores 1 | unwrap |
+| `credit-make-mut-keeps-the-implicit-weak` | `try_make_mut` without `drop(WeakRelease(old))` | make_mut |
+| `credit-publish-two` | `LocalCount::publish` stores 2 | cyclic |
+| `credit-upgrade-of-a-retired-block` | `LocalCount::increment` admits a word of 0 | retired weak |
+
+**Wiring.** `scripts/verify_shared.py` runs `credit_closure.check` on every
+run, its Kani job expects the 20 model harnesses and the 15 credit harnesses
+(35), and its summary lists them. `scripts/test_verify.py` has
+`test_credit_closure_pins_every_rc_handle_and_counter_site`.
+`scripts/premise_status.py` is not changed: no disposition is added until a
+row can have it.
+
+**Checks** (this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | 90 sites; 15 harnesses verified, 23 covers; 16 controls refused; 8 Kani controls detected; state `closed+trust` | 1 min 27 s |
+| `python3 scripts/verify_shared.py --kani` | PASS: 187 bindings, model 457 verified and 0 errors, Kani 35 of 35, 2 of 2 budget, 6 of 6 reduced-count | 2 min 21 s |
+| `python3 scripts/test_verify.py` | 100 tests OK | 2 min 30 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 2 min 46 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | 14 s |
+
+Not run: `verify_shared.py --mutations` (it stops at `budget-compare`, see
+"Group U"), `scripts/source_certificate.py`, Loom, Miri.
+
+**Why no row is assigned yet: two questions for the owner.**
+
+6. *Public unsafe handle entries.* The closure is `closed+trust`: it rests on
+   the two `from_raw` literals, whose credit is the caller's promise. Decision
+   1 trusts move semantics and at-most-once `Drop` only. In
+   `pinned-ownership-induction` such rows needed the separate basis
+   `pinned-ownership-induction+trust` (owner rule of 2026-12-01). May the rows
+   be reported as `pinned-credit-induction+trust` under the same condition
+   (the credit clause pinned in the `# Safety` text)? Every function that
+   takes an existing handle can meet a handle built by `from_raw`, so without
+   this no such row can have the basis.
+7. *Rows generic in the counter.* 24 of the 32 candidate rows are in functions
+   generic in `C` (`Strong<T, C, P>`, `Weak<T, C, P>`, the free `counts`); one
+   row is the Rc code and the Arc code. Decision 1 says Arc is not covered. May
+   such a row have the basis with the instantiation `C = LocalCount` listed (as
+   an `instantiated-kani` row lists `T = ()`), or does it stay stated until Arc
+   is covered? Only the rows that are Rc code alone would then move (the two
+   `LocalCount` release bodies and the six `OwnedBudget` forwarding rows).
+
+**Candidate rows once both are answered** (premise is the credit and the
+header storage only; counted from the bindings of this tree):
+
+| Rows | Contract | Where |
+| ---: | --- | --- |
+| 19 | `shared_header_caller` | header access through a handle that exists on entry: `counts`, `data`, the ten `Strong` and `Weak` methods of `src/shared.rs` that call them or read the policy, the publication of `try_init_cyclic_in`, `try_into_pin`, `into_slice`, `into_bytes`, `try_init_slice_in` and the two handle rows of `try_make_mut` |
+| 5 | `shared_release_caller` | `Strong::drop`, `Strong::into_inner`, `WeakRelease::drop`, `LocalCount::release`, `LocalCount::release_weak` |
+| 1 | `shared_last_strong` | `Strong::drop` calling `drop_slow` |
+| 1 | `shared_typed_transfer` | `Pinned::as_ref` |
+| 6 | `shared_typed_transfer` | the `OwnedBudget` forwarding bodies under `src/budget/owned.rs` |
+
+Not candidates, and why: the payload rows of group L (`shared_value_caller`,
+`shared_bytes_copy_caller`, `shared_payload_extent`, `shared_prefix_driver`)
+also need the payload's place inside the allocation, which is question 2;
+`shared_source_retirement` also needs `Layout::for_value(..).size() <=
+isize::MAX`; the `shared_count_credit` rows carry `strong < maximum`, which no
+caller establishes (question 4); the fresh-allocation rows inside
+`try_clone_payload_with` and `try_make_mut` are group F.
+
+### Applied by precedent (owner's precedent rule of 2026-12-08)
+
+The record is "Precedent rule (owner decision of 2026-12-08)" on
+`claude/busy-turing-9o50cg` (`480229a`). It applies questions 4, 5, 6 and 7 and
+keeps the two rows of group U. Questions 2 (`Allocation` as an owner) and 3
+(Arc) are not decided, and nothing was done on them. No product file changed:
+under `src/` only the `cfg(kani)` proof files of the previous subsection
+differ from `336ef86`.
+
+| Item | Rows | New disposition | Precedent | Instantiation |
+| --- | ---: | --- | --- | --- |
+| Question 6 and 7: rows whose premise is the credit and the header storage | 32 | `pinned-credit-induction+trust` | `pinned-ownership-induction+trust` (owner rule of 2026-12-01) for the `from_raw` promise; `instantiated-kani` listing `T = ()` for the rows generic in `C` | 24 rows: `C = LocalCount` (Rc), Arc not covered; 8 rows: Rc code only. Harness payloads `u64`, `[u64]` of length 2, `str`, `dyn Any`; `Unmetered` and `Budget::Limited` |
+| Question 4: `LocalCount` bodies that hold for every word | 8 | solver-and-source-connected (`no-premise`) | the no-premise contracts (`empty_owner`, `shared_increment_caller`) | every `usize` word (Verus) |
+| Question 5: bare `NonNull::new_unchecked` of a pointer read from a `NonNull` | 8 | `trust-boundary`, item `core-semantics` | the owner's rule that a Rust guarantee is not blocked | none (a type guarantee) |
+| Group U: the two public unsafe count functions | 2 | `trust-boundary`, item `public-unsafe-caller` | `string_raw_parts_caller` (2026-11-29) | none |
+
+**Questions 6 and 7.** `premise_status.py` has the dispositions
+`pinned-credit-induction` and `pinned-credit-induction+trust` (named bases,
+counted separately). `credit_basis` grants a row the `+trust` form only when
+all of the following hold: the row is in `credit_closure.ROWS` under one of the
+contracts listed for its function (and, in `try_make_mut`, is one of the two
+pinned blocks); the marker `credit-closure:checked` is in the verified set
+(the certificate adds it after `credit_closure.check` and `check_rows` pass on
+the source, which includes the pinned `# Safety` clause of both `from_raw`
+functions); all 15 harnesses and all 8 Kani product-defect controls are in the
+verified set. The plain form is never granted while the closure rests on the
+two `from_raw` literals. `check_rows` refuses an entry without a bound row and
+pins that `OwnedBudget` holds an `Rc`.
+
+**Question 4.** Four maintained functions without a `requires`
+(`tools/memory-proof/shared.verus.rs`): `shared_count_read_caller` (`load`,
+`new`, `initial_weak`, `live_count`, `external_weaks`),
+`shared_take_last_caller`, `shared_unique_caller`, `shared_publish_caller`.
+Each restates the pinned `LocalCount` body over an arbitrary word and states
+what it returns. They are restatements: the connection to the product body is
+the text pin of `shared_bindings.PHASES`, as for every maintained caller.
+`shared_bindings.TOTAL_KERNELS` routes the 8 bodies;
+`premise_status.check_total_kernels` refuses a `requires` on any of the four
+and a row outside a `LocalCount` method of that name. A first form of this
+step (`3b6358c`) also routed the 9 `AtomicCount` bodies of the same names and
+`observed_live_word`; after the owner's decision on question 3 they are back
+on their stated contracts, and the model of `observed_live_word` was removed.
+
+**Question 5.** One contract, `shared_non_null_caller`, whose `requires` is the
+one spec `shared_non_null_source(address)` (`address != 0`).
+`shared_bindings.NON_NULL_ROWS` pins the 8 blocks, each with the statement
+directly before it that reads the operand out of a `NonNull`
+(`NonNull::slice_from_raw_parts`, `Self::into_raw(this)`, or `__ptr.as_ptr()`
+of the `NonNull` the weak macros map over). `check_trusted` requires exactly
+that adjacency on the source, a block that is `NonNull::new_unchecked` and has
+no `from_raw`, and every bound row in the table. Of the 12 rows named in the
+design, 4 are not bound here because their block also calls `from_raw`:
+`into_slice` and `into_bytes` have the credit basis above; the blocks of
+`rc_unsize` and `arc_unsize` stay stated (the first is a user-site expansion
+whose credit row was not put in `ROWS`, the second is Arc).
+
+**Rows moved** (old contract, new contract, site, function, new disposition;
+every old disposition is premise-stated-not-proved):
+
+| Old contract | New contract | Site | Function | New disposition | Instantiation |
+| --- | --- | --- | --- | --- | --- |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:131` | `counts` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:140` | `data` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:306` | `Strong<T,C,P>::try_init_cyclic_in` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:318` | `Strong<T,C,P>::try_unwrap` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:364` | `Strong<T,C,P>::as_ptr` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:369` | `Strong<T,C,P>::allocation_policy` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:373` | `Strong<T,C,P>::strong_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:378` | `Strong<T,C,P>::weak_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:405` | `Strong<T,C,P>::get_mut` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:479` | `Weak<T,C,P>::try_upgrade` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:501` | `Weak<T,C,P>::strong_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:509` | `Weak<T,C,P>::weak_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:516` | `Weak<T,C,P>::as_ptr` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/convert.rs:146` | `Strong<[T;N],C,P>::into_slice` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/convert.rs:164` | `Strong<str,C,P>::into_bytes` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/pinned.rs:32` | `Strong<T,C,P>::try_into_pin` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/value.rs:112` | `Strong<T,C,P>::try_make_mut` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/value.rs:128` | `Strong<T,C,P>::try_make_mut` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/value.rs:220` | `Strong<[T],C,P>::try_init_slice_in` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_last_strong` | `shared_last_strong` | `src/shared.rs:463` | `Strong<T,C,P>::drop` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared.rs:158` | `WeakRelease<T,C,P>::drop` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared.rs:334` | `Strong<T,C,P>::into_inner` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared.rs:459` | `Strong<T,C,P>::drop` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared/count.rs:162` | `LocalCount::release_weak` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_release_caller` | `shared_release_caller` | `src/shared/count.rs:183` | `LocalCount::release` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:27` | `OwnedBudget::ledger` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:31` | `OwnedBudget::limit` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:35` | `OwnedBudget::occupied` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:42` | `OwnedBudget::reserved` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:49` | `OwnedBudget::available` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:76` | `OwnedBudget::budget` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/shared/pinned.rs:49` | `Pinned<T,C,P>::as_ref` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:146` | `LocalCount::initial_weak` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:150` | `LocalCount::live_count` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:155` | `LocalCount::external_weaks` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:166` | `LocalCount::new` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:170` | `LocalCount::load` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_take_last_caller` | `src/shared/count.rs:190` | `LocalCount::take_last` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_unique_caller` | `src/shared/count.rs:206` | `LocalCount::unique` | `solver-and-source-connected` |  |
+| `shared_cyclic_publish` | `shared_publish_caller` | `src/shared/count.rs:198` | `LocalCount::publish` | `solver-and-source-connected` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/unsize.rs:33` | `rc_weak_unsize` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/unsize.rs:47` | `arc_weak_unsize` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:41` | `[T]::control` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:51` | `str::control` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:197` | `Strong<[T],C,P>::uninit_slice` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:317` | `Strong<[MaybeUninit<T>],C,P>::assume_init` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:408` | `core::ffi::CStr::control` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:445` | `native_shape` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_raw_increment_caller` | `src/shared.rs:430` | `Strong<T,C,P>::try_increment_strong_count` | `trust-boundary` |  |
+| `shared_typed_transfer` | `shared_raw_decrement_caller` | `src/shared.rs:440` | `Strong<T,C,P>::decrement_strong_count` | `trust-boundary` |  |
+
+**Controls added in this step.** Unit test
+`test_unit6_rows_applied_by_precedent_keep_their_pins`: a total-kernel row in
+another method, file, type or of another kind; a `requires` added to a total
+kernel; the `NonNull` contract with a second conjunct or a changed spec; a
+`NonNull` row in another function, file or with another block; a statement
+inserted between the `NonNull` read and its block; either trust contract under
+the other item; a credit row without the checked closure, without any one
+harness, or without any one product-defect control (stated); the payload,
+retirement and Arc rows stay stated; the two fresh-allocation header rows of
+`try_make_mut` stay stated beside its two credit rows; a `ROWS` entry without
+a bound row. Verus (`verify_shared.py --mutations`), each 464 verified and 1
+error against 465 and 0 for the model: `live_count` returning any word; word 0
+classified live; `take_last` of any word; `unique` ignoring the weak word;
+`publish` storing 2; the `NonNull` caller without its `requires`; the
+`NonNull` spec true for every address (word 0 classified live went with the
+removed model).
+
+**Checks** (this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | 90 site keys, 32 rows; 15 of 15 harnesses, 23 of 23 covers; 16 controls refused; 8 Kani controls detected; `closed+trust` | 1 min 37 s |
+| `python3 scripts/verify_shared.py --kani` | PASS: 187 bindings, model 465 verified and 0 errors, Kani 35 of 35 (and the 15 credit harnesses again by exact name with their covers), 2 of 2 budget, 6 of 6 reduced-count | 3 min 11 s |
+| `python3 scripts/verify_shared.py --mutations` | **did not complete**, as before: 22 of 22 Verus controls detected (7 new), 12 of 13 compiled controls, then the stale `budget-compare` anchor | 5 min 5 s |
+| `python3 scripts/test_verify.py` | 101 tests OK (first run: 1 failure, an existing test that lists every disposition name; the two new names were added to it) | 2 min 37 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 3 min 11 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | 14 s |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri, `verify_owner_protocol.py`.
+`source_certificate.py` gained the lines that add `credit-closure:checked` and
+the detected Kani controls of the shared summary to its verified set; they
+were not executed here.
+
+**Counts.** Unit rows (shared bindings under `src/shared.rs` and
+`src/shared/`, `premise_status.disposition` on the bindings of `336ef86` and
+of this tree, verified set from the `verify_shared.py --kani` summary and the
+`credit_closure.py` run above):
+
+| Disposition | `336ef86` | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 13 | 21 |
+| `trust-boundary` | 0 | 10 |
+| `pinned-credit-induction+trust` | 0 | 26 |
+| premise-stated-not-proved | 121 | 77 |
+| total | 134 | 134 |
+
+Under `src/budget*`, 6 of the 16 stated rows moved to
+`pinned-credit-induction+trust` (the `OwnedBudget` forwarding bodies); 10 stay
+stated. By the same 50 rows, and counting this unit only, the certificate
+would read: stated down by 50, `trust-boundary` up by 10,
+`pinned-credit-induction+trust` 0 to 32, solver-and-source-connected up by 8.
+The certificate was not run, and the merged VecDeque unit changes the same
+totals independently.
+
+**Rows left stated in the unit (77)**: the payload and extent rows that need
+question 2 (groups A, F and V, the payload rows of L, the two fresh header rows
+of `try_make_mut` and `try_clone_payload_with`); the 7 `shared_source_retirement`
+rows; the 14 `AtomicCount` bodies of K (question 3, below) and `LocalCount::retire`;
+the macro rows of group M except the two weak `NonNull` blocks; the three
+`assume_init` rows less the slice `NonNull` block.
 #### Unit 3 direction: local induction with a checked extension (owner decision of 2026-12-08)
 
 Unit 3 (B-tree) stopped at its design: the tree invariant does not close under
@@ -8693,6 +9280,248 @@ reported it. The control now mutates the same call at its present text (the
 first argument of `self.used.compare_exchange` in `reserve`: `used` becomes
 `next`). Run alone on a copy: the mutated source compiles and the
 phase/argument binding refuses it.
+
+The full `python3 scripts/verify_shared.py --mutations` was then run on the
+tree of `9065ae2`: exit 0, every control detected, including
+`budget-compare` (187 bindings; without `--kani`).
+
+#### Vec and Box local premises: applied by precedent (2026-12-08)
+
+The unit's questions are in its section on the branch
+`claude/i16-vec-box-local`. Under the precedent rule above:
+
+| Item | Applied | Precedent |
+| --- | --- | --- |
+| Question 2: a Vec contract whose `requires` is exactly the Vec invariant plus `call_requires` of its callbacks (`initialized_operation`, `complete_splice`, and `retained_loop`, `dedup_loop` after they are restated to the full invariant; rows outside `Vec<T, P, L>` are split off and stay stated) | may be `instantiated-kani` | the rule text "exactly the owner invariant (plus `call_requires`)" and `buffer_collect` (unit 1, step 9) |
+| The literal of the `pub unsafe fn Vec::from_raw_parts` (`raw_parts_owner`, 6 rows) | `trust-boundary`, item `public-unsafe-caller`, with the `# Safety` clause pinned | `string_raw_parts_caller` (2026-11-29) |
+
+Not decided, not applied: question 1 (a contract over two Vec owners) and
+question 3 (a row bound to a `kani:` harness contract as `instantiated-kani`).
+
+#### Merge of the VecDeque local premises: coordinator verification (2026-12-08)
+
+The unit branch `claude/i16-deque-local` at `003a63c` was merged in `fd9c513`
+(labelled WIP). Run by the coordinator on the merged tree, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass, complete |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/test_verify.py` | 99 tests OK |
+| `python3 scripts/charge_closure.py --controls` | pass; 20 scanner, 5 group closure and 7 trust row controls refused |
+| certificate recount (local, as in the earlier subsections; the fresh `vec-deque` summary, the other summaries reused) | below |
+
+Not run on the merged tree: `scripts/source_certificate.py`, `cargo test`,
+clippy, Miri (the merge changed no Rust file).
+
+| Disposition | Before the merge | After |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 125 | 131 |
+| `instantiated-kani+local` | 39 | 79 |
+| `premise-stated-not-proved` | 853 | 807 |
+| total | 1,197 | 1,197 |
+
+The unit's guard-modelling entry callers (rule A with no local fact) were
+accepted under the precedent rule: the precedent is `heap_sorted_caller`
+(unit 7).
+
+#### Unit 3: exhaustive case split of a local step (coordinator, reported to the owner, 2026-12-08)
+
+The merge neighbourhood ran out of memory in one Kani harness (unit 3's
+follow-up report). Splitting that local step into one harness per value of a
+bounded word (the separator index, `0..=10`) covers the same inputs as the one
+harness, so it is not a height bound and not a weaker statement. It is
+admitted as a form of the local step under these conditions, and reported to
+the owner as applied:
+
+- the case word and its full range are stated in the statement file, and the
+  connection check refuses a case list that is not exactly that range;
+- each case harness assumes only its case value beside the pinned assumptions
+  of the unsplit harness, and has its covers satisfied;
+- a deliberate-defect control shows that a missing case is refused.
+
+Not admitted without an owner decision: pooling the two children into one
+object with a weaker frame (the unit's option b), and leaving removal out of
+the basis (option d). The remaining insert work (model theorems for the
+`commit_insert` row premises, projecting the other callers of `node::insert`)
+proceeds; no row changes its disposition before the owner confirms the rule
+text.
+
+#### Two trust items approved (owner decisions of 2026-12-08)
+
+- **VecDeque, `try_from_std_in` (1 row, the unit's question 4): approved.**
+  The row `deque_raw_parts_caller` may be `trust-boundary` under the item
+  "a value handed over by `std`": the pointer, length and capacity are the
+  words `std::collections::VecDeque` returns. The function text is pinned, in
+  the pattern of the other trust-boundary rows.
+- **Hash table, entropy source (7 rows, the unit's question 4): approved.**
+  The fixed trust list gets the item "the operating system and C library calls
+  of the entropy source behave as documented". The 7 rows of
+  `src/collections/hash_map` entropy code are rebound from
+  `hash_layout_ranges` to a contract of their own with exactly that item, with
+  the call texts pinned and a deliberate-defect control.
+
+Each unit adds the item to the "Trust boundary" section and to
+`premise_status.TRUST_BOUNDARY_ITEMS` with these words, and reports the rows
+moved.
+
+#### Unit 3: the exhaustive case split may use more than one bounded word (coordinator, reported to the owner, 2026-12-08)
+
+A merge harness with the separator index fixed still ran out of memory (unit
+3's report at `6403739`). The admitted form "exhaustive case split of a local
+step" may split over several bounded words together (here the separator index
+and the two occupancies), under the same three conditions: the words and
+their full joint range are stated in the statement file and checked exactly,
+each case assumes only its case values beside the pinned assumptions, and a
+missing case is refused by a control. The case list is generated, not written
+by hand, and the checker compares it with the generated range. Pooling the
+children with a weaker frame stays not admitted.
+
+#### NEON lane values and the `Send`/`Sync` rows (owner decisions of 2026-12-08)
+
+- **NEON, approved.** The rows `hash_neon_mask_octet` and
+  `hash_neon_nibble_pair` (2 rows) may be `trust-boundary` under the item "the
+  compiler, `core` and `alloc` behave as documented": the lane values are the
+  documented results of the NEON comparison intrinsics. The `neon_mask` and
+  `neon_nibbles` call arguments are pinned.
+- **`unsafe impl Send`/`Sync` rows, direction.** These rows are bound to
+  contracts that do not speak about them (for the hash table, the default
+  `hash_layout_ranges`). The owner wants them rebound to a contract that
+  states their real premise, and a way to close them found. Rebinding is a
+  correction of the classification and proceeds. The basis that closes them is
+  new: it is designed once for every unit that has such rows, drafted with its
+  rule text, pins and controls, and reported to the owner; no row gets it
+  before the owner confirms the text.
+
+#### `Allocation` as an owner, and contracts over two Vec owners (owner decisions of 2026-12-08)
+
+- **Unit 6, question 2: approved.** `Allocation<C, P>` may be an
+  `instantiated-kani` owner (with rule A local facts where needed) for the
+  fresh-allocation rows of the shared constructors (the unit's groups A, F and
+  V, 33 rows), with the three widenings the unit named, each limited to this
+  owner:
+  1. whole-method harnesses at sized payload types with pointer access (not
+     only zero-sized whole methods and pointer-free sized capacity paths);
+  2. rows outside a function of the owner, in the shared constructor that
+     holds the fresh `Allocation`;
+  3. local facts discharged at `core` callees (`ptr::write`,
+     `copy_nonoverlapping`), not only at product callees.
+
+  The instantiations are listed on every row, and each widening has its pins
+  and a deliberate-defect control. The unit reports the rows moved; a row that
+  needs anything beyond these three stays stated.
+- **Vec, question 1: approved.** `instantiated-kani` may accept a contract
+  whose maintained `requires` is the Vec invariant of two owners
+  (`owner_valid(a, size), owner_valid(b, size)`): the invariant text is
+  compared once per listed owner word, and every row is still in
+  `Vec<T, P, L>` (`append_owner`, `exchanged_owners`, 9 rows).
+
+#### Rows bound to a Kani harness contract (owner decision of 2026-12-08)
+
+**Vec, question 3: approved as proposed.** A row bound to an actual-Rust Kani
+harness contract (`kani:...`) may be `instantiated-kani` when
+`scripts/owner_closure.py` finds that harness admissible: its owner comes only
+from a pinned fixture helper (an arbitrary owner under the closed invariant),
+it has no other assumption, it is registered in a certificate group, and the
+row is in a function of the owner. `scripts/premise_status.py` gets this
+acceptance path beside the Verus `requires` path, with a deliberate-defect
+control for each condition. The two harnesses of `src/vec/cursor_proofs.rs`
+are restated to take their owner from `closure_owner` (12 rows; the two
+`Vec<u8>` suffix-guard rows and the two staging rows in a free function stay
+stated). The same path is open to the `kani:` rows of other units (unit 10)
+under the same conditions; a harness that starts from a concrete scenario does
+not qualify.
+
+### Unit 6 after the owner's decision on question 3, on the merged tree
+
+Records: "Unit 6, question 3: Arc counter rows stay stated" (`dd2aa00`) and
+the coordinator's merge of the VecDeque unit and the repaired `budget-compare`
+control (`e339fbf`, `61b437a`). `origin/claude/busy-turing-9o50cg` at `61b437a`
+is merged into this branch; the two conflicts (`docs/premise-proofs.md`,
+`scripts/premise_status.py`) were append against append and both sides are
+kept. The check tables of the two subsections above are of `db56365` and
+`3b6358c`; the one below is of the merged tree.
+
+**Correction.** The 9 `AtomicCount` bodies that `3b6358c` had put on the
+contracts without a `requires` are back on their stated contracts
+(`shared_bindings.maintained_caller` routes `LocalCount` only;
+`check_total_kernels` refuses an `AtomicCount` row). 50 rows are moved against
+`336ef86`, not 59: 32 `pinned-credit-induction+trust`, 8 solver-and-source-connected
+(no-premise), 10 `trust-boundary`. The row table under "Applied by precedent"
+is regenerated from this tree.
+
+**The 14 stated `AtomicCount` rows and their evidence.** No disposition
+depends on this evidence, and none of it is a proof over every interleaving.
+Loom was not rerun in this session; the two Kani groups were (in
+`verify_shared.py --kani`, below).
+
+| Rows (`src/shared/count.rs`, `AtomicCount`) | Contract | Evidence that exists, and what it covers |
+| --- | --- | --- |
+| `new`, `load`, `initial_weak`, `live_count`, `external_weaks`, `take_last`, `unique`, `observed_live_word` (8) | `shared_count_credit` | Kani, every word, one thread: `atomic_core_orderings_are_valid_for_all_counts` (`unique`, `publish`, the orderings core accepts), `temporary_high_count_reports_refusal_without_resurrection_or_death` (`observed_live_word` through `upgrade` and `live_count` on a word above `MAX_COUNT`), `atomic_admission_and_release_sequential_projection`. Loom, at most 3 threads, counts reduced to 7: `uniqueness_against_downgrade_and_release`, `upgrade_against_final_release`, `concurrent_into_inner_has_one_winner`, `saturated_live_arc_upgrade_must_not_report_dead` |
+| `publish` (1) | `shared_cyclic_publish` | Kani: `atomic_publication_and_retirement_distinguish_all_valid_layouts` (every layout size, one thread). Loom: `cyclic_initialization_publication`, `metered_cyclic_initialization_publishes_flag_and_payload_in_order`, `metered_cyclic_failure_keeps_escaped_weaks_dead_until_refund` |
+| `buffered_clone_strong`, `clone_strong` (2) | `shared_buffered_clone_caller` | Verus: the guard test of the maintained caller for every word under its stated bound. Kani: `buffered_increment_rolls_back_exactly_its_own_credit` (every live and pending count under the stated bound), `linux_native_activation_bound_fits_strong_headroom` (the platform bound as an assumption), reduced-count `reduced_model_guard_matches_every_bounded_raw_reservation`. Loom: `simultaneous_rejected_clones_preserve_every_existing_owner`, `cloned_strong_and_weak_release_once` |
+| `release` (1) | `shared_release_credit` | Kani: `atomic_admission_and_release_sequential_projection`. Loom: `last_release_acquires_previous_owner_writes`, `cloned_strong_and_weak_release_once` |
+| `release_weak` (1) | `shared_last_weak` | Kani: `flagged_weak_clone_release_preserves_layout_and_lock_separation` (every credit count, with and without the flag, one thread). Loom: `weak_created_by_another_strong_owner_survives_final_retirement`, `retired_flag_and_weak_clone_race_refund_the_same_domain_once` |
+| `retire` (1) | `shared_source_retirement` | Kani: `retirement_preserves_every_valid_weak_credit`, `retired_word_preserves_every_valid_allocation_size`. Loom: the two tests of `release_weak` |
+
+The three `AtomicCount` rows that were solver-and-source-connected before this
+unit (`increment`, `upgrade`, `clone_weak`: their maintained callers run the
+product kernel on an arbitrary word) are unchanged.
+
+**Checks on the merged tree** (one at a time; Rust 1.95.0, Verus 0.2026.11.02,
+z3 4.16.0, Kani 0.68.0, CBMC 6.11.0):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | 90 site keys, 32 rows; 15 of 15 harnesses, 23 of 23 covers; 16 controls refused; 8 Kani controls detected; `closed+trust` | 86 s |
+| `python3 scripts/verify_shared.py --kani` | PASS: 187 bindings, model 462 verified and 0 errors, Kani 35 of 35, 2 of 2 budget, 6 of 6 reduced-count | 165 s |
+| `python3 scripts/verify_shared.py --mutations` | PASS, exit 0: 34 of 34 controls detected (21 Verus, 6 of them this unit's, each 461 verified and 1 error; 13 compiled, `budget-compare` among them) | 291 s |
+| `python3 scripts/verify_deque.py` (no Kani) | exit 0, "source/kernel checks passed; complete= False" (the Kani part was not requested) | 11 s |
+| `python3 scripts/owner_closure.py --controls` | exit 0; Vec, Buffer, VecDeque, Scratch, BinaryHeap and ScratchBuf closed; every control detected | 96 s |
+| `python3 scripts/test_verify.py` | 102 tests OK | 150 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 164 s |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri, `verify_owner_protocol.py`,
+`verify_deque.py --kani`.
+
+**Unit counts on the merged tree** (shared bindings under `src/shared.rs` and
+`src/shared/`, as before): solver-and-source-connected 13 to 21,
+`trust-boundary` 0 to 10, `pinned-credit-induction+trust` 0 to 26,
+premise-stated-not-proved 121 to 77, total 134. Under `src/budget*`, 6 rows
+are `pinned-credit-induction+trust` and 10 stay stated.
+
+Open: question 2 (`Allocation` as an owner).
+
+#### Merge of unit 6 (Rc credit induction, precedent rows): coordinator verification (2026-12-08)
+
+The unit branch `claude/i16-shared` at `81fb292` was merged in `02ecea3`
+(labelled WIP). Run by the coordinator on the merged tree, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | pass; 90 sites, 32 rows, 16 scanner controls refused, 8 Kani product-defect controls detected |
+| `python3 scripts/verify_shared.py --kani` | pass, 187 bindings |
+| `python3 scripts/verify_shared.py --mutations` | pass |
+| `python3 scripts/test_verify.py` | 102 tests OK |
+| `python3 scripts/charge_closure.py --controls` | pass |
+| `python3 scripts/check_unsafe_inventory.py` | pass |
+| machine code of the five product binaries against `72c1872` | same 691/834/706/645/573, different 0 |
+| certificate recount (local; the fresh `shared` and credit summaries, the other summaries reused) | below |
+
+Not run on the merged tree: `scripts/source_certificate.py`, `cargo test`,
+clippy, Miri, Loom.
+
+| Disposition | Before the merge | After |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 131 | 139 |
+| `trust-boundary` | 5 | 15 |
+| `pinned-credit-induction+trust` | 0 | 32 |
+| `premise-stated-not-proved` | 807 | 757 |
+| total | 1,197 | 1,197 |
+
+The 14 Arc atomic counter rows stay stated (owner decision). The `Allocation`
+owner (question 2, approved) is not in this merge; the unit is still working
+on it.
 
 ## Unit 4, continued: reservation facts and the Drain guard (2026-12-08)
 

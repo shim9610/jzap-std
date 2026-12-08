@@ -131,7 +131,7 @@ class ReplayTests(unittest.TestCase):
         import verify_string
         from premise_status import TRUSTED, check_trusted, disposition
         self.assertEqual(verify_string.CONTRACTS[('src/string/convert.rs', 'from_raw_parts')], ['string_raw_parts_caller'])
-        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller'})
+        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller', 'hash_entropy_caller': 'entropy-source'})
         self.assertEqual(disposition('string_raw_parts_caller', {'string_raw_parts_caller'}), TRUSTED)
         self.assertNotEqual(disposition('string_raw_parts_caller', set()), TRUSTED)
         site = dict(file='src/string/convert.rs', function='from_raw_parts', context='String < P , L >')
@@ -164,6 +164,36 @@ class ReplayTests(unittest.TestCase):
                 check_trusted(tmp)
             convert.write_text(source)
             check_trusted(tmp)
+            # Issue #16 unit 5: the entropy rows are trust-boundary only for the pinned calls.
+            entropy = Path(tmp) / 'src/collections/hash_map/entropy.rs'
+            source = entropy.read_text()
+            for old, new in (('buffer.len(), flags)', 'buffer.len() + 1, flags)'),
+                             ('unsafe { close(fd) };', 'unsafe { close(fd) };\n        unsafe { close(fd) };')):
+                self.assertEqual(source.count(old), 1)
+                entropy.write_text(source.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, 'entropy'):
+                    check_trusted(tmp)
+            entropy.write_text(source)
+            model = Path(tmp) / 'tools/memory-proof/hash-map.verus.rs'
+            text = model.read_text()
+            old = '    requires entropy_source_contract(length, written),\n'
+            self.assertEqual(text.count(old), 1)
+            model.write_text(text.replace(old, '    requires entropy_source_contract(length, written), length > 0,\n'))
+            with self.assertRaisesRegex(AssertionError, 'not exactly its item'):
+                check_trusted(tmp)
+            model.write_text(text.replace('    written <= length\n', '    written <= length + 1\n'))
+            with self.assertRaisesRegex(AssertionError, 'spec changed'):
+                check_trusted(tmp)
+            model.write_text(text)
+            check_trusted(tmp)
+        call = dict(file='src/collections/hash_map/entropy.rs', function='read_urandom', context='', kind='unsafe_block')
+        check_trusted(ROOT, [(call, 'hash_entropy_caller')])
+        self.assertEqual(disposition('hash_entropy_caller', {'hash_entropy_caller'}), TRUSTED)
+        self.assertNotEqual(disposition('hash_entropy_caller', set()), TRUSTED)
+        for other in (dict(call, function='fill_seed'), dict(call, file='src/collections/hash_map/hash.rs'),
+                      dict(call, kind='unsafe_fn'), dict(call, context='RandomState')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned calls'):
+                check_trusted(ROOT, [(other, 'hash_entropy_caller')])
         with self.assertRaisesRegex(AssertionError, 'without a pinned text'):
             check_trusted(ROOT, table={})
         saved = dict(premise_status.TRUST_BOUNDARY)
@@ -733,13 +763,13 @@ class PremiseTests(unittest.TestCase):
                                     check_instantiated, disposition, premise)
         from source_certificate import BPLUS_ANCESTOR, obligation_counts, obligations
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         vec = {'checked_owner_length', 'split_owner', 'shortened_owner', 'owner_to_array',
                'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'}
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect'} | vec)
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'})
-        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller'})
+        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller', 'hash_entropy_caller': 'entropy-source'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
@@ -756,8 +786,9 @@ class PremiseTests(unittest.TestCase):
         for contract in stays:
             self.assertEqual(disposition(contract, verified, closed), STATED_NOT_PROVED)
         # 12 instantiated-kani contracts, 11 instantiated-kani+local heap contracts
-        # and the eight scratch contracts (rules A and C, issue #16 unit 8).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 31)
+        # the eight scratch contracts (rules A and C, issue #16 unit 8) and the 18
+        # VecDeque entry callers (rule A, issue #16 deque local premises).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 49)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -819,7 +850,7 @@ class PremiseTests(unittest.TestCase):
         import local_acceptance
         heap = list(local_acceptance.verify_binary_heap_contracts())
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         self.assertEqual(set(local_acceptance.LEFT), {'heap_peek_caller', 'heap_restore_caller'})
         for contract in heap:
             expected = STATED_NOT_PROVED if contract in local_acceptance.LEFT else INSTANTIATED_LOCAL
@@ -843,7 +874,7 @@ class PremiseTests(unittest.TestCase):
         import local_acceptance as la
         import heap_callers
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         self.assertEqual(set(la.check(ROOT, closed)), set(la.CONTRACTS))
 
         def copy(tmp):
@@ -912,6 +943,130 @@ class PremiseTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'heap files changed|call table changed'):
                 la.check(root, closed)
 
+    def test_deque_entries_refuse_each_unsound_case(self):
+        # Issue #16, deque local premises: the VecDeque entry callers under rule A
+        # (the closed invariant and the pairing only, no local fact).
+        import deque_callers
+        import local_acceptance as la
+        from premise_status import INSTANTIATED_LOCAL, STATED_NOT_PROVED, disposition, premise
+        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
+        entries = set(la.DEQUE_ENTRIES)
+        self.assertEqual(len(entries), 18)
+        self.assertEqual(entries | set(la.DEQUE_LEFT) | {'deque_empty_owner'}, set(deque_callers.SITES.values()))
+        # The constructor caller has no premise; a requires clause on it is refused.
+        self.assertEqual((premise('deque_empty_owner')['basis'], disposition('deque_empty_owner', {'deque_empty_owner'}, closed)),
+                         ('no-premise', 'solver-and-source-connected'))
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            path = Path(tmp) / la.DEQUE_MODEL
+            text = path.read_text()
+            old = '->(out:(usize,usize,usize))\n ensures out.0==0,out.1==0,'
+            self.assertEqual(text.count(old), 1)
+            path.write_text(text.replace(old, '->(out:(usize,usize,usize))\n requires size==0,\n ensures out.0==0,out.1==0,'))
+            with self.assertRaisesRegex(AssertionError, 'no-premise deque caller has a requires clause'):
+                la.check(Path(tmp), closed)
+        accepted = la.check(ROOT, closed)
+        for name in entries:
+            row = la.CONTRACTS[name]
+            self.assertEqual((la.owners(row), row['local'], la.basis(name)), (('VecDeque',), {}, INSTANTIATED_LOCAL))
+            self.assertEqual(la.split(ROOT, name, row), [])
+            self.assertIn('T = ()', accepted[name][0])
+            self.assertEqual(disposition(name, entries, closed), INSTANTIATED_LOCAL)
+            self.assertEqual(disposition(name, set(), closed), 'unproved')
+            for closure in (None, {}, {**closed, 'VecDeque': dict(closed=False)}):
+                with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                    disposition(name, entries, closure)
+        # The callers left stated are not contracts of the rule.
+        for name in la.DEQUE_LEFT:
+            self.assertNotIn(name, la.CONTRACTS)
+            self.assertEqual(premise(name)['status'], 'stated-not-proved')
+            self.assertEqual(disposition(name, set(la.DEQUE_LEFT), closed), STATED_NOT_PROVED)
+        # (1) The owner not closed. Vec closed alone is not enough.
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            la.check(ROOT, {**closed, 'VecDeque': dict(closed=False)})
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+        inv = 'len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),'
+        get = '->(out:Option<usize>)\n requires ' + inv + '\n ensures out.is_some()==(index<len),'
+        # (2) The exact split: a local fact in the requires (the guard result
+        # stated instead of modeled), a missing or weakened owner conjunct, the
+        # raw storage in place of the pairing, a repeated pairing.
+        for new, message in [(inv + 'index<len,', 'undischarged or missing local fact'),
+                             (inv.replace('ring_head(head,cap,size),', ''), 'does not have the owner invariant'),
+                             (inv.replace('len<=cap<=limit', 'len<=cap'), 'does not have the owner invariant'),
+                             (inv.replace('byte_valid(cap,size),', ''), 'does not have the owner invariant'),
+                             (inv.replace('paired_storage(s,cap,size),', 'raw_valid(s),s.cap==cap,'), 'no paired storage'),
+                             (inv + 'paired_storage(s,cap,size),', 'repeats the paired storage')]:
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                path = root / la.DEQUE_MODEL
+                text = path.read_text()
+                self.assertEqual(text.count(get), 1)
+                path.write_text(text.replace(get, get.replace(inv, new)))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check(root, closed)
+        # (3) The pinned definitions: a weaker head conjunct, a lemma with another
+        # premise, a rule B definition that differs from the heap model.
+        for old, new, message in [('    if size==0 || cap==0 { head==0 } else { head<cap }', '    if size==0 || cap==0 { head==0 } else { head<=cap }',
+                                   'deque invariant definition changed'),
+                                  (' ensures raw_valid(s),s.cap==cap,ring(head,len,cap,size==0),\n{\n paired_raw(s,cap,size);',
+                                   ' ensures raw_valid(s),s.cap==cap,ring(head,len,cap,size==0),\n{\n assume(false);',
+                                   'deque invariant definition changed'),
+                                  ('        && if cap==0 || size==0 { s.base==s.align } else { from_allocation(s) }\n}\nproof fn paired_raw',
+                                   '        && if cap==0 || size==0 { true } else { from_allocation(s) }\n}\nproof fn paired_raw',
+                                   'rule B definition differs')]:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                path = root / la.DEQUE_MODEL
+                text = path.read_text()
+                self.assertEqual(text.count(old), 1)
+                path.write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check(root, closed)
+        # The head conjunct is the one of the pinned Kani closure invariant.
+        import owner_closure
+        owner = dict(owner_closure.OWNERS['VecDeque'])
+        owner['invariant'] = (owner['invariant'][0], owner['invariant'][1].replace('owner.head.get()<owner.cap.get()', 'true'))
+        with patch.dict(owner_closure.OWNERS, {'VecDeque': owner}):
+            with self.assertRaisesRegex(AssertionError, 'no longer has the head conjunct'):
+                la.check(ROOT, closed)
+        # (4) Rows: inside the pinned functions only. A Drain row, the unsafe fn
+        # slot, a growth function and another file are refused for the get entry.
+        good = dict(file='src/deque.rs', function='get', context='VecDeque < T , P , L >', expression='unsafe { & * self . slot (index) }')
+        la.check(ROOT, closed, [(good, 'deque_get_entry'), (dict(good, function='get_mut'), 'deque_get_entry')])
+        for site in (dict(good, function='slot'), dict(good, function='try_push_back'), dict(good, file='src/vec.rs'),
+                     dict(file='src/deque/iter.rs', function='next', context="Drain < '_ , T , P , L >", expression='x'),
+                     dict(good, context="Drain < '_ , T , P , L >")):
+            with self.subTest(site=site), self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(site, 'deque_get_entry')])
+        # (5) Bindings: a site bound back to the caller it left, a new bound caller
+        # that is neither an entry nor listed as left, a product body that changed.
+        with patch.dict(deque_callers.SITES, {('deque.rs', 'get', None): 'deque_get_caller'}):
+            with self.assertRaisesRegex(AssertionError, 'deque site not bound to'):
+                la.check(ROOT, closed)
+        with patch.dict(deque_callers.SITES, {('deque.rs', 'grow', None): 'deque_slot_caller'}):
+            with self.assertRaisesRegex(AssertionError, 'deque contract list changed'):
+                la.check(ROOT, closed)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            path = root / 'src/deque.rs'
+            text = path.read_text()
+            old = '    pub fn get(&self, index: usize) -> Result<&T, Error> {\n        if index >= self.len() {'
+            self.assertEqual(text.count(old), 1)
+            path.write_text(text.replace(old, old.replace('>=', '>')))
+            with self.assertRaisesRegex(AssertionError, 'deque files changed'):
+                la.check(root, closed)
+        # A maintained entry that lost its guard no longer has its pinned text.
+        weakened = dict(deque_callers.CALLERS, deque_get_entry=deque_callers.CALLERS['deque_get_entry'] + ['ifindex>len{returnNone;}'])
+        with patch.object(deque_callers, 'CALLERS', weakened), patch('verify_deque.CALLERS', weakened):
+            with self.assertRaisesRegex(AssertionError, 'caller lost a product call'):
+                la.check(ROOT, closed)
+
     def test_trust_rule_refuses_each_unsound_case(self):
         # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the
         # five source conjuncts under core-semantics; the clone caller has none.
@@ -919,7 +1074,7 @@ class PremiseTests(unittest.TestCase):
         import premise_status
         from premise_status import INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, disposition
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
-                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True)}
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         self.assertEqual(la.basis('scratch_buf_copy_caller'), INSTANTIATED_TRUST)
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},

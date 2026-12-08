@@ -122,7 +122,7 @@ def main():
           ('buffer-native-without-bound','src/shared/count.rs','pub const BUFFERED_STRONG: bool = cfg!(any(\n    jzap_small_counts,\n    all(\n        target_os = \"linux\",\n        target_arch = \"x86_64\",\n        target_pointer_width = \"64\"\n    )\n));','pub const BUFFERED_STRONG: bool = true;'),
           ('slice-clone-count','src/shared/value.rs','crate::init::prefix::initialize(ptr, self.len(), &mut initialize)','crate::init::prefix::initialize(ptr, self.len().wrapping_add(1), &mut initialize)'),
           ('slice-init-pointer','src/shared/value.rs','NonNull::new_unchecked(data(owner.ptr).cast::<T>())','NonNull::new_unchecked(data(owner.ptr).cast::<T>().add(1))'),
-          ('budget-compare','src/budget/concurrent.rs','.compare_exchange(used, next, Ordering::Relaxed, Ordering::Relaxed)','.compare_exchange(next, next, Ordering::Relaxed, Ordering::Relaxed)'),
+          ('budget-compare','src/budget/concurrent.rs','match self.used.compare_exchange(\n                used,\n                next,','match self.used.compare_exchange(\n                next,\n                next,'),
         ]
         for name,file,old,new in changes:
             with tempfile.TemporaryDirectory(prefix='shared-source-',dir=OUT)as temporary:

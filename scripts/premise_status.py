@@ -115,6 +115,12 @@ ESTABLISHED = {
             'and the contract states only that these words are zero and that len + growth is the capacity '
             'of the zero mask (the product raw::capacity_for)',
             ['hash_empty_owner']),
+    **_rows('no-premise', 'deque_empty_owner has no requires (tools/memory-proof/deque.verus.rs; checked by '
+            'local_acceptance.check_deque): the constructor words of VecDeque::new and VecDeque::empty '
+            '(head 0, length 0 and the capacity of Capacity::empty through the product kernel '
+            'logical_capacity) satisfy the VecDeque invariant for every limit and element size, as '
+            'empty_owner does for Vec',
+            ['deque_empty_owner']),
     **_rows('no-premise', 'replaced_owner has no requires (tools/memory-proof/operation-closure.verus.rs): '
             'each bound row is `*self = replacement`, the move of one complete safe value into a Box '
             'owner (src/boxed.rs, src/boxed/foreign.rs, src/boxed/slice.rs, src/boxed/string.rs, '
@@ -598,13 +604,17 @@ TRUST_BOUNDARY_ITEMS = {
     'public-unsafe-caller': 'The caller of a public unsafe fn meets its documented contract',
     'std-adoption': 'Values adopted from std satisfy the std invariants',
     'returning-callback': 'User callbacks return and satisfy the stated trait laws',
+    # Owner decision of 2026-12-08 (issue #16 unit 5, question 4).
+    'entropy-source': 'The operating system and C library calls of the entropy source behave as documented',
 }
 # contract -> item of TRUST_BOUNDARY_ITEMS. Considered at step 9 and left
 # stated: raw_parts_owner (its rows are the literal of Vec::from_raw_parts,
 # also reached from library callers in src/deque.rs), adopted_owner (also
 # requires the budget invariant), capacity_bytes (Capacity::from_validated_raw
 # is pub(crate), not a public unsafe contract).
-TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
+TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
+                  # Issue #16 unit 5: the seven unsafe blocks of src/collections/hash_map/entropy.rs.
+                  'hash_entropy_caller': 'entropy-source'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -708,6 +718,14 @@ TRUST_TEXT = {
               'len<=cap&&cap<=limit&&raw_valid(s)&&s.cap==cap&&s.size==1&&s.align==1'),
         file='src/string/convert.rs', impl='String', function='from_raw_parts',
         signature='pubunsafefnfrom_raw_parts(ptr:NonNull<u8>,len:usize,cap:usize,policy:P,limit:L,)->Self{'),
+    # `calls`: the rows are the pinned call blocks of scripts/hash_map_bindings.ENTROPY_CALLS
+    # (free functions of one file) instead of the body of one public unsafe fn.
+    'hash_entropy_caller': dict(
+        model='tools/memory-proof/hash-map.verus.rs',
+        requires=['entropy_source_contract(length,written)'],
+        spec=('spec fn entropy_source_contract(',
+              'specfnentropy_source_contract(length:usize,written:isize)->bool{written<=length'),
+        file='src/collections/hash_map/entropy.rs', calls=True),
 }
 
 
@@ -726,12 +744,23 @@ def check_trusted(root, rows=(), table=None):
         start = text.index(head)
         assert local_acceptance.compact(text[start:text.index('\n}\n', start)]) == expected, \
             ('trust-boundary spec changed', name)
+        if row.get('calls'):
+            import hash_map_bindings
+            assert row['file'] == hash_map_bindings.ENTROPY_FILE
+            hash_map_bindings.entropy_calls(root)
+            continue
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
     for site, contract in rows:
         if contract not in table:
             continue
         row = table[contract]
+        if row.get('calls'):
+            import hash_map_bindings
+            assert site.get('file') == row['file'] and site.get('kind') == 'unsafe_block' \
+                and site.get('function') in hash_map_bindings.ENTROPY_CALLS and not site.get('context', '').strip(), \
+                ('trust-boundary row outside its pinned calls', contract, site)
+            continue
         context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
         assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
             ('trust-boundary row outside its public unsafe fn', contract, site)
@@ -995,15 +1024,22 @@ STATED = {
               f'maintained requires is exactly the Vec invariant (each adds raw_valid storage and local index '
               f'facts) and every row is in a heap function, so instantiated-kani does not apply',
               ['heap_peek_caller', 'heap_restore_caller']),
+    # Issue #16, deque local premises: 18 entry callers are instantiated-kani+local
+    # (scripts/local_acceptance.py, DEQUE_ENTRIES). The callers below keep the
+    # raw_valid/ring form; local_acceptance.DEQUE_LEFT has the reason of each one
+    # that still has rows, and eight have none (deque_contiguous_caller,
+    # deque_normalize_caller, deque_pop_back_caller, deque_pop_front_caller,
+    # deque_remove_caller, deque_rotate_caller, deque_shrink_caller,
+    # deque_slices_caller: reached only through the entry callers).
     **_stated(f'Ring premises (ring(head, len, cap), reservation results, target capacities) are stated; '
               f'{MIGRATION}:2644-2652',
               ['deque_append_caller', 'deque_clone_slice_caller', 'deque_clone_slices_caller',
-               'deque_contiguous_caller', 'deque_copy_ring_caller', 'deque_deallocate_caller',
+               'deque_contiguous_caller', 'deque_copy_ring_caller',
                'deque_drain_drop_caller', 'deque_extend_copy_caller', 'deque_front_caller', 'deque_get_caller',
                'deque_grow_caller', 'deque_insert_caller', 'deque_normalize_caller', 'deque_pop_back_caller',
                'deque_pop_front_caller', 'deque_push_back_caller', 'deque_push_front_caller',
                'deque_raw_parts_caller', 'deque_remove_caller', 'deque_resize_copy_caller',
-               'deque_retain_caller', 'deque_rotate_caller', 'deque_search_caller', 'deque_shrink_caller',
+               'deque_rotate_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
     **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '
               f'Scratch is closed (scripts/owner_closure.py, rule D for the loop store), but the requires also has '
@@ -1057,13 +1093,18 @@ _BORROWED_EVIDENCE = ('scripts/local_acceptance.py: the Scratch invariant len <=
 _SCRATCH_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant (and, for the copy, the storage pairing of rule B), '
                      'closed in scripts/owner_closure.py with ScratchBuf a wrapper of Vec; the maintained callers '
                      'tools/memory-proof/scratch.verus.rs, whole product bodies pinned in scripts/scratch_callers.py')
+_DEQUE_EVIDENCE = ('scripts/local_acceptance.py: the closed VecDeque invariant (len <= cap <= limit, the byte bound and '
+                   'the head conjunct) and the storage pairing of rule B, closed in scripts/owner_closure.py jointly with '
+                   'Vec by actual-Rust Kani harnesses at T = () (the sized head stores are not executed there); the entry '
+                   'callers of tools/memory-proof/deque.verus.rs have no other premise: they model the guards of the '
+                   'whole product bodies pinned in scripts/deque_callers.py and prove the index facts for every word')
 _TRUST_EVIDENCE = (' Rule C (approved 2026-11-29): the source premises of the copy (raw_valid(source), its length, its '
                    'element layout and its disjointness from the destination) are the validity of the borrowed &[T] '
                    'argument, the fixed trust item: ' + TRUST_BOUNDARY_ITEMS['core-semantics'])
 _LOCAL_ROWS = {name: dict(status=_local.basis(name), basis=_local.basis(name), owner=_local.owners(row)[0],
                           owners=_local.owners(row), instantiations=_local.instantiations(row),
                           trust=sorted(set(row.get('trust', {}).values())),
-                          evidence=(_BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
+                          evidence=(_DEQUE_EVIDENCE if row.get('area') == 'deque' else _BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
                           + (_TRUST_EVIDENCE if row.get('trust') else ''))
                for name, row in _local.CONTRACTS.items()}
 _INSTANTIATED_ROWS = {name: dict(status=INSTANTIATED, basis=INSTANTIATED, owner=row['owner'],

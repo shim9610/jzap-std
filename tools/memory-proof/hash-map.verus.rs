@@ -165,6 +165,23 @@ fn hash_empty_owner() -> (out: (usize, usize, usize))
     (mask, 0, 0)
 }
 
+// Trust boundary (owner decision of 2026-12-08): the operating system and C
+// library calls of the entropy source behave as documented. Each call of
+// entropy.rs is given the pointer and the length of one live writable buffer
+// (or a static path, or the descriptor `open` returned), and a call that
+// reports a byte count has written at most `length` bytes. Nothing inside the
+// library can establish this; it is the whole premise of the seven rows.
+spec fn entropy_source_contract(length: usize, written: isize) -> bool {
+    written <= length
+}
+fn hash_entropy_caller(length: usize, written: isize) -> (out: Option<usize>)
+    requires entropy_source_contract(length, written),
+    ensures match out { Some(count) => count <= length, None => written < 0 },
+{
+    // sys_getrandom and read_urandom: `usize::try_from(written)`.
+    if written < 0 { None } else { Some(written as usize) }
+}
+
 // RawTable::allocation: the reconstructed layout equals the admitted one.
 fn hash_allocation_caller(size: usize, alignment: usize, mask: usize)
     requires layout_align(alignment), table_shape(mask),

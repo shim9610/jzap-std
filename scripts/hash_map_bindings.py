@@ -128,6 +128,20 @@ PRODUCT={'empty':['Self{ctrl:NonNull::dangling(),mask:0,len:Checked::new(0),grow
  'clear':['ptr::write_bytes(self.ctrl.as_ptr(),EMPTY,add(self.buckets(),WIDTH));','self.growth=Checked::new(capacity_for(self.mask));'],
  'run':['while!self.pending&&self.index<self.table.buckets(){letbase=self.index;','letindex=add(base,group::first(bits));bits=group::clear_first(bits);','self.index=add(base,WIDTH);','letindex=self.index;self.index=add(index,1);'],
  'rehash':['letstart=(valueasusize)&guard.table.mask;leta=sub(add(index,guard.table.buckets()),start)&guard.table.mask;letb=sub(add(target,guard.table.buckets()),start)&guard.table.mask;ifa/WIDTH==b/WIDTH{']}
+# Issue #16 unit 5 (owner decision of 2026-12-08): the seven unsafe blocks of the
+# entropy source, each exactly one operating-system or C-library call on the
+# pointer and length of one safe buffer. function -> compact block texts.
+ENTROPY_FILE='src/collections/hash_map/entropy.rs'
+ENTROPY_CALLS={'sys_getrandom':['unsafe{getrandom(buffer.as_mut_ptr().cast(),buffer.len(),flags)}'],
+ 'read_urandom':['unsafe{open(c"/dev/urandom".as_ptr(),O_RDONLY|O_CLOEXEC)}','unsafe{read(fd,rest.as_mut_ptr().cast(),rest.len())}','unsafe{close(fd)}'],
+ 'os_seed':['unsafe{ProcessPrng(bytes.as_mut_ptr(),bytes.len())}','unsafe{CCRandomGenerateBytes(bytes.as_mut_ptr().cast(),bytes.len())}','unsafe{arc4random_buf(bytes.as_mut_ptr().cast(),bytes.len())}']}
+def entropy_calls(root=ROOT):
+ # Every unsafe block of the file is one pinned call; a changed argument or a new block is refused.
+ text=re.sub(r'\s+','',re.sub(r'//[^\n]*','',(Path(root)/ENTROPY_FILE).read_text()))
+ calls=[c for group in ENTROPY_CALLS.values() for c in group]
+ for call in calls:assert text.count(call)==1,('HashMap entropy call changed',call)
+ assert text.count('unsafe{')==len(calls),('HashMap entropy source has an unpinned unsafe block',text.count('unsafe{'))
+ return calls
 def body(text,head):
  # Brace-matched function body, comments removed, whitespace removed.
  start=text.index(head);i=text.index('{',text.index(')',start));depth=0;j=i
@@ -152,6 +166,7 @@ def correspondence(root=ROOT):
   for part in parts:assert part in text,('HashMap product caller changed',name,part)
   # RawTable::vacant's fallback, followed by hash_probe_caller.
  assert 'letindex=group::first_vacant(self.ctrl.as_ptr());return(index<self.buckets()).then_some(index);' in body(raw,'pub(crate) fn vacant(')
+ entropy_calls(root)
  for (file,anchor,head),expected in POSITION_BODIES.items():
   text=(root/'src/collections'/('hash_map/'+file if file!='hash_map.rs' else file)).read_text();text=text[text.index(anchor):]
   assert body(text,head)==expected,('HashMap position caller changed',file,anchor,head)
@@ -187,6 +202,9 @@ def check(root=ROOT):
   # Table-kernel sites are bound to maintained functions that call the
   # product kernels; ownership/credit sites keep the mathematical lemmas.
   contract=RAW.get((fn,row['kind'],row['context'].split('<')[0].strip()),RAW.get((fn,row['kind']),RAW.get(fn,contract))) if row['file'].endswith(('/raw.rs','/group.rs')) else contract
+  if row['file']==ENTROPY_FILE:
+   assert row['kind']=='unsafe_block' and fn in ENTROPY_CALLS,('unreviewed entropy site',row)
+   contract='hash_entropy_caller'
   if row['kind']=='unsafe_block':contract=POSITION.get((row['file'].split('/')[-1],fn,row['context'].split('<')[0].strip()),contract)
   key=(row['file'].split('/')[-1],fn,row['context'].split('<')[0].strip())
   if row['kind']=='metadata_write' or (row['kind']=='unsafe_block' and key[:2]!=('raw.rs','run')):contract=CREDIT.get(key,contract)

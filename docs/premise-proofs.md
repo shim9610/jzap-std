@@ -8657,3 +8657,11 @@ groups of `verify_source.py` and the `deque-closure` mutations (their proof
 and product files are unchanged since their recorded runs),
 `scripts/verify_owner_protocol.py`, `cargo test`, clippy and Miri (no Rust
 file changed).
+
+#### Unit 6, question 3: Arc counter rows stay stated (owner decision of 2026-12-08)
+
+The 14 `AtomicCount` rows of `src/shared/count.rs` stay
+`premise-stated-not-proved`. No trusted fact is added for the atomic counter
+words. The unit records the existing evidence beside the rows as it is: the
+Loom runs and the reduced-count Kani harnesses, with what each covers; that
+evidence does not change a disposition.

@@ -109,6 +109,12 @@ ESTABLISHED = {
              'shared_increment_caller', 'shared_clone_weak_caller', 'scratch_admitted_length_caller',
              'btree_initial_state', 'ledger_new', 'c_full', 'c_first_kept', 'c_try_prefix',
              'e_try_range', 'initialized_box_prefix', 'external_count_before_allocation']),
+    **_rows('no-premise', 'deque_empty_owner has no requires (tools/memory-proof/deque.verus.rs; checked by '
+            'local_acceptance.check_deque): the constructor words of VecDeque::new and VecDeque::empty '
+            '(head 0, length 0 and the capacity of Capacity::empty through the product kernel '
+            'logical_capacity) satisfy the VecDeque invariant for every limit and element size, as '
+            'empty_owner does for Vec',
+            ['deque_empty_owner']),
     **_rows('no-premise', 'replaced_owner has no requires (tools/memory-proof/operation-closure.verus.rs): '
             'each bound row is `*self = replacement`, the move of one complete safe value into a Box '
             'owner (src/boxed.rs, src/boxed/foreign.rs, src/boxed/slice.rs, src/boxed/string.rs, '
@@ -989,15 +995,22 @@ STATED = {
               f'maintained requires is exactly the Vec invariant (each adds raw_valid storage and local index '
               f'facts) and every row is in a heap function, so instantiated-kani does not apply',
               ['heap_peek_caller', 'heap_restore_caller']),
+    # Issue #16, deque local premises: 18 entry callers are instantiated-kani+local
+    # (scripts/local_acceptance.py, DEQUE_ENTRIES). The callers below keep the
+    # raw_valid/ring form; local_acceptance.DEQUE_LEFT has the reason of each one
+    # that still has rows, and eight have none (deque_contiguous_caller,
+    # deque_normalize_caller, deque_pop_back_caller, deque_pop_front_caller,
+    # deque_remove_caller, deque_rotate_caller, deque_shrink_caller,
+    # deque_slices_caller: reached only through the entry callers).
     **_stated(f'Ring premises (ring(head, len, cap), reservation results, target capacities) are stated; '
               f'{MIGRATION}:2644-2652',
               ['deque_append_caller', 'deque_clone_slice_caller', 'deque_clone_slices_caller',
-               'deque_contiguous_caller', 'deque_copy_ring_caller', 'deque_deallocate_caller',
+               'deque_contiguous_caller', 'deque_copy_ring_caller',
                'deque_drain_drop_caller', 'deque_extend_copy_caller', 'deque_front_caller', 'deque_get_caller',
                'deque_grow_caller', 'deque_insert_caller', 'deque_normalize_caller', 'deque_pop_back_caller',
                'deque_pop_front_caller', 'deque_push_back_caller', 'deque_push_front_caller',
                'deque_raw_parts_caller', 'deque_remove_caller', 'deque_resize_copy_caller',
-               'deque_retain_caller', 'deque_rotate_caller', 'deque_search_caller', 'deque_shrink_caller',
+               'deque_rotate_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
     **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '
               f'Scratch is closed (scripts/owner_closure.py, rule D for the loop store), but the requires also has '
@@ -1051,13 +1064,18 @@ _BORROWED_EVIDENCE = ('scripts/local_acceptance.py: the Scratch invariant len <=
 _SCRATCH_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant (and, for the copy, the storage pairing of rule B), '
                      'closed in scripts/owner_closure.py with ScratchBuf a wrapper of Vec; the maintained callers '
                      'tools/memory-proof/scratch.verus.rs, whole product bodies pinned in scripts/scratch_callers.py')
+_DEQUE_EVIDENCE = ('scripts/local_acceptance.py: the closed VecDeque invariant (len <= cap <= limit, the byte bound and '
+                   'the head conjunct) and the storage pairing of rule B, closed in scripts/owner_closure.py jointly with '
+                   'Vec by actual-Rust Kani harnesses at T = () (the sized head stores are not executed there); the entry '
+                   'callers of tools/memory-proof/deque.verus.rs have no other premise: they model the guards of the '
+                   'whole product bodies pinned in scripts/deque_callers.py and prove the index facts for every word')
 _TRUST_EVIDENCE = (' Rule C (approved 2026-11-29): the source premises of the copy (raw_valid(source), its length, its '
                    'element layout and its disjointness from the destination) are the validity of the borrowed &[T] '
                    'argument, the fixed trust item: ' + TRUST_BOUNDARY_ITEMS['core-semantics'])
 _LOCAL_ROWS = {name: dict(status=_local.basis(name), basis=_local.basis(name), owner=_local.owners(row)[0],
                           owners=_local.owners(row), instantiations=_local.instantiations(row),
                           trust=sorted(set(row.get('trust', {}).values())),
-                          evidence=(_BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
+                          evidence=(_DEQUE_EVIDENCE if row.get('area') == 'deque' else _BORROWED_EVIDENCE if row.get('owner') == 'Scratch' else _SCRATCH_EVIDENCE if row.get('area') == 'scratch' else _LOCAL_EVIDENCE)
                           + (_TRUST_EVIDENCE if row.get('trust') else ''))
                for name, row in _local.CONTRACTS.items()}
 _INSTANTIATED_ROWS = {name: dict(status=INSTANTIATED, basis=INSTANTIATED, owner=row['owner'],

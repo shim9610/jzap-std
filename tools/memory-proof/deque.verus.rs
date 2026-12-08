@@ -9,8 +9,49 @@
 // `s` is a `raw_valid` storage of the ring capacity; a borrowed source slice is
 // a `raw_valid` storage of its own length, of the same element type and
 // `apart` from the ring storage; so is the storage of another owner.
+// The callers the product enters with an owner (issue #16, rule A) require
+// only the closed VecDeque invariant over the words of that owner at entry
+// (`len <= cap <= limit`, the byte bound, `ring_head`) and the storage pairing
+// of rule B (`paired_storage`); they model the guards of the product body and
+// derive `raw_valid` and `ring` (`closed_ring`) before calling the callers
+// below them, which keep the `raw_valid`/`ring` form.
 use vstd::prelude::*;
 verus! {
+// Rule B (issue #16; approved by the owner on 2026-11-28), repeated from the
+// heap model (compared as text by scripts/local_acceptance.py).
+spec fn from_allocation(s:RawStorage)->bool {
+    s.base>0 && s.base as int%s.align as int==0
+        && s.base as int+s.cap as int*s.size as int<=usize::MAX as int
+}
+spec fn paired_storage(s:RawStorage,cap:usize,size:usize)->bool {
+    s.cap==cap && s.size==size && is_pow2(s.align as int) && s.align>0
+        && s.size as int%s.align as int==0
+        && if cap==0 || size==0 { s.base==s.align } else { from_allocation(s) }
+}
+proof fn paired_raw(s:RawStorage,cap:usize,size:usize)
+    requires paired_storage(s,cap,size),byte_valid(cap,size),
+    ensures raw_valid(s),s.cap==cap,size==0 || cap<=isize::MAX,
+{
+    if cap==0 || size==0 {
+        lemma_fundamental_div_mod(s.align as int,s.align as int);
+        assert(cap as int*size as int==0) by(nonlinear_arith) requires cap==0 || size==0;
+    }
+    assert(size==0 || cap as int<=cap as int*size as int) by(nonlinear_arith) requires size>=0,cap>=0;
+}
+// The head conjunct of the closed VecDeque invariant (`closure_invariant` in
+// src/deque/closure_proofs.rs): zero for a zero-sized element or an empty
+// capacity, below the capacity otherwise.
+spec fn ring_head(head:usize,cap:usize,size:usize)->bool {
+    if size==0 || cap==0 { head==0 } else { head<cap }
+}
+// A comparison or predicate oracle without a precondition: the value at
+// `index` of an arbitrary sequence (2, "equal", or false past its end).
+fn reply_of(o:&[u8],index:usize)->u8 {
+    if index<o.len() { o[index] } else { 2 }
+}
+fn keep_of(o:&[bool],index:usize)->bool {
+    if index<o.len() { o[index] } else { false }
+}
 // `ptr.add(physical)` and the access to that one slot.
 fn deque_slot_caller(s:RawStorage,physical:usize,cap:usize)->(address:usize)
  requires raw_valid(s),s.cap==cap,physical<cap,
@@ -22,6 +63,14 @@ fn deque_slot_caller(s:RawStorage,physical:usize,cap:usize)->(address:usize)
 pub open spec fn ring(head:usize,len:usize,cap:usize,zst:bool)->bool {
  len<=cap && (cap==0 ==> head==0) && (cap>0 ==> head<cap)
  && (!zst ==> cap<=isize::MAX) && (zst ==> head==0)
+}
+// The closed owner invariant and the pairing give the storage and ring
+// premises of the callers below.
+proof fn closed_ring(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures raw_valid(s),s.cap==cap,ring(head,len,cap,size==0),
+{
+ paired_raw(s,cap,size);
 }
 // VecDeque::physical restated; the product body is compared as text.
 fn deque_physical(head:usize,index:usize,cap:usize,zst:bool)->(out:usize)
@@ -397,23 +446,26 @@ fn deque_split_off_caller(s:RawStorage,result:RawStorage,head:usize,at:usize,len
  distinct_nonoverlap_caller(s,result,0,first,rest);
  count
 }
-// binary_search_by and partition_point for arbitrary callback replies
-// (0 less, 1 greater, anything else equal).
-fn deque_search_caller(s:RawStorage,head:usize,len:usize,cap:usize,zst:bool,replies:&[u8])->(out:usize)
- requires raw_valid(s),s.cap==cap,ring(head,len,cap,zst),replies@.len()>=len,
+// binary_search_by and partition_point, entered with the owner, for arbitrary
+// callback replies (0 less, 1 greater, anything else equal).
+fn deque_search_caller(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,replies:&[u8])->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
  ensures out<=len,
 {
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ let zst=size==0;
  let mut left=0usize;
  let mut right=len;
  while left<right
-  invariant left<=right,right<=len,ring(head,len,cap,zst),replies@.len()>=len,raw_valid(s),s.cap==cap,
+  invariant left<=right,right<=len,ring(head,len,cap,zst),raw_valid(s),s.cap==cap,
   decreases right-left,
  {
   let mid=crate::arithmetic::bounded::wrapping_add(left,crate::arithmetic::bounded::wrapping_sub(right,left)/2);
   let _slot=deque_get_caller(s,head,mid,len,cap,zst);
-  if replies[mid]==0 {
+  let reply=reply_of(replies,mid);
+  if reply==0 {
    left=crate::arithmetic::bounded::wrapping_add(mid,1);
-  } else if replies[mid]==1 {
+  } else if reply==1 {
    right=mid;
   } else {
    return mid;
@@ -421,23 +473,27 @@ fn deque_search_caller(s:RawStorage,head:usize,len:usize,cap:usize,zst:bool,repl
  }
  left
 }
-// try_retain_mut with the product compaction state: slots read and written,
-// and the tail repair in Repair::drop.
-fn deque_retain_caller(s:RawStorage,head:usize,len:usize,cap:usize,zst:bool,keeps:&[bool],stop:usize)->(out:usize)
- requires raw_valid(s),s.cap==cap,ring(head,len,cap,zst),keeps@.len()>=len,
+// try_retain_mut, entered with the owner, with the product compaction state:
+// slots read and written, and the tail repair in Repair::drop. `keeps` is the
+// arbitrary sequence of callback results and `stop` the turn at which the
+// callback fails.
+fn deque_retain_caller(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,keeps:&[bool],stop:usize)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
  ensures out<=len,
 {
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ let zst=size==0;
  let mut state=crate::compaction::Compaction::full(len);
  let mut steps=0usize;
  while steps<stop
-  invariant state.wf(),state@.original==len,ring(head,len,cap,zst),keeps@.len()>=len,raw_valid(s),s.cap==cap,
+  invariant state.wf(),state@.original==len,ring(head,len,cap,zst),raw_valid(s),s.cap==cap,
   decreases stop-steps,
  {
   steps=steps+1;
   match state.peek() {
    Some(read) => {
     let from=deque_get_caller(s,head,read,len,cap,zst);
-    if keeps[read] {
+    if keep_of(keeps,read) {
      let write=state.written();
      state.keep_live();
      if read!=write {
@@ -487,11 +543,13 @@ fn deque_drain_drop_caller(s:RawStorage,head:usize,start:usize,end:usize,tail:us
  }
  (head,crate::arithmetic::bounded::wrapping_add(start,tail))
 }
-// Drop of the allocation guard: `storage::deallocate(ptr, cap.layout(), ..)`.
-fn deque_deallocate_caller(s:RawStorage)->(bytes:usize)
- requires raw_valid(s),
+// Drop of the allocation guard, built from the owner at the entry of
+// VecDeque::drop: `storage::deallocate(ptr, cap.layout(), ..)`.
+fn deque_deallocate_caller(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(bytes:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
  ensures doc_layout_from_size_align(bytes,s.align),
 {
+ proof { closed_ring(s,head,len,cap,limit,size); }
  layout_caller(s)
 }
 // into_vec after `normalize`, and try_from_std_in: the storage start passed to
@@ -563,6 +621,222 @@ fn deque_resize_copy_caller(s:RawStorage,value:RawStorage,head:usize,len:usize,n
   distinct_nonoverlap_caller(value,s,0,i,1);
   i=i+1;
  }
+}
+// The callers the product enters with an owner (rule A): the closed invariant
+// and the pairing only. Each models its product body from the entry, with the
+// guards that precede the unsafe blocks.
+//
+// as_slices, as_mut_slices, Drop for VecDeque (with its Tail guard) and
+// IntoIter::fold: the two initialized segments of the owner at entry.
+fn deque_segments_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:(usize,usize))
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures head+out.0<=cap,out.1<=cap,out.0+out.1==len,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_slices_caller(s,head,len,cap,size==0)
+}
+// get and get_mut: `if index >= self.len() { return Err(Error::Bounds) }`.
+fn deque_get_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,index:usize)->(out:Option<usize>)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out.is_some()==(index<len),out.is_some() ==> out.unwrap()<cap,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if index>=len {
+  return None;
+ }
+ Some(deque_get_caller(s,head,index,len,cap,size==0))
+}
+// swap: `if a >= self.len() || b >= self.len() { return Err(Error::Bounds) }`,
+// then `ptr::swap(self.slot(a), self.slot(b))`.
+fn deque_swap_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,a:usize,b:usize)->(out:bool)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out==(a<len && b<len),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if a>=len || b>=len {
+  return false;
+ }
+ let _first=deque_get_caller(s,head,a,len,cap,size==0);
+ let _second=deque_get_caller(s,head,b,len,cap,size==0);
+ true
+}
+// front and front_mut: `if self.is_empty() { return None }`.
+fn deque_front_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:Option<usize>)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out.is_some()==(len>0),out.is_some() ==> out.unwrap()==head && head<cap,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if len==0 {
+  return None;
+ }
+ Some(deque_front_caller(s,head,len,cap,size==0))
+}
+// pop_front: `if self.is_empty() { return None }`.
+fn deque_pop_front_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:Option<(usize,usize,usize)>)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out.is_some()==(len>0),
+  out.is_some() ==> out.unwrap().0==head && out.unwrap().2<cap && ring_head(out.unwrap().1,cap,size),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if len==0 {
+  return None;
+ }
+ Some(deque_pop_front_caller(s,head,len,cap,size==0))
+}
+// pop_back: `if self.is_empty() { return None }`.
+fn deque_pop_back_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:Option<(usize,usize)>)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out.is_some()==(len>0),out.is_some() ==> out.unwrap().1+1==len && out.unwrap().1<cap,
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if len==0 {
+  return None;
+ }
+ Some(deque_pop_back_caller(s,head,len,cap,size==0))
+}
+// truncate: `if len >= self.len() { return }`, the single store for values
+// that need no drop, and otherwise `while self.len() > len { drop(self.pop_back()) }`.
+fn deque_truncate_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,target:usize,needs_drop:bool)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out<=len,target<len ==> out==target,target>=len ==> out==len,
+{
+ if target>=len {
+  return len;
+ }
+ if !needs_drop {
+  // `self.len = Checked::new(len)`.
+  return target;
+ }
+ let mut current=len;
+ while current>target
+  invariant target<=current,current<=len,len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+  decreases current,
+ {
+  match deque_pop_back_entry(s,head,current,cap,limit,size) {
+   Some(popped) => {current=popped.1;}
+   None => {}
+  }
+ }
+ current
+}
+// make_contiguous, entered with the owner.
+fn deque_contiguous_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out+len<=cap,ring_head(out,cap,size),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_contiguous_caller(s,head,len,cap,size==0)
+}
+// normalize, entered with the owner (from into_vec and, before any store,
+// from try_shrink_to).
+fn deque_normalize_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_normalize_caller(s,head,len,cap,size==0)
+}
+// try_shrink_to: `if mem::size_of::<T>() == 0 || new >= self.capacity() { return Ok(()) }`.
+fn deque_shrink_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,min:usize,refused:bool)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures size==0 || shrink_target(min,len)>=cap || refused ==> out==head,
+  size!=0 && shrink_target(min,len)<cap && !refused ==> ring(out,len,shrink_target(min,len),false),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ let new=if min>len {min} else {len};
+ if size==0 || new>=cap {
+  return head;
+ }
+ deque_shrink_caller(s,head,len,cap,min,refused)
+}
+// remove: `if index >= self.len() { return None }`.
+fn deque_remove_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,index:usize)->(out:Option<(usize,usize)>)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out.is_some()==(index<len),
+  out.is_some() ==> out.unwrap().1+1==len && ring_head(out.unwrap().0,cap,size),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if index>=len {
+  return None;
+ }
+ Some(deque_remove_caller(s,head,index,len,cap,size==0))
+}
+// rotate_left: the bounds test, the early return and the delegation to
+// rotate_right when the other side is shorter.
+fn deque_rotate_left_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,n:usize)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures ring_head(out,cap,size),
+ decreases (if n<=len && n as int>len as int-n as int {1int} else {0int}),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if n>len {
+  return head;
+ }
+ if n==0 || n==len || size==0 {
+  return head;
+ }
+ let right=crate::arithmetic::bounded::wrapping_sub(len,n);
+ if n>right {
+  return deque_rotate_right_entry(s,head,len,cap,limit,size,right);
+ }
+ deque_rotate_caller(s,head,n,len,cap,false)
+}
+// rotate_right: symmetric.
+fn deque_rotate_right_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,n:usize)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures ring_head(out,cap,size),
+ decreases (if n<=len && n as int>len as int-n as int {1int} else {0int}),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ if n>len {
+  return head;
+ }
+ if n==0 || n==len || size==0 {
+  return head;
+ }
+ let left=crate::arithmetic::bounded::wrapping_sub(len,n);
+ if n>left {
+  return deque_rotate_left_entry(s,head,len,cap,limit,size,left);
+ }
+ deque_rotate_caller(s,head,n,len,cap,true)
+}
+// into_vec: `self.normalize()`, then the storage start passed to
+// `Vec::from_raw_parts`.
+fn deque_into_vec_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize)->(address:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures doc_non_null_new_unchecked(address),
+{
+ proof { closed_ring(s,head,len,cap,limit,size); }
+ deque_normalize_caller(s,head,len,cap,size==0);
+ representation_caller(s)
+}
+// drain: the range validated by `slice::geometry::range` (through
+// `vec::edit::checked_range`, whose endpoints `start` and `end` are arbitrary
+// here), the span, the retained tail and the published prefix length.
+fn deque_drain_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,start:usize,end:usize)->(out:Option<(usize,usize,usize)>)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out.is_some() ==> out.unwrap().0<=out.unwrap().1 && out.unwrap().1 as int+out.unwrap().2 as int==len as int
+  && out.unwrap().0<=cap,
+{
+ let (start,end)=match crate::slice::geometry::range(start,end,len) {
+  Ok(checked) => checked,
+  Err(_) => {return None;}
+ };
+ let _span=match crate::span::Span::try_new(start,end) {
+  Ok(span) => span,
+  Err(_) => {return None;}
+ };
+ let tail=crate::arithmetic::bounded::wrapping_sub(len,end);
+ // `self.len = Checked::new(start)`.
+ Some((start,end,tail))
+}
+// new and empty: the constructor words `head = 0`, `len = 0` and the capacity
+// of `Capacity::empty(limit)` (`usize::MAX` is the limit of `new`). No premise.
+fn deque_empty_owner(limit:usize,size:usize)->(out:(usize,usize,usize))
+ ensures out.0==0,out.1==0,out.1<=out.2<=limit,byte_valid(out.2,size),ring_head(out.0,out.2,size),
+{
+ let cap=crate::capacity::logical_capacity(size,0,limit);
+ assert(cap as int*size as int==0) by(nonlinear_arith) requires cap==0 || size==0;
+ (0,0,cap)
 }
 }
 fn main() {}

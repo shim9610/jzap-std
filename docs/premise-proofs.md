@@ -9491,3 +9491,34 @@ premise-stated-not-proved 121 to 77, total 134. Under `src/budget*`, 6 rows
 are `pinned-credit-induction+trust` and 10 stay stated.
 
 Open: question 2 (`Allocation` as an owner).
+
+#### Merge of unit 6 (Rc credit induction, precedent rows): coordinator verification (2026-12-08)
+
+The unit branch `claude/i16-shared` at `81fb292` was merged in `02ecea3`
+(labelled WIP). Run by the coordinator on the merged tree, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | pass; 90 sites, 32 rows, 16 scanner controls refused, 8 Kani product-defect controls detected |
+| `python3 scripts/verify_shared.py --kani` | pass, 187 bindings |
+| `python3 scripts/verify_shared.py --mutations` | pass |
+| `python3 scripts/test_verify.py` | 102 tests OK |
+| `python3 scripts/charge_closure.py --controls` | pass |
+| `python3 scripts/check_unsafe_inventory.py` | pass |
+| machine code of the five product binaries against `72c1872` | same 691/834/706/645/573, different 0 |
+| certificate recount (local; the fresh `shared` and credit summaries, the other summaries reused) | below |
+
+Not run on the merged tree: `scripts/source_certificate.py`, `cargo test`,
+clippy, Miri, Loom.
+
+| Disposition | Before the merge | After |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 131 | 139 |
+| `trust-boundary` | 5 | 15 |
+| `pinned-credit-induction+trust` | 0 | 32 |
+| `premise-stated-not-proved` | 807 | 757 |
+| total | 1,197 | 1,197 |
+
+The 14 Arc atomic counter rows stay stated (owner decision). The `Allocation`
+owner (question 2, approved) is not in this merge; the unit is still working
+on it.

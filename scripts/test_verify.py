@@ -965,7 +965,8 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller',
                                           'shared_raw_increment_caller': 'public-unsafe-caller',
                                           'shared_raw_decrement_caller': 'public-unsafe-caller',
-                                          'shared_non_null_caller': 'core-semantics'})
+                                          'shared_non_null_caller': 'core-semantics',
+                                          'deque_raw_parts_caller': 'std-adoption'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
@@ -1150,7 +1151,7 @@ class PremiseTests(unittest.TestCase):
         entries = set(la.DEQUE_ENTRIES)
         self.assertEqual(len(entries), 18)
         self.assertEqual(entries | set(la.DEQUE_GROWTH) | set(la.DEQUE_GUARDS) | set(la.DEQUE_KERNELS) | set(la.DEQUE_LEFT)
-                         | {'deque_empty_owner'}, set(deque_callers.SITES.values()))
+                         | {'deque_empty_owner', 'deque_raw_parts_caller'}, set(deque_callers.SITES.values()))
         # The constructor caller has no premise; a requires clause on it is refused.
         self.assertEqual((premise('deque_empty_owner')['basis'], disposition('deque_empty_owner', {'deque_empty_owner'}, closed)),
                          ('no-premise', 'solver-and-source-connected'))
@@ -1391,6 +1392,50 @@ class PremiseTests(unittest.TestCase):
         for other in (dict(site, function='next_back'), dict(site, context='VecDeque < T , P , L >')):
             with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
                 la.check(ROOT, closed, [(other, 'deque_drain_next_guard')])
+
+    def test_deque_std_adoption_row_refuses_each_unsound_case(self):
+        # Issue #16 unit 4, question 4 (owner decision of 2026-12-08): the row of
+        # VecDeque::try_from_std_in is trust-boundary under the std-adoption item.
+        import local_acceptance as la
+        from premise_status import TRUSTED, TRUST_BOUNDARY, TRUST_TEXT, check_trusted, disposition
+        name = 'deque_raw_parts_caller'
+        self.assertEqual((TRUST_BOUNDARY[name], disposition(name, {name}, None)), ('std-adoption', TRUSTED))
+        site = dict(file='src/deque.rs', function='try_from_std_in', context='VecDeque < T , P , L >', expression='x')
+        check_trusted(ROOT, [(site, name)])
+        for other in (dict(site, function='into_vec'), dict(site, file='src/vec/ownership.rs'), dict(site, context='Vec < T , P , L >')):
+            with self.assertRaisesRegex(AssertionError, 'trust-boundary row outside'):
+                check_trusted(ROOT, [(other, name)])
+        # Another item, a missing std conversion pin, a requires with more than the item.
+        with patch.dict(TRUST_BOUNDARY, {name: 'core-semantics'}):
+            with self.assertRaisesRegex(AssertionError, 'another item'):
+                check_trusted(ROOT)
+        row = dict(TRUST_TEXT[name], adopts=('alloc::vec::Vec::from(other)',))
+        with self.assertRaisesRegex(AssertionError, 'without its pinned std conversion'):
+            check_trusted(ROOT, table={**TRUST_TEXT, name: row})
+        for old, new, message in [(' requires std_adopted_storage(s),', ' requires std_adopted_storage(s),s.cap>0,', 'not exactly its item'),
+                                  (' requires std_adopted_storage(s),', ' requires raw_valid(s),', 'not exactly its item'),
+                                  ('spec fn std_adopted_storage(s:RawStorage)->bool {\n    raw_valid(s)', 'spec fn std_adopted_storage(s:RawStorage)->bool {\n    true',
+                                   'trust-boundary spec changed')]:
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
+                shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+                shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+                path = Path(tmp) / la.DEQUE_MODEL
+                text = path.read_text()
+                self.assertEqual(text.count(old), 1)
+                path.write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    check_trusted(Path(tmp))
+        # A changed product body (the std conversion replaced) is refused by its pin.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            path = Path(tmp) / 'src/deque.rs'
+            text = path.read_text()
+            old = '                vec.len(),\n                cap,\n                policy,'
+            self.assertEqual(text.count(old), 1)
+            path.write_text(text.replace(old, '                cap,\n                cap,\n                policy,'))
+            with self.assertRaisesRegex(AssertionError, 'body changed'):
+                check_trusted(Path(tmp))
 
     def test_trust_rule_refuses_each_unsound_case(self):
         # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the

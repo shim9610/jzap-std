@@ -690,8 +690,9 @@ library invariant.
 - The caller of a public `unsafe fn` meets its documented contract
   (`Vec::from_raw_parts`, `Vec::try_set_len`, `String::from_raw_parts`,
   `String::from_utf8_unchecked` and the like).
-- Values adopted from `std` (`alloc::vec::Vec`, `Box<[T]>`, `String`) satisfy
-  the `std` invariants.
+- Values adopted from `std` (`alloc::vec::Vec`, `Box<[T]>`, `String`, and the
+  `alloc::vec::Vec` that std returns for an `alloc::collections::VecDeque`)
+  satisfy the `std` invariants: a value handed over by `std`.
 - User callbacks return (they do not panic or abort) and satisfy the stated
   trait laws.
 

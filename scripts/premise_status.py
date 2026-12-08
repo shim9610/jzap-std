@@ -642,7 +642,10 @@ TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
                   'shared_raw_decrement_caller': 'public-unsafe-caller',
                   # Issue #16 unit 6, question 5 (applied by precedent on 2026-12-08): NonNull::new_unchecked
                   # of a pointer read out of a NonNull; the Rust guarantee that a NonNull is not null.
-                  'shared_non_null_caller': 'core-semantics'}
+                  'shared_non_null_caller': 'core-semantics',
+                  # Issue #16 unit 4, question 4 (owner decision of 2026-12-08): the storage start of the
+                  # Vec that std hands over in VecDeque::try_from_std_in ("a value handed over by std").
+                  'deque_raw_parts_caller': 'std-adoption'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -772,6 +775,18 @@ TRUST_TEXT = {
             'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){drop(unsafe{Self::from_raw(ptr)});}'))},
     # Issue #16 unit 6, question 5. `rows` names the pinned row table: (file, function, block) -> the
     # statement that reads the operand out of a NonNull, directly before the block.
+    # Issue #16 unit 4: the whole function is pinned, and `adopts` are the std
+    # conversion and the three words read from its result, inside that body.
+    'deque_raw_parts_caller': dict(
+        model='tools/memory-proof/deque.verus.rs',
+        requires=['std_adopted_storage(s)'],
+        spec=('spec fn std_adopted_storage(', 'specfnstd_adopted_storage(s:RawStorage)->bool{raw_valid(s)'),
+        file='src/deque.rs', impl='VecDeque', function='try_from_std_in',
+        signature='pubfntry_from_std_in(source:alloc::collections::VecDeque<T>,policy:P,limit:L,)'
+                  '->Result<Self,Rejected<alloc::collections::VecDeque<T>>>{',
+        adopts=('letmutvec=mem::ManuallyDrop::new(alloc::vec::Vec::from(source));',
+                'Vec::from_raw_parts(NonNull::new_unchecked(vec.as_mut_ptr()),vec.len(),cap,policy,limit,)'),
+        body='pubfntry_from_std_in(source:alloc::collections::VecDeque<T>,policy:P,limit:L,)->Result<Self,Rejected<alloc::collections::VecDeque<T>>>{letcap=ifmem::size_of::<T>()==0{limit.max_len()}else{source.capacity()};ifsource.len()>limit.max_len()||cap>limit.max_len(){returnErr(Rejected{value:source,error:Error::Capacity,});}let(_,layout)=matchCapacity::<T>::try_new(cap){Ok(x)=>x,Err(error)=>{returnErr(Rejected{value:source,error,});}};{letreservation=matchpolicy.budget().reserve(layout.size()){Ok(r)=>r,Err(error)=>{returnErr(Rejected{value:source,error,});}};ifletSome(r)=reservation{r.commit().retain()}}letmutvec=mem::ManuallyDrop::new(alloc::vec::Vec::from(source));letowner=unsafe{Vec::from_raw_parts(NonNull::new_unchecked(vec.as_mut_ptr()),vec.len(),cap,policy,limit,)};Ok(Self::from_vec(owner))}'),
     'shared_non_null_caller': dict(
         model='tools/memory-proof/shared.verus.rs',
         requires=['shared_non_null_source(address)'],
@@ -837,8 +852,12 @@ def check_trusted(root, rows=(), table=None):
                 found = re.findall(re.escape(origin) + r'(?:letptr=)?unsafe' + re.escape(body), source)
                 assert len(found) == 1, ('pinned NonNull row changed', file, function, block)
             continue
-        assert TRUST_BOUNDARY[name] == 'public-unsafe-caller', ('signature-pinned trust contract of another item', name)
+        assert TRUST_BOUNDARY[name] in ('public-unsafe-caller', 'std-adoption'), ('signature-pinned trust contract of another item', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
+        if TRUST_BOUNDARY[name] == 'std-adoption':
+            # The adopted words come from the pinned std conversion inside the pinned whole body.
+            assert row.get('adopts') and all(text in row.get('body', '') for text in row['adopts']), \
+                ('std-adoption contract without its pinned std conversion', name)
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
         # Optional pins (issue #16 unit 6): the documented contract and the whole body.
         if 'safety' in row:
@@ -1133,7 +1152,7 @@ STATED = {
                'deque_drain_drop_caller', 'deque_extend_copy_caller', 'deque_front_caller', 'deque_get_caller',
                'deque_grow_caller', 'deque_insert_caller', 'deque_normalize_caller', 'deque_pop_back_caller',
                'deque_pop_front_caller', 'deque_push_back_caller', 'deque_push_front_caller',
-               'deque_raw_parts_caller', 'deque_remove_caller', 'deque_resize_copy_caller',
+               'deque_remove_caller', 'deque_resize_copy_caller',
                'deque_rotate_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
     **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '

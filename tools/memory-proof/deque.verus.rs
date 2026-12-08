@@ -560,8 +560,14 @@ fn deque_deallocate_caller(s:RawStorage,head:usize,len:usize,cap:usize,limit:usi
 }
 // into_vec after `normalize`, and try_from_std_in: the storage start passed to
 // `Vec::from_raw_parts` (through `NonNull::new_unchecked` for the std vector).
+// try_from_std_in: `s` is the storage of the `alloc::vec::Vec` that std's
+// `Vec::from(VecDeque)` returns. Its validity is the trust-boundary item "values
+// adopted from std satisfy the std invariants" (owner decision of 2026-12-08).
+spec fn std_adopted_storage(s:RawStorage)->bool {
+    raw_valid(s)
+}
 fn deque_raw_parts_caller(s:RawStorage)->(address:usize)
- requires raw_valid(s),
+ requires std_adopted_storage(s),
  ensures doc_non_null_new_unchecked(address),
 {
  representation_caller(s)

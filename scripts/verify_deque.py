@@ -91,6 +91,7 @@ SOLVER_CONTROLS=[
  ('guard_constructor_wrong_tail',' let tail=crate::arithmetic::bounded::wrapping_sub(len,end);\n // `self.len = Checked::new(start)`, then',' let tail=crate::arithmetic::bounded::wrapping_sub(len,start);\n // `self.len = Checked::new(start)`, then'),
  ('guard_finish_wrong_length',' deque_drain_drop_caller(s,head,start,end,tail,length,cap,size==0)\n}',' deque_drain_drop_caller(s,head,start,end,tail,end,cap,size==0)\n}'),
  ('guard_next_past_span','  Some(i) => Some(deque_get_caller(s,head,i,length,cap,size==0)),\n  None => None,\n }\n}\n// Drain::next_back','  Some(i) => Some(deque_get_caller(s,head,length,length,cap,size==0)),\n  None => None,\n }\n}\n// Drain::next_back'),
+ ('raw_parts_without_adopted_storage',' requires std_adopted_storage(s),\n',' requires true,\n'),
  ('closed_ring_head_at_capacity','    if size==0 || cap==0 { head==0 } else { head<cap }','    if size==0 || cap==0 { head==0 } else { head<=cap }'),
 ]
 # Compiled product changes that the whole-body comparison must refuse.

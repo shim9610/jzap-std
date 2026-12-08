@@ -175,6 +175,8 @@ DEQUE_ENTRIES = {
 # The requires-free constructor caller (premise_status: no-premise), bound to the
 # literals of `new` and `empty`.
 DEQUE_NO_PREMISE = ('deque_empty_owner',)
+# trust-boundary (premise_status.TRUST_BOUNDARY, item std-adoption; owner decision of 2026-12-08).
+DEQUE_TRUSTED = ('deque_raw_parts_caller',)
 # The deque contracts left stated, with the reason (checked, with DEQUE_ENTRIES
 # and DEQUE_NO_PREMISE, to be every maintained caller bound to a deque site).
 DEQUE_LEFT = {
@@ -188,8 +190,6 @@ DEQUE_LEFT = {
                               'storage (the allocator trust item, which rule C does not admit)',
     'deque_clone_slices_caller': 'the fresh allocation (allocator trust item) or the reservation result, and the '
                                  'slices of the source owner',
-    'deque_raw_parts_caller': 'try_from_std_in: raw_valid of storage adopted from std is the std-adoption trust item; '
-                              'not decided by the owner (2026-12-08)',
 }
 # Owner decision of 2026-12-08 (unit 4, question 2): the growth functions at the
 # point after their reservation. The local facts are the reservation results,
@@ -770,7 +770,7 @@ def check_deque(root):
     bound = set(deque_callers.SITES.values())
     every = {**DEQUE_ENTRIES, **{n: r[:2] for n, r in DEQUE_GROWTH.items()}, **{n: r[:2] for n, r in DEQUE_GUARDS.items()},
              **{n: (r['rows'], r['bodies']) for n, r in DEQUE_KERNELS.items()}}
-    listed = set(every) | set(DEQUE_LEFT) | set(DEQUE_NO_PREMISE)
+    listed = set(every) | set(DEQUE_LEFT) | set(DEQUE_NO_PREMISE) | set(DEQUE_TRUSTED)
     assert listed == bound and not set(every) & set(DEQUE_LEFT), ('deque contract list changed', sorted(bound ^ listed))
     deque_text = (root / DEQUE_MODEL).read_text()
     for name in DEQUE_NO_PREMISE:

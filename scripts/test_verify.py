@@ -227,7 +227,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(refused), len(cc.TEXT_CONTROLS) + 6)
         self.assertEqual(len(cc.KANI_CONTROLS), 8)
         # The shared Kani job counts the model harnesses and the credit harnesses.
-        self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.DEFAULT_HARNESSES))",
+        self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.DEFAULT_HARNESSES)+len(handle_closure.HARNESSES))",
                       (ROOT / 'scripts/verify_shared.py').read_text())
 
     def test_unit6_rows_applied_by_precedent_keep_their_pins(self):
@@ -383,6 +383,29 @@ class ReplayTests(unittest.TestCase):
                 self.assertEqual(ps.disposition(c, full, None, site), ps.STATED_NOT_PROVED, function)
         # The deliberate defects of the text and table checks.
         self.assertEqual(len(ac.controls(ROOT)), 12)
+
+    def test_handle_composition_is_built_but_waits_for_question_b(self):
+        # Issue #16, unit 6: the composition of the credit and allocation closures
+        # (owner decisions 699434f and 07fe4e4). Question B is open: no row has the basis.
+        import handle_closure as hc
+        import premise_status as ps
+        import shared_bindings as sb
+        bindings = sb.check()
+        self.assertEqual(len(hc.check_sources(ROOT)), 14)
+        self.assertEqual(sorted(hc.check_inline(ROOT)), sorted(hc.INLINE))
+        self.assertEqual(len(hc.INLINE), 3)
+        self.assertTrue(hc.check_initialization(ROOT))
+        self.assertEqual(hc.check_rows(ROOT, bindings), 12)
+        self.assertEqual(sum(len(v) for v in hc.ROWS.values()), 11)
+        self.assertFalse(hc.B_DECIDED)
+        full = {'kani:' + hc.qualify(n) for n in hc.HARNESSES} | {ps.CREDIT_CHECKED, ps.ALLOCATION_CHECKED}
+        self.assertEqual(hc.status(full)['blocked'], ['question B (from_raw sources) is open'])
+        rows = [(b['site'], b['contract']) for b in bindings if hc.row(b['contract'], b['site'])]
+        self.assertEqual(len(rows), 12)
+        for site, contract in rows:
+            self.assertIsNone(hc.basis(contract, site, full))
+        self.assertEqual(len(hc.controls(ROOT)), len(hc.TEXT_CONTROLS) + 3)
+        self.assertEqual(len(hc.KANI_CONTROLS), 3)
 
     def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
         # Issue #16, unit 9: the String::from_raw_parts block is bound to its own

@@ -799,6 +799,16 @@ CONTROLS = [
      '        let back = self.len.get();\n        self.len = Checked::new(0);',
      '        let back = self.len.get();\n        self.len = Checked::new(usize::MAX);',
      'vec::ownership::panic_proofs::closure_iter_default_establishes_the_pair_invariant'),
+    # Issue #16, Vec and Box local premises: the pair invariant of the iterator
+    # with its owner (the pair owner IntoIter of scripts/owner_closure.py).
+    ('closure-vec-iter-pair-constructor-span', 'owner-metadata', 'src/vec/ownership.rs',
+     '            span: crate::span::Span::full(back),',
+     '            span: crate::span::Span::full(usize::MAX),',
+     'vec::ownership::panic_proofs::closure_into_iter_preserves_the_invariant'),
+    ('closure-vec-iter-pair-step-back', 'owner-metadata', 'src/span.rs',
+     '        let next = Checked::new(wrapping_sub(self.back.get(), 1));\n        self.back = next;',
+     '        let next = Checked::new(wrapping_sub(self.back.get(), 1));\n        self.back = Checked::new(usize::MAX);',
+     'vec::ownership::panic_proofs::closure_iter_steps_preserve_the_pair_invariant'),
     ('closure-vec-resize-capacity', 'vec-layout-growth', 'src/vec.rs',
      'crate::capacity::Capacity::try_new(cap)?;',
      'crate::capacity::Capacity::try_new(cap.wrapping_add(1))?;',

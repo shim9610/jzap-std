@@ -8696,6 +8696,97 @@ Of the 176, 148 were under `src/vec*` and 28 under `src/boxed/`; after, 97 and
 The binding counts that the certificate pins are unchanged (91 state writes,
 10 lends, 132 constructor fields, 180 unsafe callers).
 
+### The three decisions, applied on the merged tree (2026-12-08)
+
+The questions above were answered in the coordinator's record: question 1 by
+"`Allocation` as an owner, and contracts over two Vec owners (owner decisions
+of 2026-12-08)", question 2 by "Vec and Box local premises: applied by
+precedent (2026-12-08)" (the rule text and `buffer_collect`), question 3 by
+"Rows bound to a Kani harness contract (owner decision of 2026-12-08)". The
+same record accepts the `trust-boundary` binding of `raw_parts_owner` by the
+precedent `string_raw_parts_caller`. The coordinator branch (`43ffd6a`, with
+the merged units 4, 5 and 6) was merged into this branch first; the conflicts
+kept both sides. Two keys of `premise_status.TRUST_TEXT` had the same name
+with different meanings, so this unit's clause pin is now `safety_clause`
+(unit 6 keeps `safety` for a whole section text). No product file changed;
+under `src/` only the proof modules `src/vec/growth_proofs.rs` and
+`src/vec/cursor_proofs.rs` differ from `336ef86` in this unit's files.
+
+42 more rows are `instantiated-kani`, owner Vec, every row in `Vec<T, P, L>`.
+
+| Decision | Contract | Rows | What was done |
+| --- | --- | ---: | --- |
+| 1, owner approval | `append_owner` | 3 | `words` is a list of two owner words; `expected_requires` writes the invariant text once per word (`owner_valid(destination,size),owner_valid(source,size)`) |
+| 1 | `exchanged_owners` | 6 | the same (`a`, `b`); the six swap operands of `try_reuse_larger_buffer` |
+| 2, by precedent | `initialized_operation` | 4 | `owner_valid(s,size)` and `call_requires` of `cb`, unchanged |
+| 2 | `complete_splice` | 4 | `owner_valid(original,size)` and `call_requires` of `cb` and `alloc`, unchanged |
+| 2 | `retained_in_owner` (new) | 6 | requires the whole invariant and `call_requires(cb,(i,))`; calls `retained_loop` |
+| 2 | `dedup_in_owner` (new) | 7 | the same with `call_requires(cb,(i,j))`; calls `dedup_loop`. The 2 rows of `compact_one` stay on `dedup_loop`, stated |
+| 3, owner approval | `kani:suffix_guard_restores_every_admitted_original_length` | 8 | the harness takes its owner from `closure_owner` and any `original`; it asserts `len == min(original, len)` |
+| 3 | `kani:within_capacity_push_preserves_every_numeric_owner` | 4 | the harness takes its owner from `closure_owner`; its assertions are unchanged |
+
+For decision 3, `premise_status.check_harness_contract` grants the basis to a
+`kani:` contract only when the contract name is its harness, the harness is
+in a group the certificate runs (`vec-cursors`), and
+`owner_closure.admissible` accepts it as a writer harness whose fixture
+helpers belong to Vec alone (`src/vec/cursor_proofs.rs` is now a proof file
+of the Vec owner). The two `SuffixGuard` literal rows of
+`Vec<u8, ..>::try_write_fmt` cannot stay on that contract (a row outside
+`Vec<T, P, L>` refuses it), so they are bound to `extend_operation`, the
+stated model of that function, beside its `Writer` rows. The decision's
+record says they "stay stated"; the rebinding is how they do, and is reported
+here because the record does not name it.
+
+**Controls**, each refused (unit tests, `VecLocalPremiseTests`):
+
+| Decision | Control |
+| --- | --- |
+| 1 | per contract: one of the two invariants weakened (either side), one missing, a third conjunct, the same owner stated twice in the text; a table entry with a repeated word, with three words or with none; a row in `BinaryHeap` or in `Vec<u8, ..>`; Vec not closed |
+| 2 | per contract: the invariant weakened or removed, an added conjunct; a listed conjunct that is not a `call_requires` of a callback (three forms); a `dedup_in_owner` row in `compact_one`; Vec not closed |
+| 3 | the owner from the earlier numeric fixture or from `from_raw_parts` (builds an owner), from `Vec::with_limit` (no fixture helper); an added `kani::assume` in each harness; a store to an owner word; the harness out of its group; the contract naming another harness; the fixture of another owner; a row in `Vec<u8, ..>::try_write_fmt`, in the free function `stage_push` or in `src/deque.rs`; Vec not closed |
+
+The Kani controls `suffix-original-length` and `push-capacity-argument` of
+`vec-cursors` already name the two harnesses and still must be detected
+(run below).
+
+**Run**, on the final merged tree, one after another with no file edited
+during the sequence:
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| the two restated harnesses alone first | both verified (0 of 266 and 0 of 478 checks failed; the cover `original < initialized` satisfied) | under 1 min |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass, 65 results, the owner composition 623 verified and 0 errors, 64 mutation controls detected, `source_closure_complete`, no reused prerequisite; bindings 481 (91 state writes, 10 lends, 132 constructor fields, 180 unsafe callers) | 22 min 1 s |
+| `python3 scripts/verify_source.py --group vec-cursors --group vec-layout-growth --group owner-metadata --mutations` | pass, inputs unchanged; 4, 10 + 7 + 2 and 33 harnesses verified; 66 of 66 controls detected (4, 23 and 39) | 79 min 15 s |
+| `python3 scripts/owner_closure.py --controls` | Vec, Buffer, VecDeque, Scratch, BinaryHeap, ScratchBuf and IntoIter closed; 35 of 35 controls detected | 3 min 0 s |
+| `python3 scripts/test_verify.py` | 111 tests OK (the merged suite; eight in `VecLocalPremiseTests`) | 4 min 27 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests (463 passed, 0 failed), clippy with all features and core | 4 min 48 s |
+| `bash scripts/verify.sh --check docs` | PASS (run after the last edit of this section) | under 1 min |
+
+Not run on the merged tree: `scripts/source_certificate.py`, the other
+foundation groups and the area scripts of the other units (as listed under
+"Run" above), `scripts/charge_closure.py --controls`,
+`scripts/verify_panic_paths.py`, Miri, benchmarks.
+
+**Row counts of the unit** (as above; the bindings of the owner-protocol run
+of this table):
+
+| Disposition | `336ef86` | Before the decisions (`a5dc6ff`) | Final |
+| --- | ---: | ---: | ---: |
+| `solver-and-source-connected` | 43 | 43 | 43 |
+| `instantiated-kani` | 38 | 74 | 116 |
+| `instantiated-kani+local` | 0 | 11 | 11 |
+| `trust-boundary` | 0 | 6 | 6 |
+| `premise-stated-not-proved` | 176 | 123 | 81 |
+| total | 257 | 257 | 257 |
+
+95 rows of the unit moved in all. The 81 left stated (55 under `src/vec*`, 26
+under `src/boxed/`) are the rows of "Left stated" above without the three
+decided groups: `boxed_to_owner` 22, `cursor_before_read` 13, the hole states
+14, the `Compact` and `ExtractIf` states 7, `vectored_owner` 6,
+`extend_operation` 5 (3 and the two rebound guard rows), `adopted_owner` 6,
+`dedup_loop` 2, `kani:staging_push_...` 2, `buffer_span` 2,
+`prefix_storage_connection` 1, `owner_storage_release` 1.
+
 ## Unit 6: Shared ownership (Rc, Arc, Weak)
 
 Branch `claude/i16-shared`, started from `336ef86` on 2026-12-08. This section

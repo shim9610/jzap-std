@@ -11152,3 +11152,49 @@ Kani proof and is not covered by this record.
 
 Counts after this record: `instantiated-kani+guard` 7, confirmed;
 `premise-stated-not-proved` 694.
+
+#### Owner decisions of 2026-12-08: `Send`/`Sync` direction and the B-tree internal-children forms
+
+**1. `unsafe impl Send/Sync` rows (unit 5 question 5, all 42 impl lines).**
+The coordinator explained that the premise of such an impl is the library's
+own obligation, not a caller's: the raw pointer is a private field, so safe
+user code cannot break it. Only a pointer handed over through a public
+`unsafe fn` (for example `Vec::from_raw_parts`) is a caller promise, and those
+rows are already `trust-boundary`. Proposed direction: a type's impl rows
+close only when all three of the following hold, each mechanical:
+
+- (E) equivalence: a shadow type, with each raw pointer replaced by what it
+  stands for, gets the auto trait from the compiler under exactly the impl's
+  bounds (a generic assertion, so it holds for every type argument), with
+  compile-fail cases per bound;
+- (O) ownership: the type's owner closure or ownership induction already in
+  this document is the evidence that the pointer is used only as that owner
+  or borrow; the row cites it;
+- (W) no `&self` write: a new scanner proves that no method taking `&self`
+  writes through the pointer (the same kind of pinned writer-set scanner as
+  the existing ones), with defect controls.
+
+Types whose `&self` methods write through the pointer on purpose (the atomic
+counters of `Arc`) do not fit (W) and stay stated, as the owner already
+decided for the Arc counter rows. The owner's answer, in the owner's words:
+"ㅇㅇ 그방향으로 하고" (yes, that direction). The rule text and the scanner are
+still to be written; no row moves before they exist, pass and are recorded.
+
+**2. B-tree internal-children merge and steals (unit 3 item 6).**
+Measured: these forms verify in Kani only with the parent index and both
+occupancies fixed (14 to 19 minutes per case); the exhaustive split is 3,388
+cases, about 900 machine-hours. The owner chose option (b): the
+internal-children forms close by the Verus model with its source text pins
+(the projection-kind trust boundary of the direction recorded in `1145040`),
+and Kani runs a few boundary cases of the real product code, reported as
+**samples**, not as a proof. The certificate must name these rows with a
+basis that says so (name to be fixed with the rule text) and must not count
+the samples as an exhaustive Kani proof.
+
+The exhaustive campaign itself: the owner's view, in the owner's words, "별도
+클라우드 유료로 한번 해서 돌려버리고 아주가끔씩 돌리는게 맞아보이는데" (run it once
+on separate paid cloud machines, and then only very occasionally). So the
+unit prepares a case generator and a runner (each case a separate run, a
+resumable result file, the exact commands and tool versions), runnable on any
+number of machines. Starting a paid run needs the owner's explicit go ahead
+at that time; it is not started by this record.

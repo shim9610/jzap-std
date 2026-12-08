@@ -11477,3 +11477,25 @@ verified set from the `verify_shared.py --kani --mutations` summary above):
   their casts. Moving them is a further question for the owner.
 - The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
   twice).
+
+#### Merge of the unit 6 handle induction: coordinator verification (2026-12-08)
+
+`claude/i16-shared` at `e1c96d3` was merged in `d384b08` (labelled WIP).
+Under `src/` only `cfg(kani)` proof files changed (`src/shared/handle_proofs.rs`
+new, its include in `src/shared/proofs.rs`). Run by the coordinator on
+`d384b08`, one after another:
+
+| Check | Result |
+| --- | --- |
+| machine code of the five product binaries against `72c1872` | same 691/834/706/645/573, different 0 |
+| `python3 scripts/handle_closure.py --controls --kani --kani-controls` | pass |
+| `python3 scripts/verify_shared.py --kani --mutations` | pass |
+| `python3 scripts/test_verify.py` | 114 tests OK |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| certificate recount (local; the fresh `shared` summaries, the others reused) | below |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri.
+
+Recount: `pinned-handle-induction+trust` 0 to 12, `premise-stated-not-proved`
+599 to 587. The 8 typed-transfer and Rc macro rows outside the decision's 12
+stay stated until the owner decides on them.

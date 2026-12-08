@@ -756,9 +756,9 @@ class PremiseTests(unittest.TestCase):
         for contract in stays:
             self.assertEqual(disposition(contract, verified, closed), STATED_NOT_PROVED)
         # 12 instantiated-kani contracts, 11 instantiated-kani+local heap contracts
-        # the eight scratch contracts (rules A and C, issue #16 unit 8) and the 17
+        # the eight scratch contracts (rules A and C, issue #16 unit 8) and the 18
         # VecDeque entry callers (rule A, issue #16 deque local premises).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 48)
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 49)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -922,8 +922,21 @@ class PremiseTests(unittest.TestCase):
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         entries = set(la.DEQUE_ENTRIES)
-        self.assertEqual(len(entries), 17)
-        self.assertEqual(entries | set(la.DEQUE_LEFT), set(deque_callers.SITES.values()))
+        self.assertEqual(len(entries), 18)
+        self.assertEqual(entries | set(la.DEQUE_LEFT) | {'deque_empty_owner'}, set(deque_callers.SITES.values()))
+        # The constructor caller has no premise; a requires clause on it is refused.
+        self.assertEqual((premise('deque_empty_owner')['basis'], disposition('deque_empty_owner', {'deque_empty_owner'}, closed)),
+                         ('no-premise', 'solver-and-source-connected'))
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            path = Path(tmp) / la.DEQUE_MODEL
+            text = path.read_text()
+            old = '->(out:(usize,usize,usize))\n ensures out.0==0,out.1==0,'
+            self.assertEqual(text.count(old), 1)
+            path.write_text(text.replace(old, '->(out:(usize,usize,usize))\n requires size==0,\n ensures out.0==0,out.1==0,'))
+            with self.assertRaisesRegex(AssertionError, 'no-premise deque caller has a requires clause'):
+                la.check(Path(tmp), closed)
         accepted = la.check(ROOT, closed)
         for name in entries:
             row = la.CONTRACTS[name]

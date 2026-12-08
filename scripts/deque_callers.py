@@ -98,6 +98,16 @@ BODIES={
   'self.span.next().map(|i|{unsafe{self.owner.slot(i).read()}})',
  ('deque/iter.rs', '> DoubleEndedIterator for Drain<', 'fn next_back('):
   'self.span.next_back().map(|i|{unsafe{self.owner.slot(i).read()}})',
+ ('deque/iter.rs', '', 'pub fn drain('):
+  'let(start,end)=crate::vec::edit::checked_range(range,self.len())?;letspan=Span::try_new(start,end)?;lettail=sub(self.len(),end);self.len=Checked::new(start);Ok(Drain{owner:self,span,start,end,tail,})',
+ ('vec/edit.rs', '', 'pub(crate) fn checked_range('):
+  'letstart=super::bounds::lower(range.start_bound())?;letend=super::bounds::upper(range.end_bound(),len)?;crate::slice::geometry::range(start,end,len)',
+ ('deque.rs', '', 'pub const fn new('):
+  'Self{ptr:NonNull::dangling(),cap:Capacity::empty(usize::MAX),head:Checked::new(0),len:Checked::new(0),policy:Unmetered,limit:Unlimited,marker:PhantomData,}',
+ ('deque.rs', '', 'fn empty('):
+  'Self{ptr:NonNull::dangling(),cap:Capacity::empty(limit.max_len()),head:Checked::new(0),len:Checked::new(0),policy,limit,marker:PhantomData,}',
+ ('capacity.rs', '', 'pub(crate) const fn empty('):
+  'Self{count:Checked::new(logical_capacity(mem::size_of::<T>(),0,limit)),element:PhantomData,}',
 }
 # Maintained caller -> text its specification and body must contain (product
 # calls, or the premise for callers that only state a range).
@@ -147,6 +157,8 @@ CALLERS={
  'deque_rotate_left_entry':['closed_ring(s,head,len,cap,limit,size)', 'ifn>len{returnhead;}ifn==0||n==len||size==0{returnhead;}', 'letright=crate::arithmetic::bounded::wrapping_sub(len,n);ifn>right{returndeque_rotate_right_entry(s,head,len,cap,limit,size,right);}', 'deque_rotate_caller(s,head,n,len,cap,false)'],
  'deque_rotate_right_entry':['closed_ring(s,head,len,cap,limit,size)', 'ifn>len{returnhead;}ifn==0||n==len||size==0{returnhead;}', 'letleft=crate::arithmetic::bounded::wrapping_sub(len,n);ifn>left{returndeque_rotate_left_entry(s,head,len,cap,limit,size,left);}', 'deque_rotate_caller(s,head,n,len,cap,true)'],
  'deque_into_vec_entry':['closed_ring(s,head,len,cap,limit,size)', 'deque_normalize_caller(s,head,len,cap,size==0)', 'representation_caller(s)'],
+ 'deque_drain_entry':['crate::slice::geometry::range(start,end,len)', 'crate::span::Span::try_new(start,end)', 'crate::arithmetic::bounded::wrapping_sub(len,end)', 'Some((start,end,tail))'],
+ 'deque_empty_owner':['crate::capacity::logical_capacity(size,0,limit)', '(0,0,cap)'],
  'deque_resize_copy_caller':['crate::arithmetic::bounded::wrapping_sub(new_len,len)', 'deque_physical(head,len,cap,false)', 'crate::deque::geometry::split(tail,extra,cap)', 'crate::arithmetic::bounded::wrapping_add(tail,i)', 'offset_storage(s,at)', 'distinct_nonoverlap_caller(value,s,0,at,1)', 'offset_storage(s,i)', 'distinct_nonoverlap_caller(value,s,0,i,1)'],
 }
 # VecDeque::physical restated with `zst` for the size test.
@@ -198,6 +210,9 @@ SITES={
  ('deque.rs', 'try_from_std_in', None):'deque_raw_parts_caller',
  ('traits.rs', 'try_extend_copy', None):'deque_extend_copy_caller',
  ('traits.rs', 'try_resize', None):'deque_resize_copy_caller',
+ ('iter.rs', 'drain', None):'deque_drain_entry',
+ ('deque.rs', 'new', None):'deque_empty_owner',
+ ('deque.rs', 'empty', None):'deque_empty_owner',
  ('iter.rs', 'next', 'Drain'):'deque_get_caller',
  ('iter.rs', 'next_back', 'Drain'):'deque_get_caller',
  ('iter.rs', 'fmt', 'Drain'):'deque_get_caller',

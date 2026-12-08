@@ -160,6 +160,8 @@ DEQUE_ENTRIES = {
     'deque_rotate_left_entry': ([(DEQUE_EDIT, 'VecDeque', 'rotate_left')], [('deque/edit.rs', '', 'pub fn rotate_left(')]),
     'deque_rotate_right_entry': ([(DEQUE_EDIT, 'VecDeque', 'rotate_right')], [('deque/edit.rs', '', 'pub fn rotate_right(')]),
     'deque_into_vec_entry': ([(DEQUE, 'VecDeque', 'into_vec')], [('deque.rs', '', 'pub fn into_vec(')]),
+    'deque_drain_entry': ([(DEQUE_ITER, 'VecDeque', 'drain')],
+                          [('deque/iter.rs', '', 'pub fn drain('), ('vec/edit.rs', '', 'pub(crate) fn checked_range(')]),
     'deque_search_caller': ([(DEQUE_EDIT, 'VecDeque', 'binary_search_by'), (DEQUE_EDIT, 'VecDeque', 'partition_point')],
                             [('deque/edit.rs', '', 'pub fn binary_search_by('), ('deque/edit.rs', '', 'pub fn partition_point(')]),
     'deque_retain_caller': ([(DEQUE_EDIT, 'VecDeque', 'try_retain_mut'), (DEQUE_EDIT, 'Repair', 'drop')],
@@ -168,8 +170,11 @@ DEQUE_ENTRIES = {
                                 [('deque.rs', "impl Drop for Allocation<'_> {", 'fn drop('),
                                  ('deque.rs', 'Drop for VecDeque<T, P, L> {', 'fn drop(')]),
 }
-# The deque contracts left stated, with the reason (checked, with DEQUE_ENTRIES,
-# to be every maintained caller bound to a deque site).
+# The requires-free constructor caller (premise_status: no-premise), bound to the
+# literals of `new` and `empty`.
+DEQUE_NO_PREMISE = ('deque_empty_owner',)
+# The deque contracts left stated, with the reason (checked, with DEQUE_ENTRIES
+# and DEQUE_NO_PREMISE, to be every maintained caller bound to a deque site).
 DEQUE_LEFT = {
     'deque_get_caller': 'the rows are in the unsafe fn slot, whose callers include Drain, and in Drain::next, '
                         'Drain::next_back and Drain::fmt, entered from user code: the index bound is the invariant of '
@@ -555,8 +560,12 @@ def check_deque(root):
     assert phases == verify_deque.REVIEWED, 'deque files changed: the bindings need review'
     verify_deque.correspondence(root)
     bound = set(deque_callers.SITES.values())
-    assert set(DEQUE_ENTRIES) | set(DEQUE_LEFT) == bound and not set(DEQUE_ENTRIES) & set(DEQUE_LEFT), \
-        ('deque contract list changed', sorted(bound ^ (set(DEQUE_ENTRIES) | set(DEQUE_LEFT))))
+    listed = set(DEQUE_ENTRIES) | set(DEQUE_LEFT) | set(DEQUE_NO_PREMISE)
+    assert listed == bound and not set(DEQUE_ENTRIES) & set(DEQUE_LEFT), ('deque contract list changed', sorted(bound ^ listed))
+    deque_text = (root / DEQUE_MODEL).read_text()
+    for name in DEQUE_NO_PREMISE:
+        head = deque_text[deque_text.index('\nfn ' + name + '('):]
+        assert 'requires' not in head[:head.index('\n{')], ('no-premise deque caller has a requires clause', name)
     for name, (rows, bodies) in DEQUE_ENTRIES.items():
         sites = {(f.split('/')[-1], fn, impl) for f, impl, fn in rows}
         actual = {(f, fn, impl) for (f, fn, impl), caller in deque_callers.SITES.items() if caller == name}

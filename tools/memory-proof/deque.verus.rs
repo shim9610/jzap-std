@@ -809,5 +809,34 @@ fn deque_into_vec_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,
  deque_normalize_caller(s,head,len,cap,size==0);
  representation_caller(s)
 }
+// drain: the range validated by `slice::geometry::range` (through
+// `vec::edit::checked_range`, whose endpoints `start` and `end` are arbitrary
+// here), the span, the retained tail and the published prefix length.
+fn deque_drain_entry(s:RawStorage,head:usize,len:usize,cap:usize,limit:usize,size:usize,start:usize,end:usize)->(out:Option<(usize,usize,usize)>)
+ requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),
+ ensures out.is_some() ==> out.unwrap().0<=out.unwrap().1 && out.unwrap().1 as int+out.unwrap().2 as int==len as int
+  && out.unwrap().0<=cap,
+{
+ let (start,end)=match crate::slice::geometry::range(start,end,len) {
+  Ok(checked) => checked,
+  Err(_) => {return None;}
+ };
+ let _span=match crate::span::Span::try_new(start,end) {
+  Ok(span) => span,
+  Err(_) => {return None;}
+ };
+ let tail=crate::arithmetic::bounded::wrapping_sub(len,end);
+ // `self.len = Checked::new(start)`.
+ Some((start,end,tail))
+}
+// new and empty: the constructor words `head = 0`, `len = 0` and the capacity
+// of `Capacity::empty(limit)` (`usize::MAX` is the limit of `new`). No premise.
+fn deque_empty_owner(limit:usize,size:usize)->(out:(usize,usize,usize))
+ ensures out.0==0,out.1==0,out.1<=out.2<=limit,byte_valid(out.2,size),ring_head(out.0,out.2,size),
+{
+ let cap=crate::capacity::logical_capacity(size,0,limit);
+ assert(cap as int*size as int==0) by(nonlinear_arith) requires cap==0 || size==0;
+ (0,0,cap)
+}
 }
 fn main() {}

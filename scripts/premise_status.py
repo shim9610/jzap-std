@@ -109,6 +109,12 @@ ESTABLISHED = {
              'shared_increment_caller', 'shared_clone_weak_caller', 'scratch_admitted_length_caller',
              'btree_initial_state', 'ledger_new', 'c_full', 'c_first_kept', 'c_try_prefix',
              'e_try_range', 'initialized_box_prefix', 'external_count_before_allocation']),
+    **_rows('no-premise', 'deque_empty_owner has no requires (tools/memory-proof/deque.verus.rs; checked by '
+            'local_acceptance.check_deque): the constructor words of VecDeque::new and VecDeque::empty '
+            '(head 0, length 0 and the capacity of Capacity::empty through the product kernel '
+            'logical_capacity) satisfy the VecDeque invariant for every limit and element size, as '
+            'empty_owner does for Vec',
+            ['deque_empty_owner']),
     **_rows('no-premise', 'replaced_owner has no requires (tools/memory-proof/operation-closure.verus.rs): '
             'each bound row is `*self = replacement`, the move of one complete safe value into a Box '
             'owner (src/boxed.rs, src/boxed/foreign.rs, src/boxed/slice.rs, src/boxed/string.rs, '
@@ -989,7 +995,7 @@ STATED = {
               f'maintained requires is exactly the Vec invariant (each adds raw_valid storage and local index '
               f'facts) and every row is in a heap function, so instantiated-kani does not apply',
               ['heap_peek_caller', 'heap_restore_caller']),
-    # Issue #16, deque local premises: 17 entry callers are instantiated-kani+local
+    # Issue #16, deque local premises: 18 entry callers are instantiated-kani+local
     # (scripts/local_acceptance.py, DEQUE_ENTRIES). The callers below keep the
     # raw_valid/ring form; local_acceptance.DEQUE_LEFT has the reason of each one
     # that still has rows, and eight have none (deque_contiguous_caller,

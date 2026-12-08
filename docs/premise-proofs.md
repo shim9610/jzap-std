@@ -8422,3 +8422,142 @@ previous subsection.
 | total | 1,197 | 1,197 |
 
 No Box/Vec credit row is stated now.
+
+## Unit 6: Shared ownership (Rc, Arc, Weak)
+
+Branch `claude/i16-shared`, started from `336ef86` on 2026-12-08. This section
+is the design of the unit under the approved bases. Its result: the approved
+bases, exactly as defined, close none of the 121 stated rows by an owner
+closure. Two rows are exactly the promise of a public unsafe caller
+(`trust-boundary`, below). No product file changed.
+
+### The stated rows
+
+From `shared_bindings.check()` on this tree (187 bindings): 137 rows are bound
+to a stated shared contract, 121 of them under `src/shared.rs` and
+`src/shared/` and 16 under `src/budget*` (`OwnedBudget`,
+`OwnedConcurrentBudget`, `MemoryBudget::limit`). The 121 rows by the premise
+each needs at its site:
+
+| Group | Rows | Contracts (rows) | Premise at the site |
+| --- | ---: | --- | --- |
+| L: a handle that exists on entry | 44 | `shared_header_caller` 22, `shared_value_caller` 7, `shared_source_retirement` 5, `shared_release_caller` 3, `shared_payload_extent` 3, `shared_last_strong` 1, `shared_typed_transfer` 1, `shared_bytes_copy_caller` 1, `shared_prefix_driver` 1 | the handle holds a strong or weak credit, so the control block is allocated and its header initialized; for a strong handle the payload is initialized and the strong word is at least 1 |
+| K: the counter kernels of `src/shared/count.rs` | 25 | `shared_count_credit` 15, `shared_release_caller` 2, `shared_cyclic_publish` 2, `shared_source_retirement` 2, `shared_buffered_clone_caller` 2, `shared_last_weak` 1, `shared_release_credit` 1 | the word the method loads is the word of a block in the phase its caller holds a credit for (`old >= 1` at a release, `shared_valid` with `phase == 1` at a strong clone, `bytes <= isize::MAX` at a retirement) |
+| F: constructor functions that hold a fresh `Allocation` | 17 | `shared_header_caller` 10, `shared_slice_copy_caller` 3, `shared_value_caller` 2, `shared_bytes_copy_caller` 1, `shared_payload_extent` 1 | the pointer is the one `Allocation::new` got from `storage::allocate` for `allocation_layout::<C, P>(value)`, and `Layout::extend` placed the payload inside it |
+| V: bodies of crate-private unsafe functions (`control`, `clone_into`, `control_from_value`) | 13 | `shared_header_caller` 5, `shared_bytes_copy_caller` 3, `shared_value_caller` 2, `shared_prefix_driver` 2, `shared_pointer_frame` 1 | the argument of the library caller (group F or L) |
+| M: macros that expand at user sites (`rc_unsize`, `arc_unsize`, the weak and pin forms, `downcast`) | 11 | `shared_header_caller` 4, `shared_payload_extent` 4, `shared_typed_transfer` 3 | the credit moved through `into_raw` inside the expansion, and the compiler's unsizing coercion |
+| A: `Allocation::new`, `data`, `drop` | 3 | `shared_value_caller` 2, `shared_data_caller` 1 | as F, for the allocation guard itself |
+| C: the cyclic constructors | 3 | `shared_value_caller` 2, `shared_header_caller` 1 | the construction weak credit keeps the forgotten allocation alive |
+| I: the two `assume_init` | 3 | `shared_typed_transfer` 2, `shared_header_caller` 1 | the credit from `into_raw` in the same function, and the caller's promise that the payload is initialized |
+| U: `try_increment_strong_count`, `decrement_strong_count` | 2 | `shared_header_caller` 1, `shared_typed_transfer` 1 | the caller's promise only |
+
+The 16 rows under `src/budget*` are `shared_typed_transfer` 12,
+`shared_count_credit` 2 and `shared_layout_extent` 2: forwarding bodies that
+reach the ledger through `Rc::as_ref`, `Rc::try_clone` and `Rc::try_new` (and
+the `Arc` forms). Their premise is that of groups L and F. (The two
+`shared_release_credit` rows under `src/budget*` are `direct-source` already.)
+
+### The invariant of a live control block
+
+In the words of `tools/memory-proof/shared.verus.rs`, the invariant is
+`shared_valid(strong, weak, phase, MAX_COUNT)` together with `raw_valid(h)` of
+the header storage. `strong` and `weak` are not machine words there: they are
+ghost credits, the numbers of live handles. Against the product words of an
+`Rc` block (`LocalCount`):
+
+| Phase | Strong word | Weak word | Storage |
+| --- | --- | --- | --- |
+| 0, constructing (cyclic) | 0, or `retired_state(layout.size())` under a metered policy | number of `Weak` handles, the construction weak included | allocated, header initialized, payload not |
+| 1, live | number of `Strong` handles, in `1..=MAX_COUNT` | number of `Weak` handles plus the implicit one | allocated, header and payload initialized |
+| 2, payload destruction | 0, then `retired_state(bytes)` under a metered policy | number of `Weak` handles plus the implicit one held by `WeakRelease` | allocated, header initialized |
+| 3, retired | as left by phase 2 | number of `Weak` handles | allocated while the weak word is not 0 |
+
+For `Arc` (`AtomicCount`) the strong word also carries the rejected
+reservations of `buffered_clone_strong` that are not yet rolled back, and the
+weak word the `RETIRED` flag and the transient `LOCK` of `unique`.
+
+So the invariant is a relation between a block and the set of all handles
+that point to it. It is not a predicate over the fields of one value. A
+predicate over one handle (`1 <= strong word <= MAX_COUNT`, `weak word >= 1`)
+is not preserved by the writers: `Strong::drop` on one of two handles keeps it
+for the other only if the word counted both.
+
+### Constructors and writers of the header words
+
+Every function body of the shared files is pinned as compacted text by
+`shared_bindings.PHASES`; the list below is read from it.
+
+| Kind | Sites |
+| --- | --- |
+| Header constructor | the one `Control { strong, weak, policy, data: () }` literal, in `Allocation::new` |
+| Counter writers (`LocalCount`) | `increment` (through `clone_strong`, `clone_weak`, `upgrade`), `release` (and `release_weak`), `take_last`, `publish`, `retire` |
+| Counter writers (`AtomicCount`) | `buffered_clone_strong`, `increment`, `clone_weak`, `upgrade`, `release`, `release_weak`, `take_last`, `publish`, `retire`, `unique` |
+| Calls of the writers | `clone_strong`: `Strong::try_clone`. `clone_weak`: `Strong::try_downgrade`, `Weak::try_clone`. `upgrade`: `Weak::try_upgrade`, `Strong::try_increment_strong_count`. `release`: `Strong::drop`, `Strong::into_inner`. `release_weak`: `WeakRelease::drop`. `take_last`: `Strong::try_unwrap`, `Strong::try_make_mut`. `publish`: the two cyclic constructors. `retire` (through the free `retire`): `try_unwrap`, `into_inner`, `drop_slow`, `try_make_mut`. `unique`: `get_mut`, `try_into_pin`, `try_make_mut` |
+| Policy word | `ManuallyDrop::take` in `Allocation::drop` and `WeakRelease::drop` |
+| Handles created | `Strong` literals in `Allocation::finish`, the two cyclic constructors, `try_clone`, `try_upgrade`, `from_raw`; `Weak` literals in `new` (empty), the two cyclic constructors, `try_downgrade`, `try_clone`, `from_raw` |
+| Handles retired without `Drop` | `into_raw` (both types), `try_unwrap`, `into_inner`, `mem::forget` of the allocation guard and of the construction weak, the store `this.ptr = ptr` and the replacement `*this = a.finish(ptr)` in `try_make_mut` |
+| Public unsafe entries | `Strong::from_raw`, `Weak::from_raw`, `try_increment_strong_count`, `decrement_strong_count`, the two `assume_init`, `into_pin_unchecked`, `into_inner_unchecked`; the macros of group M |
+
+### Why the approved bases do not close the groups
+
+| Basis | Needed by | Why it does not apply as defined |
+| --- | --- | --- |
+| `instantiated-kani` (and rules A, B, C on top of it) | L, K, C, I, and the 16 budget rows | The basis needs an owner invariant that each harness assumes on entry and an inductive closure over the owner's writers, pinned by the scanner (`scripts/owner_closure.py`: a struct, its words as fields, literals, assignments and lends). The invariant here is the count relation above. Its induction is over the sites that create and retire handles, with the counter word changing by the same amount; that is the argument of `pinned-ownership-induction`, which the rule limits to the charge-ownership premise of the four credit contracts of unit 2 |
+| `instantiated-kani` with `Allocation<C, P>` as the owner | A, F, V | `Allocation` is a struct with one literal and no writer, so its sites fit the scanner. Three points are outside the definition: (1) the rule lists a zero-sized element for whole methods and sized elements for pointer-free capacity paths, and every `Allocation` method reads or writes the header through the pointer at a layout that is never zero-sized (whole methods on stubbed storage are rule E, approved for `Vec<u8>` only and not applied); (2) `check_instantiated` requires every row in a function of the owner generic in its element type, and the rows of F and V are in `Strong` constructors and in `control`/`clone_into`; (3) the local facts at the rows of F and V (the payload type's layout is the `value` passed to `Allocation::new`; a source slice is apart from the new allocation) sit at calls of `core` functions (`ptr::write`, `copy_nonoverlapping`, `NonNull::new_unchecked`), and rule A discharges a local fact only at a product callee replaced by a precondition stub or by a verified maintained caller of the product function |
+| `instantiated-kani@method` | K | Admits the four `LedgerCell` methods and the two `budget` methods of `src/budget/owned.rs`, by name |
+| `relaxed-projection` | the `AtomicCount` rows of K | Exactly and only the location `ConcurrentMemoryBudget::used` behind `LedgerAtomic` |
+| `trust-boundary` | M, I | The premise is not one item: the credit comes from an `into_raw` call inside the expansion or the function (library code), and only the rest is the caller's promise or the compiler's coercion |
+| `trust-boundary` | U | Applies: each of the two rows is inside a public unsafe fn and its premise is that function's documented caller contract. See "Group U" below |
+
+Twelve rows of `shared_header_caller` are a `NonNull::new_unchecked` of a
+pointer that was just read out of a `NonNull` and cast (`control` for `[T]`,
+`str`, `CStr` and the native shapes, `uninit_slice`, the slice `assume_init`,
+`into_slice`, `into_bytes`, the four unsizing macros). The maintained contract
+asks `raw_valid(h)` of them; what they need is that a `NonNull` is not null.
+That is a `core` fact, but rule C admits `core-semantics` conjuncts only for a
+safe slice beside an owner invariant, and the contract-level `trust-boundary`
+check is written for a public unsafe fn. They stay stated.
+
+### Probes (disposable copy, not committed)
+
+Kani 0.68.0, CBMC 6.11.0, on a copy of `336ef86` with three harnesses appended
+to `src/shared/proofs.rs`; `Rc<u64>`, `Unmetered`:
+
+| Probe | Result |
+| --- | --- |
+| a live block with arbitrary words `1..=MAX_COUNT`; `try_clone` and `try_downgrade` change exactly one word by one or refuse at `MAX_COUNT` with no change | verified, 1.0 s |
+| the same block; `drop` of the handle: `strong - 1`; at 1 with other weak owners the word is 0 and the weak word falls by one; at 1 and 1 the block is freed | verified, 0.8 s, 3 of 3 covers |
+| `Allocation::<LocalCount, Unmetered>::new` over every valid value `Layout` on Kani's allocator, then the guard dropped: the fields equal `allocation_layout(value)` and the payload fits behind the offset | verified, 1.8 s, 1 of 1 cover |
+
+They show that per-transition harnesses over every counter word are feasible
+at an `Rc` instantiation. They are not evidence for any row: no basis admits
+them, and the fixture writes the two words itself.
+
+### Decisions for the owner
+
+1. **Credit induction for handles (groups L, C, the `LocalCount` rows of K,
+   the `Rc` rows under `src/budget*`; about 70 rows at `Rc`).** Approve a basis
+   for "a live handle holds one credit of its block", in the manner of
+   `pinned-ownership-induction`: the sites that create or retire a `Strong` or
+   `Weak` and the calls of the counter writers pinned by the scanner, each
+   mapped to an actual-Rust Kani harness that runs the real function from a
+   block with arbitrary words and shows the word moved by exactly the handles
+   created or retired; trusted: move semantics and at-most-once `Drop`. This
+   would be a new checker beside `scripts/charge_closure.py`, a `cfg(kani)`
+   harness file under `src/shared/`, a rule text here and its wiring in
+   `premise_status.py`. Without it these rows stay stated.
+2. **`Allocation` as an owner (groups A, F, V; 33 rows).** Approve the three
+   points of the table above: sized whole-method harnesses on Kani's allocator
+   model, rows in functions that hold the guard, and Kani's own pointer checks
+   of the real constructor as the discharge at a `core` callee.
+3. **Arc.** Either a trusted fact for the two `AtomicCount` words in the
+   manner of `relaxed-projection`, or the Arc rows of K (13) stay stated with
+   the Loom and reduced-count evidence they have today.
+4. **Rows of K that hold for every word** (`load`, `new`, `initial_weak`,
+   `live_count`, `external_weaks`, `take_last`, `unique`, `publish`; 17 rows).
+   They are bound to `shared_count_credit` and `shared_cyclic_publish`, whose
+   `requires` they do not need. Rebinding them to contracts without a
+   `requires`, or admitting them to `instantiated-kani@method`, is a rule
+   change and was not done.
+5. **The twelve `NonNull` rows.** Whether "a `NonNull` is not null" may be
+   bound as `core-semantics`.

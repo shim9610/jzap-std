@@ -9532,7 +9532,8 @@ by the coordinating session. Question 2 is approved; for question 3 the unit
 was asked to draft a basis, apply it and report the draft with the rows it
 moves. **The basis `instantiated-kani+guard` below is that draft: it is
 reported under its own name and is pending the owner's review.** Question 4
-(`try_from_std_in`) is not decided and its row stays stated.
+(`try_from_std_in`) was approved later the same day ("Two trust items
+approved", commit `ba35fc2`) and is applied below.
 
 No non-proof product file changed. The only file under `src/` that changed is
 the `cfg(kani)` proof file `src/deque/closure_proofs.rs` (one harness added);
@@ -9547,7 +9548,8 @@ comparison was needed.
 | `instantiated-kani+local` (rule A) | 0 | 40 | 48 |
 | `instantiated-kani+trust` (rule C) | 0 | 0 | 5 |
 | `instantiated-kani+guard` (draft) | 0 | 0 | 10 |
-| `premise-stated-not-proved` | 100 | 54 | 31 |
+| `trust-boundary` (std adoption) | 0 | 0 | 1 |
+| `premise-stated-not-proved` | 100 | 54 | 30 |
 
 Same local recount as before (`target/verification/i16/deque-local/counts.py`);
 `scripts/source_certificate.py` was not run.
@@ -9650,13 +9652,48 @@ the files (`deque_call_table`).
 
 `FOUNDATION_CONTROLS` is 189 (one new control).
 
-### Rows left stated (31)
+### Question 4: the `try_from_std_in` row as `trust-boundary`
+
+`deque_raw_parts_caller` now has one row (`VecDeque::try_from_std_in`) and its
+`requires` is exactly `std_adopted_storage(s)`, a pinned spec (`raw_valid(s)`)
+naming the item "values adopted from `std` satisfy the `std` invariants". The
+record words it "a value handed over by `std`"; that is the existing item
+`std-adoption` of the fixed list, so no second item was added, and the list
+entry now names the Vec that std returns for a VecDeque.
+`premise_status.check_trusted` accepts the item for a signature-pinned
+contract only with the whole function body pinned and the std conversion
+(`alloc::vec::Vec::from(source)`) and the words read from its result inside
+that body. Controls: the solver control `raw_parts_without_adopted_storage`
+and `test_deque_std_adoption_row_refuses_each_unsound_case` (a row in another
+function or file, another item, a missing conversion pin, a wider or changed
+`requires`, a changed spec, a changed product body).
+
+### Rows left stated (30)
 
 `deque_grow_caller` 4, `deque_append_caller` 3, `deque_split_off_caller` 3,
 `deque_clone_slices_caller` 8, `deque_write_slice_caller` 2,
 `deque_clone_slice_caller` 2 (the allocator item, storage of another owner, or
 a caller that is not accepted; reasons in `local_acceptance.DEQUE_LEFT`),
-`deque_raw_parts_caller` 1 (not decided), and the 8 rows on bounded scenarios
+and the 8 rows on bounded scenarios
 (Send/Sync, `from_vec`, the `Retire` and `Rollback` guards).
 
 ### Run
+
+One at a time on the final tree (after the merge of `claude/busy-turing-9o50cg`
+at `ba35fc2`), same tools as the first step:
+
+| Check | Result |
+| --- | --- |
+| the reservation harness alone (`cargo kani --lib --exact`, `--object-bits 10`) | verified, 28.8 s; four assertions per policy succeed and are reached, 8 covers satisfied |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass, 1,031 s, `complete=True`; maintained callers 471 verified and 0 errors; 9 Kani model harnesses; 61 solver controls and 18 text controls detected; 11 compiled controls detected; 100 bindings |
+| `python3 scripts/verify_source.py --group deque-closure --mutations` | pass, 1,302 s; the group with the new harness, 25 of 25 controls detected (run before the merge and before the question 4 change; neither touched `src/deque*` or this group) |
+| `python3 scripts/owner_closure.py --controls` | pass, 115 s; six owners closed, 26 of 26 controls detected |
+| `python3 scripts/test_verify.py` | 104 tests OK (3 new for this unit) |
+| `cargo fmt --all --check`, `bash scripts/verify.sh --check docs` | clean, PASS |
+
+A first `test_verify.py` run failed one test (a fixture listing every
+disposition name lacked the new one); the fixture was extended and the suite
+rerun. Not run: `scripts/source_certificate.py`, the other `verify_source.py`
+groups, `scripts/verify_owner_protocol.py`, `scripts/verify_shared.py` (merged
+from the coordinator branch, not this unit), `cargo test`, clippy, Miri (no
+non-proof Rust file changed).

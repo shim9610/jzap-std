@@ -757,7 +757,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
-| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Question 2 (`Allocation` as an owner: the payload and extent rows) is not decided |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 30 `instantiated-kani+local`; 81 rows moved in all, 46 unit rows stay stated |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -9406,3 +9406,180 @@ premise-stated-not-proved 121 to 77, total 134. Under `src/budget*`, 6 rows
 are `pinned-credit-induction+trust` and 10 stay stated.
 
 Open: question 2 (`Allocation` as an owner).
+
+### `Allocation` as an owner (owner decision on question 2 of 2026-12-08)
+
+The record is "`Allocation` as an owner, and contracts over two Vec owners
+(owner decisions of 2026-12-08)" on `claude/busy-turing-9o50cg` (`88f0a5e`):
+`Allocation<C, P>` may be an `instantiated-kani` owner, with rule A local
+facts, under three widenings limited to this owner. This step applies it. No
+product file changed: under `src/` only `cfg(kani)` proof files differ from
+`336ef86` (`src/shared/allocation_proofs.rs` is new; `src/shared/proofs.rs`
+includes it).
+
+**The owner.** `Allocation<C, P>` (`src/shared.rs`) has the fields `ptr`,
+`layout`, `offset`. The scanner inventory has one literal of it (in `new`),
+no assignment of a guard field (the only two assignments of the shared files
+are the handle stores of `try_make_mut`), four `mem::forget` of a guard
+(`finish`, the two cyclic constructors, `try_make_mut`) and 15 calls of
+`Allocation::new`. Its invariant, for the value layout it was made for:
+`allocation_layout::<C, P>(value) == Ok((layout, offset))`, the header ends at
+or before `offset`, `offset <= layout.size()`, the payload fits behind it,
+`offset` is a multiple of the payload alignment, and the allocation's
+alignment is at least the header's and the payload's. The pairing of rule B
+(the pointer is the allocation of `layout`) is shown by the drop of the guard
+in the harness: Kani's deallocation check accepts exactly `(ptr, layout)`.
+
+**The three widenings, as applied.**
+
+| Widening | How it is applied | Pin | Kani product-defect control |
+| --- | --- | --- | --- |
+| 1. Whole-method harnesses at sized payloads with pointer access | the harnesses run `Allocation::new`, `data`, `drop` and the constructors on Kani's allocator, at the instantiations listed with each row; no storage stub | every item of the proof file by sha256; no `kani::assume`, `kani::any_where` or `kani::stub` in it | `allocation-drop-other-layout` (the guard deallocates the header layout: Kani's `rust_dealloc` layout check fails); `allocation-data-one-beyond` (`data` one byte further) |
+| 2. Rows outside a function of the owner | a row is in a method of the guard, in a function whose pinned body calls `Allocation::new`, or in `control`, `clone_into` or `control_from_value`; and every function that calls one of those three holds a fresh guard (`check_rows`) | the call counts of the inventory (59 keys) and `ROWS`; a row entry must be exactly one bound row | `allocation-slice-control-shorter` (`[T]::control` with one element more); `allocation-box-copy-shifted` (the copy of `try_from_box_with` one byte into the payload) |
+| 3. Local facts discharged at `core` callees | each row names the callee text in its block (`ptr::write`, `copy_nonoverlapping`, `NonNull::new_unchecked`, a pointer `add`, `InitSlot::new`, `prefix::initialize`); the Kani run of the real function checks that call for every input of the instantiation; no precondition stub | the callee text per row; the exact split of each contract's maintained `requires` into owner conjuncts and local facts (`SPLIT`) | `allocation-payload-write-shifted`; `allocation-slice-copy-one-more`; `allocation-str-copy-one-more` |
+
+A further control breaks the closure itself: `allocation-layout-without-the-payload`
+(`allocation_layout` extends the header by an empty layout), detected by the
+invariant assertion.
+
+**Harnesses** (`shared::proofs::allocation::`; 10 of 10 verified, 14 of 14
+covers satisfied; about 65 s of solver time):
+
+| Harness | Instantiation | Asserts |
+| --- | --- | --- |
+| `allocation_new_establishes_the_invariant_for_every_layout` | every valid value `Layout`; `LocalCount`, `Unmetered`; zeroed or not | the invariant; a refusal is `Error::Layout`; the guard dropped |
+| `allocation_new_establishes_the_invariant_under_a_metered_header` | every valid value `Layout`; `AtomicCount`, `Budget::Limited` over a ledger of every limit | the invariant; the ledger holds `layout.size()` and is back at 0 after the drop |
+| `allocation_data_is_the_payload_place` | every size below 2^16, alignments 1 to 4096 | `data` is the base plus the offset; the first and last payload byte are written |
+| `allocation_sized_constructors_place_the_payload` | `u8`, `u64`, a three-word struct, a 64-aligned type | `try_new_in` and `try_init_in` (through `try_new_with_in`) read back the value |
+| `allocation_unwritten_and_cyclic_constructors_place_the_payload` | `u64`, `[u64]` of length 2 | zeroed payloads read 0; the two cyclic constructors read back the value |
+| `allocation_cloning_constructors_place_the_payload` | `u8`, `u64` | `try_from_ref`, `try_clone_payload_with` and the clone branch of `try_make_mut` read back the value on a distinct block |
+| `allocation_slice_constructors_place_every_element_u64`, `..._u8` | every length 0 to 2, every content | `try_copy_from_slice`, `try_from_slice`, `try_from_vec_in`, `try_from_std_vec` read back every element |
+| `allocation_text_constructors_place_every_byte` | `str` `""` and `"ab"`, `CStr` `"ab"` | the bytes read back |
+| `allocation_box_conversion_places_the_payload` | `Box<u64>`, `Box<[u64]>` of length 2 | the payload read back after `try_from_box_with` |
+
+Kani limits met, recorded so that they are not rediscovered: `Allocation::data`
+on a guard of an arbitrary `Layout` fails Kani's offset check (CBMC bounds a
+pointer offset), so `data` has its own harness with sizes from a `u16`; a C
+string literal is not supported (the harness builds the `CStr` from bytes);
+`==` on arrays and slices is `memcmp` and needs an unwinding bound per byte, so
+the harnesses compare elementwise.
+
+**Rows.** 31 rows; every old disposition is premise-stated-not-proved. One row
+(`Allocation::data`) is `instantiated-kani`: the maintained `requires` of
+`shared_data_caller` is exactly the three owner conjuncts. The other 30 are
+`instantiated-kani+local`.
+
+| Contract | Site | Function | New disposition | Instantiation |
+| --- | --- | --- | --- | --- |
+| `shared_value_caller` | `src/shared.rs:63` | `Allocation<C,P>::new` | `instantiated-kani+local` | every valid value Layout; LocalCount with Unmetered, AtomicCount with Budget::Limited |
+| `shared_data_caller` | `src/shared.rs:84` | `Allocation<C,P>::data` | `instantiated-kani` | every valid value Layout; LocalCount with Unmetered, AtomicCount with Budget::Limited; Allocation::data at every size below 2^16 and alignment up to 4096 |
+| `shared_value_caller` | `src/shared.rs:98` | `Allocation<C,P>::drop` | `instantiated-kani+local` | every valid value Layout; LocalCount with Unmetered, AtomicCount with Budget::Limited |
+| `shared_value_caller` | `src/shared.rs:210` | `Strong<T,C,P>::try_new_in` | `instantiated-kani+local` | T = u8, u64, a three-word struct and a 64-aligned type; Rc, Unmetered |
+| `shared_value_caller` | `src/shared.rs:223` | `Strong<T,C,P>::try_init_in` | `instantiated-kani+local` | T = u8, u64, a three-word struct and a 64-aligned type; Rc, Unmetered |
+| `shared_pointer_frame` | `src/shared/convert.rs:20` | `control_from_value` | `instantiated-kani+local` | Box<u64> and Box<[u64]> of length 2; Rc, Unmetered |
+| `shared_value_caller` | `src/shared/convert.rs:40` | `control_from_value` | `instantiated-kani+local` | Box<u64> and Box<[u64]> of length 2; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/convert.rs:69` | `Strong<T,C,P>::try_from_box_with` | `instantiated-kani+local` | Box<u64> and Box<[u64]> of length 2; Rc, Unmetered |
+| `shared_bytes_copy_caller` | `src/shared/convert.rs:76` | `Strong<T,C,P>::try_from_box_with` | `instantiated-kani+local` | Box<u64> and Box<[u64]> of length 2; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/convert.rs:131` | `Strong<[T],C,P>::try_from_std_vec_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_slice_copy_caller` | `src/shared/convert.rs:134` | `Strong<[T],C,P>::try_from_std_vec_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/convert.rs:207` | `Strong<T,C,P>::try_from_ref_in` | `instantiated-kani+local` | T = u8 and u64; Rc, Unmetered; str "" and "ab", CStr "ab"; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/convert.rs:208` | `Strong<T,C,P>::try_from_ref_in` | `instantiated-kani+local` | T = u8 and u64; Rc, Unmetered; str "" and "ab", CStr "ab"; Rc, Unmetered |
+| `shared_value_caller` | `src/shared/value.rs:64` | `T::clone_into` | `instantiated-kani+local` | T = u8 and u64; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:72` | `[T]::clone_into` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_prefix_driver` | `src/shared/value.rs:75` | `[T]::clone_into` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_prefix_driver` | `src/shared/value.rs:78` | `[T]::clone_into` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_bytes_copy_caller` | `src/shared/value.rs:88` | `str::clone_into` | `instantiated-kani+local` | str "" and "ab", CStr "ab"; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:104` | `Strong<T,C,P>::try_clone_payload_with` | `instantiated-kani+local` | T = u8 and u64; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:105` | `Strong<T,C,P>::try_clone_payload_with` | `instantiated-kani+local` | T = u8 and u64; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:127` | `Strong<T,C,P>::try_make_mut` | `instantiated-kani+local` | T = u8 and u64; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:145` | `Strong<T,C,P>::try_make_mut` | `instantiated-kani+local` | T = u8 and u64; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:231` | `Strong<[T],C,P>::try_from_slice_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:232` | `Strong<[T],C,P>::try_from_slice_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:242` | `Strong<[T],C,P>::try_copy_from_slice_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_slice_copy_caller` | `src/shared/value.rs:244` | `Strong<[T],C,P>::try_copy_from_slice_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:271` | `Strong<[T],C,P>::try_from_vec_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_slice_copy_caller` | `src/shared/value.rs:274` | `Strong<[T],C,P>::try_from_vec_in` | `instantiated-kani+local` | [u8] and [u64] of every length 0 to 2 and every content; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:329` | `Strong<str,C,P>::try_from_str_in` | `instantiated-kani+local` | str "" and "ab", CStr "ab"; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/value.rs:330` | `Strong<str,C,P>::try_from_str_in` | `instantiated-kani+local` | str "" and "ab", CStr "ab"; Rc, Unmetered |
+| `shared_bytes_copy_caller` | `src/shared/value.rs:414` | `core::ffi::CStr::clone_into` | `instantiated-kani+local` | str "" and "ab", CStr "ab"; Rc, Unmetered |
+
+Four of the 31 were not in the 33 rows counted for groups A, F and V: the
+fresh-guard header rows of `try_clone_payload_with` and `try_make_mut`
+(`src/shared/value.rs:104`, `:105`, `:127`, `:145`). They are the same
+pattern (a constructor function that holds a fresh guard and hands its pointer
+to `control` and `clone_into`), and the design had called them group F; they
+are applied here and named in the report. Of the 33, 27 are in the table; 5
+were bound earlier as `NonNull` rows (`uninit_slice` and the four `control`
+bodies); 1 stays stated: the byte copy of the `native_shape` macro (`OsStr`,
+`Path`), which needs a harness under the `std` feature that was not added.
+
+**Wiring.** `premise_status.allocation_basis` grants a row its basis only with
+the marker `allocation-closure:checked` (the certificate adds it after
+`allocation_closure.check` and `check_rows` pass), all 10 harnesses and all 8
+Kani controls in the verified set. `scripts/verify_shared.py` runs the check
+on every run, expects 45 harnesses under `shared::proofs::` (20 model, 15
+credit, 10 allocation), and with `--kani --mutations` runs both sets of Kani
+controls into its summary.
+
+**Controls refused by the text and table checks** (12,
+`allocation_closure.py --controls`): a guard field assigned; a second guard
+literal; a guard forgotten in another constructor; a harness with a
+`kani::assume`; a harness assertion removed; the guard pointer handed to
+`control` by a function without a fresh guard; a row whose block no longer
+holds its pinned callee; a row in a function that holds no guard; a `requires`
+split with an unlisted conjunct; an `instantiated-kani` row of a contract with
+local facts; an entry without a site; a harness that does not run its site's
+function. The unit test `test_allocation_guard_rows_need_the_checked_closure`
+also shows every row stated without the marker, any one harness or any one
+control, and the rows that need more stated with everything present.
+
+**Checks** (this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/allocation_closure.py --controls --kani --kani-controls` | 59 site keys, 31 rows, 8 contract splits; 10 of 10 harnesses, 14 of 14 covers; 12 controls refused; 8 Kani controls detected | 2 min 52 s |
+| `python3 scripts/verify_shared.py --kani --mutations` | PASS, exit 0: 187 bindings; model 462 verified and 0 errors; Kani 45 of 45, 2 of 2 budget, 6 of 6 reduced-count; credit and allocation harnesses again by exact name with their covers; 8 and 8 Kani controls detected; 34 Verus and compiled controls detected | 13 min 2 s |
+| `python3 scripts/test_verify.py` | 103 tests OK | 2 min 39 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 2 min 58 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | 14 s |
+
+The `allocation_closure.py` run was made before the wiring of
+`premise_status.py`, `verify_shared.py` and the tests; the closure script
+itself did not change afterwards, and the `verify_shared.py` run above reran
+its harnesses and Kani controls. Not run on this tree: `owner_closure.py
+--controls` and `verify_deque.py` (no file they read changed since the merged
+tree's run), `scripts/source_certificate.py` (the lines that add the marker and
+the controls to its verified set were not executed), Loom, Miri.
+
+**Unit counts** (shared bindings under `src/shared.rs` and `src/shared/`;
+verified set from the summary of the `verify_shared.py --kani --mutations`
+run above):
+
+| Disposition | `336ef86` | After the first step | Now |
+| --- | ---: | ---: | ---: |
+| solver-and-source-connected | 13 | 21 | 21 |
+| `trust-boundary` | 0 | 10 | 10 |
+| `pinned-credit-induction+trust` | 0 | 26 | 26 |
+| `instantiated-kani` | 0 | 0 | 1 |
+| `instantiated-kani+local` | 0 | 0 | 30 |
+| premise-stated-not-proved | 121 | 77 | 46 |
+| total | 134 | 134 | 134 |
+
+81 rows are moved against `336ef86` in all (75 under `src/shared*`, 6 under
+`src/budget*`). The certificate was not run.
+
+**Rows left stated in the unit (46)**, by reason:
+
+- the payload of a block reached through a handle that exists on entry
+  (`shared_value_caller` in `try_unwrap`, `into_inner`, `get_mut`,
+  `drop_slow`, `as_ref`, `try_make_mut`, the cyclic constructors;
+  `shared_payload_extent`, `shared_prefix_driver` and the byte copy of
+  `try_make_mut`): the handle's block was built by a guard, but no approved
+  rule carries the guard's extent from the constructor to a later function;
+- the 7 `shared_source_retirement` rows (`Layout::for_value(..).size() <=
+  isize::MAX`);
+- the 14 `AtomicCount` rows (question 3) and `LocalCount::retire`;
+- the macro rows that expand at user sites, the `assume_init` handle rows and
+  `try_into_array`, `try_default` (a typed transfer through `from_raw` with a
+  caller or compiler promise beside the credit);
+- the `native_shape` byte copy (needs the `std` feature harness).

@@ -229,6 +229,116 @@ class ReplayTests(unittest.TestCase):
         # The shared Kani job counts the model harnesses and the credit harnesses.
         self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES))", (ROOT / 'scripts/verify_shared.py').read_text())
 
+    def test_unit6_rows_applied_by_precedent_keep_their_pins(self):
+        # Issue #16, unit 6: the owner's precedent rule of 2026-12-08 applied to questions 4 to 7.
+        import shutil
+        import credit_closure as cc
+        import premise_status as ps
+        import shared_bindings as sb
+        bindings = sb.check()
+        rows = [(b['site'], b['contract']) for b in bindings]
+        count = lambda name: sum(c == name for _, c in rows)
+        # Question 4: 17 counter bodies on contracts without a requires.
+        self.assertEqual({n: count(n) for n in ps.TOTAL_KERNEL_CONTRACTS},
+                         {'shared_count_read_caller': 10, 'shared_observed_word_caller': 1, 'shared_take_last_caller': 2,
+                          'shared_unique_caller': 2, 'shared_publish_caller': 2})
+        self.assertEqual(ps.check_total_kernels(ROOT, rows), ps.TOTAL_KERNEL_CONTRACTS)
+        for name in ps.TOTAL_KERNEL_CONTRACTS:
+            self.assertEqual(ps.disposition(name, {name}), ps.PROVED)
+            self.assertEqual(ps.disposition(name, set()), ps.UNPROVED)
+        kernel = next(s for s, c in rows if c == 'shared_take_last_caller')
+        for moved in (dict(kernel, function='release'), dict(kernel, file='src/shared.rs'), dict(kernel, context='Strong < T , C , P >'),
+                      dict(kernel, kind='unsafe_block')):
+            with self.assertRaisesRegex(AssertionError, 'total kernel row outside its method'):
+                ps.check_total_kernels(ROOT, [(moved, 'shared_take_last_caller')])
+        # Question 5: 8 bare NonNull::new_unchecked blocks, trust-boundary under core-semantics.
+        self.assertEqual(count('shared_non_null_caller'), 8)
+        self.assertEqual(len(sb.NON_NULL_ROWS), 8)
+        self.assertEqual(ps.check_trusted(ROOT, rows)['shared_non_null_caller'], 'core-semantics')
+        self.assertEqual(ps.disposition('shared_non_null_caller', {'shared_non_null_caller'}), ps.TRUSTED)
+        block = next(s for s, c in rows if c == 'shared_non_null_caller')
+        for moved in (dict(block, function='clone_into'), dict(block, expression='unsafe { NonNull::new_unchecked(q) }'),
+                      dict(block, file='src/shared.rs')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned rows'):
+                ps.check_trusted(ROOT, [(moved, 'shared_non_null_caller')])
+        # The blocks that also call from_raw are not rows of the contract.
+        self.assertFalse([k for k in sb.NON_NULL_ROWS if 'from_raw' in k[2]])
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
+            text = model.read_text()
+            model.write_text(text.replace('    requires shared_non_null_source(address),\n', '    requires shared_non_null_source(address), address>1,\n'))
+            with self.assertRaisesRegex(AssertionError, 'not exactly its item'):
+                ps.check_trusted(tmp)
+            model.write_text(text.replace('    address!=0\n}', '    true\n}'))
+            with self.assertRaisesRegex(AssertionError, 'spec changed'):
+                ps.check_trusted(tmp)
+            head = 'fn shared_take_last_caller(old:usize)->(out:Option<usize>)\n'
+            self.assertEqual(text.count(head), 1)
+            model.write_text(text.replace(head, head + '    requires old<=1,\n'))
+            with self.assertRaisesRegex(AssertionError, 'total kernel contract with a requires'):
+                ps.check_trusted(tmp)
+            model.write_text(text)
+            value = Path(tmp) / 'src/shared/value.rs'
+            source = value.read_text()
+            # The operand no longer read from a NonNull directly before the block.
+            old = 'let raw = NonNull::slice_from_raw_parts(a.ptr.cast::<MaybeUninit<T>>(), len);'
+            self.assertEqual(source.count(old), 1)
+            value.write_text(source.replace(old, old + '\n        let raw = raw;'))
+            with self.assertRaisesRegex(AssertionError, 'pinned NonNull row changed'):
+                ps.check_trusted(tmp)
+            value.write_text(source)
+            ps.check_trusted(tmp)
+        saved = dict(ps.TRUST_BOUNDARY)
+        try:
+            ps.TRUST_BOUNDARY['shared_non_null_caller'] = 'public-unsafe-caller'
+            with self.assertRaisesRegex(AssertionError, 'row-pinned trust contract of another item'):
+                ps.check_trusted(ROOT)
+            ps.TRUST_BOUNDARY['shared_non_null_caller'] = 'core-semantics'
+            ps.TRUST_BOUNDARY['shared_raw_decrement_caller'] = 'core-semantics'
+            with self.assertRaisesRegex(AssertionError, 'signature-pinned trust contract of another item'):
+                ps.check_trusted(ROOT)
+        finally:
+            ps.TRUST_BOUNDARY.clear()
+            ps.TRUST_BOUNDARY.update(saved)
+        # Questions 6 and 7: 32 rows of the credit closure, reported as the +trust form.
+        hit = cc.check_rows(ROOT, bindings)
+        self.assertEqual((sum(hit.values()), len(hit)), (32, 30))
+        self.assertIn(ps.CREDIT, ps.DISPOSITIONS)
+        self.assertIn(ps.CREDIT_TRUST, ps.NAMED_BASES)
+        full = {c for _, c in rows} | {ps.CREDIT_CHECKED} | {'kani:' + cc.qualify(n) for n in cc.HARNESSES} \
+            | {'kani-control:' + c[0] for c in cc.KANI_CONTROLS}
+        credit = [(s, c) for s, c in rows if ps.disposition(c, full, None, s) == ps.CREDIT_TRUST]
+        self.assertEqual(len(credit), 32)
+        self.assertEqual(sum(cc.row(c, s)['instantiation'] == cc.RC_ONLY for s, c in credit), 8)
+        self.assertEqual({c: sum(x == c for _, x in credit) for c in {c for _, c in credit}},
+                         {'shared_header_caller': 19, 'shared_release_caller': 5, 'shared_last_strong': 1, 'shared_typed_transfer': 7})
+        # Without the checked closure, any one harness or any one product-defect control: stated.
+        for missing in (ps.CREDIT_CHECKED, 'kani:' + cc.qualify(cc.HARNESSES[3]), 'kani-control:' + cc.KANI_CONTROLS[5][0]):
+            for site, contract in credit:
+                self.assertEqual(ps.disposition(contract, full - {missing}, None, site), ps.STATED_NOT_PROVED)
+        # Rows that need more than the credit stay stated: payload rows, the fresh-allocation rows of
+        # try_make_mut, the retirement rows, the Arc forwarding rows.
+        stays = [(s, c) for s, c in rows if c in ('shared_value_caller', 'shared_source_retirement', 'shared_payload_extent',
+                                                  'shared_bytes_copy_caller', 'shared_slice_copy_caller', 'shared_data_caller')
+                 or 'OwnedConcurrentBudget' in s['context']]
+        self.assertTrue(stays)
+        for site, contract in stays:
+            self.assertEqual(ps.disposition(contract, full, None, site), ps.STATED_NOT_PROVED)
+        make_mut = [(s, c) for s, c in rows if s['function'] == 'try_make_mut' and c == 'shared_header_caller']
+        self.assertEqual(sorted(ps.disposition(c, full, None, s) for s, c in make_mut),
+                         [ps.CREDIT_TRUST, ps.CREDIT_TRUST, ps.STATED_NOT_PROVED, ps.STATED_NOT_PROVED])
+        # A row entry without a bound row is refused.
+        saved_rows = dict(cc.ROWS)
+        try:
+            cc.ROWS[('src/shared.rs', 'Strong<T,C,P>', 'ptr_eq')] = dict(contracts=('shared_header_caller',), instantiation=cc.RC)
+            with self.assertRaisesRegex(AssertionError, 'credit row entry without a bound row'):
+                cc.check_rows(ROOT, bindings)
+        finally:
+            cc.ROWS.clear()
+            cc.ROWS.update(saved_rows)
+
     def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
         # Issue #16, unit 9: the String::from_raw_parts block is bound to its own
         # contract, whose requires is exactly the public unsafe caller's contract.
@@ -827,7 +937,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -847,7 +957,8 @@ class PremiseTests(unittest.TestCase):
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'})
         self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller',
                                           'shared_raw_increment_caller': 'public-unsafe-caller',
-                                          'shared_raw_decrement_caller': 'public-unsafe-caller'})
+                                          'shared_raw_decrement_caller': 'public-unsafe-caller',
+                                          'shared_non_null_caller': 'core-semantics'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)

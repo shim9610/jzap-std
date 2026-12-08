@@ -352,6 +352,67 @@ ASSUMES = {
 }
 
 
+RC = 'C = LocalCount (Rc); Arc is not covered'
+RC_ONLY = 'Rc code only'
+B = 'src/budget/owned.rs'
+P = 'src/shared/pinned.rs'
+HEADER, RELEASE = 'shared_header_caller', 'shared_release_caller'
+# The rows that may have the basis: (file, context, function) -> the contracts whose premise is
+# the credit and the header storage only, the instantiation listed with the row, and, where the
+# function also holds rows of another premise under the same contract, the exact blocks.
+ROWS = {
+    **{(S, '', f): dict(contracts=(HEADER,), instantiation=RC) for f in ('counts', 'data')},
+    **{(S, 'Strong<T,C,P>', f): dict(contracts=(HEADER,), instantiation=RC)
+       for f in ('try_init_cyclic_in', 'try_unwrap', 'as_ptr', 'allocation_policy', 'strong_count', 'weak_count', 'get_mut')},
+    **{(S, 'Weak<T,C,P>', f): dict(contracts=(HEADER,), instantiation=RC)
+       for f in ('try_upgrade', 'strong_count', 'weak_count', 'as_ptr')},
+    (S, 'Strong<T,C,P>', 'into_inner'): dict(contracts=(RELEASE,), instantiation=RC),
+    (S, 'Strong<T,C,P>', 'drop'): dict(contracts=(RELEASE, 'shared_last_strong'), instantiation=RC),
+    (S, 'WeakRelease<T,C,P>', 'drop'): dict(contracts=(RELEASE,), instantiation=RC),
+    (C, 'Strong<[T;N],C,P>', 'into_slice'): dict(contracts=(HEADER,), instantiation=RC),
+    (C, 'Strong<str,C,P>', 'into_bytes'): dict(contracts=(HEADER,), instantiation=RC),
+    (P, 'Strong<T,C,P>', 'try_into_pin'): dict(contracts=(HEADER,), instantiation=RC),
+    (P, 'Pinned<T,C,P>', 'as_ref'): dict(contracts=('shared_typed_transfer',), instantiation=RC),
+    (V, 'Strong<T,C,P>', 'try_make_mut'): dict(contracts=(HEADER,), instantiation=RC,
+                                               blocks=('unsafe{counts(this.ptr)}', 'unsafe{counts(old).0.take_last()}')),
+    (V, 'Strong<[T],C,P>', 'try_init_slice_in'): dict(contracts=(HEADER,), instantiation=RC),
+    (K, 'LocalCount', 'release'): dict(contracts=(RELEASE,), instantiation=RC_ONLY),
+    (K, 'LocalCount', 'release_weak'): dict(contracts=(RELEASE,), instantiation=RC_ONLY),
+    **{(B, 'OwnedBudget', f): dict(contracts=('shared_typed_transfer',), instantiation=RC_ONLY)
+       for f in ('ledger', 'limit', 'occupied', 'reserved', 'available', 'budget')},
+}
+
+
+def row(contract, site):
+    """The ROWS entry of one certificate row, or None."""
+    key = (site.get('file'), compact(site.get('context')), site.get('function'))
+    entry = ROWS.get(key)
+    if entry is None or contract not in entry['contracts']:
+        return None
+    if 'blocks' in entry and compact(site.get('expression')) not in entry['blocks']:
+        return None
+    return entry
+
+
+def check_rows(root, bindings=None):
+    """Every ROWS entry names bound rows of its contracts, in a file of the inventory or an Rc
+    wrapper, and the OwnedBudget rows hold an Rc (the pinned field)."""
+    import shared_bindings
+    bindings = shared_bindings.check(root) if bindings is None else bindings
+    hit = collections.Counter()
+    for b in bindings:
+        if row(b['contract'], b['site']):
+            hit[(b['site']['file'], compact(b['site']['context']), b['site']['function'])] += 1
+    assert set(hit) == set(ROWS), ('credit row entry without a bound row', sorted(set(ROWS) - set(hit)))
+    for (file, context, function), entry in ROWS.items():
+        assert file in files(root) or file == B, ('credit row outside the shared files', file)
+        if 'blocks' in entry:
+            assert hit[(file, context, function)] == len(entry['blocks']), ('pinned credit block changed', function)
+    owned = re.sub(r'\s+', '', (Path(root) / B).read_text())
+    assert 'pubstructOwnedBudget{inner:crate::rc::Rc<MemoryBudget>,}' in owned, 'OwnedBudget does not hold an Rc'
+    return dict(hit)
+
+
 def items(text):
     """name -> compacted fn item of a comment-stripped Rust file (top-level fns)."""
     text = strip_comments(text)
@@ -594,10 +655,10 @@ def main():
             print(f'    {name!r}: {hashlib.sha256(body.encode()).hexdigest()!r},')
         return
     import shared_bindings
-    shared_bindings.check(ROOT)
     rows = check(ROOT)
+    bound = check_rows(ROOT, shared_bindings.check(ROOT))
     verified = set()
-    report = dict(sites=len(rows), dispositions=dict(collections.Counter(r['disposition'] for r in rows)))
+    report = dict(sites=len(rows), rows=sum(bound.values()), dispositions=dict(collections.Counter(r['disposition'] for r in rows)))
     if a.controls:
         report['controls'] = controls(ROOT)
     if a.kani:
@@ -609,7 +670,7 @@ def main():
     out = ROOT / 'target/verification/shared/credit'
     out.mkdir(parents=True, exist_ok=True)
     (out / 'summary.json').write_text(json.dumps(report, indent=2, default=list) + '\n')
-    print(json.dumps(dict(sites=report['sites'], dispositions=report['dispositions'], state=report['status']['state'],
+    print(json.dumps(dict(sites=report['sites'], rows=report['rows'], dispositions=report['dispositions'], state=report['status']['state'],
                           waiting=len(report['status']['waiting']), controls=len(report.get('controls', [])),
                           kani_controls=len(report.get('kani_controls', []))), indent=1))
 

@@ -385,6 +385,80 @@ fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)
 {
     representation_caller(h)
 }
+// Counter kernels that hold for every machine word (issue #16 unit 6, question
+// 4, applied by precedent on 2026-12-08): no `requires`. Each restates the
+// pinned body (shared_bindings.PHASES) over an arbitrary loaded word.
+// load, new, initial_weak, live_count and external_weaks of both counters.
+fn shared_count_read_caller(word:usize,retired:bool)->(out:(usize,usize,usize))
+    ensures out.0<=crate::shared::count::MAX_COUNT,out.0==word || out.0==0,
+        out.1<=word,!retired ==> out.2==1,
+{
+    let live=if word<=crate::shared::count::MAX_COUNT {word} else {0};
+    let external=if word==usize::MAX || word==0 {0} else {(word-1) as usize};
+    let initial=if retired {crate::shared::count::RETIRED|1} else {1};
+    (live,external,initial)
+}
+// AtomicCount::observed_live_word: the classification of one observed word.
+fn shared_observed_word_caller(word:usize,flagged:bool)->(out:Option<usize>)
+    ensures match out {
+        Some(live) => live==word && word!=0,
+        None => word==0 || (word>crate::shared::count::MAX_COUNT && flagged),
+    },
+{
+    if word==0 {
+        None
+    } else if word<=crate::shared::count::MAX_COUNT {
+        Some(word)
+    } else if flagged {
+        None
+    } else {
+        Some(word)
+    }
+}
+// take_last of both counters: only the word 1 is taken, and it becomes 0.
+fn shared_take_last_caller(old:usize)->(out:Option<usize>)
+    ensures match out {
+        Some(next) => old==1 && next==0,
+        None => old!=1,
+    },
+{
+    if old!=1 {
+        return None;
+    }
+    Some(0)
+}
+// unique of both counters: exactly one strong and one weak credit.
+fn shared_unique_caller(strong:usize,weak:usize)->(out:bool)
+    ensures out==(strong==1 && weak==1),
+{
+    strong==1 && weak==1
+}
+// publish of both counters: the strong word becomes 1; the atomic form clears
+// the retirement flag of the weak word and no credit bit.
+fn shared_publish_caller(weak:usize)->(out:(usize,usize))
+    ensures out.0==1,out.1<=weak,
+{
+    let flag=crate::shared::count::RETIRED;
+    let cleared=weak & !flag;
+    proof {
+        assert(cleared<=weak) by(bit_vector)
+            requires cleared==weak & !flag;
+    }
+    (1,cleared)
+}
+// `NonNull::new_unchecked` of a pointer that was read out of a `NonNull` and
+// cast (issue #16 unit 6, question 5, applied by precedent on 2026-12-08): the
+// premise is the Rust guarantee that a `NonNull` is not null (trust item "the
+// compiler, core and alloc behave as documented").
+spec fn shared_non_null_source(address:usize)->bool {
+    address!=0
+}
+fn shared_non_null_caller(address:usize)->(out:usize)
+    requires shared_non_null_source(address),
+    ensures doc_non_null_new_unchecked(out),
+{
+    address
+}
 // `copy_nonoverlapping(source bytes, a.data(), bytes)`: try_from_box_with, the
 // bitwise branch of try_make_mut, and the str, CStr and native-shape clones.
 fn shared_bytes_copy_caller(a:RawStorage,source:RawStorage,offset:usize,bytes:usize)

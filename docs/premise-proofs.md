@@ -8834,3 +8834,182 @@ also need the payload's place inside the allocation, which is question 2;
 isize::MAX`; the `shared_count_credit` rows carry `strong < maximum`, which no
 caller establishes (question 4); the fresh-allocation rows inside
 `try_clone_payload_with` and `try_make_mut` are group F.
+
+### Applied by precedent (owner's precedent rule of 2026-12-08)
+
+The record is "Precedent rule (owner decision of 2026-12-08)" on
+`claude/busy-turing-9o50cg` (`480229a`). It applies questions 4, 5, 6 and 7 and
+keeps the two rows of group U. Questions 2 (`Allocation` as an owner) and 3
+(Arc) are not decided, and nothing was done on them. No product file changed:
+under `src/` only the `cfg(kani)` proof files of the previous subsection
+differ from `336ef86`.
+
+| Item | Rows | New disposition | Precedent | Instantiation |
+| --- | ---: | --- | --- | --- |
+| Question 6 and 7: rows whose premise is the credit and the header storage | 32 | `pinned-credit-induction+trust` | `pinned-ownership-induction+trust` (owner rule of 2026-12-01) for the `from_raw` promise; `instantiated-kani` listing `T = ()` for the rows generic in `C` | 24 rows: `C = LocalCount` (Rc), Arc not covered; 8 rows: Rc code only. Harness payloads `u64`, `[u64]` of length 2, `str`, `dyn Any`; `Unmetered` and `Budget::Limited` |
+| Question 4: counter bodies that hold for every word | 17 | solver-and-source-connected (`no-premise`) | the no-premise contracts (`empty_owner`, `shared_increment_caller`) | every `usize` word (Verus), both counters |
+| Question 5: bare `NonNull::new_unchecked` of a pointer read from a `NonNull` | 8 | `trust-boundary`, item `core-semantics` | the owner's rule that a Rust guarantee is not blocked | none (a type guarantee) |
+| Group U: the two public unsafe count functions | 2 | `trust-boundary`, item `public-unsafe-caller` | `string_raw_parts_caller` (2026-11-29) | none |
+
+**Questions 6 and 7.** `premise_status.py` has the dispositions
+`pinned-credit-induction` and `pinned-credit-induction+trust` (named bases,
+counted separately). `credit_basis` grants a row the `+trust` form only when
+all of the following hold: the row is in `credit_closure.ROWS` under one of the
+contracts listed for its function (and, in `try_make_mut`, is one of the two
+pinned blocks); the marker `credit-closure:checked` is in the verified set
+(the certificate adds it after `credit_closure.check` and `check_rows` pass on
+the source, which includes the pinned `# Safety` clause of both `from_raw`
+functions); all 15 harnesses and all 8 Kani product-defect controls are in the
+verified set. The plain form is never granted while the closure rests on the
+two `from_raw` literals. `check_rows` refuses an entry without a bound row and
+pins that `OwnedBudget` holds an `Rc`.
+
+**Question 4.** Five maintained functions without a `requires`
+(`tools/memory-proof/shared.verus.rs`): `shared_count_read_caller` (`load`,
+`new`, `initial_weak`, `live_count`, `external_weaks`),
+`shared_observed_word_caller`, `shared_take_last_caller`,
+`shared_unique_caller`, `shared_publish_caller`. Each restates the pinned body
+over an arbitrary word and states what it returns. They are restatements: the
+connection to the product body is the text pin of `shared_bindings.PHASES`, as
+for every maintained caller. `shared_bindings.TOTAL_KERNELS` routes the 17
+bodies; `premise_status.check_total_kernels` refuses a `requires` on any of
+the five and a row outside a `LocalCount` or `AtomicCount` method of that
+name. For the atomic bodies the model is one step on one loaded word; it says
+nothing about interleavings (question 3).
+
+**Question 5.** One contract, `shared_non_null_caller`, whose `requires` is the
+one spec `shared_non_null_source(address)` (`address != 0`).
+`shared_bindings.NON_NULL_ROWS` pins the 8 blocks, each with the statement
+directly before it that reads the operand out of a `NonNull`
+(`NonNull::slice_from_raw_parts`, `Self::into_raw(this)`, or `__ptr.as_ptr()`
+of the `NonNull` the weak macros map over). `check_trusted` requires exactly
+that adjacency on the source, a block that is `NonNull::new_unchecked` and has
+no `from_raw`, and every bound row in the table. Of the 12 rows named in the
+design, 4 are not bound here because their block also calls `from_raw`:
+`into_slice` and `into_bytes` have the credit basis above; the blocks of
+`rc_unsize` and `arc_unsize` stay stated (the first is a user-site expansion
+whose credit row was not put in `ROWS`, the second is Arc).
+
+**Rows moved** (old contract, new contract, site, function, new disposition;
+every old disposition is premise-stated-not-proved):
+
+| Old contract | New contract | Site | Function | New disposition | Instantiation |
+| --- | --- | --- | --- | --- | --- |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:131` | `counts` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:140` | `data` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:306` | `Strong<T,C,P>::try_init_cyclic_in` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:318` | `Strong<T,C,P>::try_unwrap` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:364` | `Strong<T,C,P>::as_ptr` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:369` | `Strong<T,C,P>::allocation_policy` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:373` | `Strong<T,C,P>::strong_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:378` | `Strong<T,C,P>::weak_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:405` | `Strong<T,C,P>::get_mut` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:479` | `Weak<T,C,P>::try_upgrade` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:501` | `Weak<T,C,P>::strong_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:509` | `Weak<T,C,P>::weak_count` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared.rs:516` | `Weak<T,C,P>::as_ptr` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/convert.rs:146` | `Strong<[T;N],C,P>::into_slice` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/convert.rs:164` | `Strong<str,C,P>::into_bytes` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/pinned.rs:32` | `Strong<T,C,P>::try_into_pin` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/value.rs:112` | `Strong<T,C,P>::try_make_mut` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/value.rs:128` | `Strong<T,C,P>::try_make_mut` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_header_caller` | `shared_header_caller` | `src/shared/value.rs:220` | `Strong<[T],C,P>::try_init_slice_in` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_last_strong` | `shared_last_strong` | `src/shared.rs:463` | `Strong<T,C,P>::drop` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared.rs:158` | `WeakRelease<T,C,P>::drop` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared.rs:334` | `Strong<T,C,P>::into_inner` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared.rs:459` | `Strong<T,C,P>::drop` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_release_caller` | `shared_release_caller` | `src/shared/count.rs:162` | `LocalCount::release_weak` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_release_caller` | `shared_release_caller` | `src/shared/count.rs:183` | `LocalCount::release` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:27` | `OwnedBudget::ledger` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:31` | `OwnedBudget::limit` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:35` | `OwnedBudget::occupied` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:42` | `OwnedBudget::reserved` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:49` | `OwnedBudget::available` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/budget/owned.rs:76` | `OwnedBudget::budget` | `pinned-credit-induction+trust` | Rc code only |
+| `shared_typed_transfer` | `shared_typed_transfer` | `src/shared/pinned.rs:49` | `Pinned<T,C,P>::as_ref` | `pinned-credit-induction+trust` | C = LocalCount (Rc); Arc is not covered |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:146` | `LocalCount::initial_weak` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:150` | `LocalCount::live_count` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:155` | `LocalCount::external_weaks` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:166` | `LocalCount::new` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:170` | `LocalCount::load` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:266` | `AtomicCount::new` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:270` | `AtomicCount::load` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:347` | `AtomicCount::initial_weak` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:351` | `AtomicCount::live_count` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_count_read_caller` | `src/shared/count.rs:356` | `AtomicCount::external_weaks` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_observed_word_caller` | `src/shared/count.rs:232` | `AtomicCount::observed_live_word` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_take_last_caller` | `src/shared/count.rs:190` | `LocalCount::take_last` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_take_last_caller` | `src/shared/count.rs:382` | `AtomicCount::take_last` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_unique_caller` | `src/shared/count.rs:206` | `LocalCount::unique` | `solver-and-source-connected` |  |
+| `shared_count_credit` | `shared_unique_caller` | `src/shared/count.rs:407` | `AtomicCount::unique` | `solver-and-source-connected` |  |
+| `shared_cyclic_publish` | `shared_publish_caller` | `src/shared/count.rs:198` | `LocalCount::publish` | `solver-and-source-connected` |  |
+| `shared_cyclic_publish` | `shared_publish_caller` | `src/shared/count.rs:388` | `AtomicCount::publish` | `solver-and-source-connected` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/unsize.rs:33` | `rc_weak_unsize` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/unsize.rs:47` | `arc_weak_unsize` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:41` | `[T]::control` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:51` | `str::control` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:197` | `Strong<[T],C,P>::uninit_slice` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:317` | `Strong<[MaybeUninit<T>],C,P>::assume_init` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:408` | `core::ffi::CStr::control` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_non_null_caller` | `src/shared/value.rs:445` | `native_shape` | `trust-boundary` |  |
+| `shared_header_caller` | `shared_raw_increment_caller` | `src/shared.rs:430` | `Strong<T,C,P>::try_increment_strong_count` | `trust-boundary` |  |
+| `shared_typed_transfer` | `shared_raw_decrement_caller` | `src/shared.rs:440` | `Strong<T,C,P>::decrement_strong_count` | `trust-boundary` |  |
+
+**Controls added in this step.** Unit test
+`test_unit6_rows_applied_by_precedent_keep_their_pins`: a total-kernel row in
+another method, file, type or of another kind; a `requires` added to a total
+kernel; the `NonNull` contract with a second conjunct or a changed spec; a
+`NonNull` row in another function, file or with another block; a statement
+inserted between the `NonNull` read and its block; either trust contract under
+the other item; a credit row without the checked closure, without any one
+harness, or without any one product-defect control (stated); the payload,
+retirement and Arc rows stay stated; the two fresh-allocation header rows of
+`try_make_mut` stay stated beside its two credit rows; a `ROWS` entry without
+a bound row. Verus (`verify_shared.py --mutations`), each 464 verified and 1
+error against 465 and 0 for the model: `live_count` returning any word; word 0
+classified live; `take_last` of any word; `unique` ignoring the weak word;
+`publish` storing 2; the `NonNull` caller without its `requires`; the
+`NonNull` spec true for every address.
+
+**Checks** (this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | 90 site keys, 32 rows; 15 of 15 harnesses, 23 of 23 covers; 16 controls refused; 8 Kani controls detected; `closed+trust` | 1 min 37 s |
+| `python3 scripts/verify_shared.py --kani` | PASS: 187 bindings, model 465 verified and 0 errors, Kani 35 of 35 (and the 15 credit harnesses again by exact name with their covers), 2 of 2 budget, 6 of 6 reduced-count | 3 min 11 s |
+| `python3 scripts/verify_shared.py --mutations` | **did not complete**, as before: 22 of 22 Verus controls detected (7 new), 12 of 13 compiled controls, then the stale `budget-compare` anchor | 5 min 5 s |
+| `python3 scripts/test_verify.py` | 101 tests OK (first run: 1 failure, an existing test that lists every disposition name; the two new names were added to it) | 2 min 37 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 3 min 11 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | 14 s |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri, `verify_owner_protocol.py`.
+`source_certificate.py` gained the lines that add `credit-closure:checked` and
+the detected Kani controls of the shared summary to its verified set; they
+were not executed here.
+
+**Counts.** Unit rows (shared bindings under `src/shared.rs` and
+`src/shared/`, `premise_status.disposition` on the bindings of `336ef86` and
+of this tree, verified set from the `verify_shared.py --kani` summary and the
+`credit_closure.py` run above):
+
+| Disposition | `336ef86` | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 13 | 30 |
+| `trust-boundary` | 0 | 10 |
+| `pinned-credit-induction+trust` | 0 | 26 |
+| premise-stated-not-proved | 121 | 68 |
+| total | 134 | 134 |
+
+Under `src/budget*`, 6 of the 16 stated rows moved to
+`pinned-credit-induction+trust` (the `OwnedBudget` forwarding bodies); 10 stay
+stated. By the same 59 rows the certificate would read: stated 853 to 794,
+`trust-boundary` 5 to 15, `pinned-credit-induction+trust` 0 to 32,
+solver-and-source-connected up by 17, total 1,197. The certificate was not run.
+
+**Rows left stated in the unit (68)**: the payload and extent rows that need
+question 2 (groups A, F and V, the payload rows of L, the two fresh header rows
+of `try_make_mut` and `try_clone_payload_with`); the 7 `shared_source_retirement`
+rows; the atomic bodies of K that are not total (`buffered_clone_strong`,
+`clone_strong`, `release`, `release_weak`, `retire`) and `LocalCount::retire`;
+the macro rows of group M except the two weak `NonNull` blocks; the three
+`assume_init` rows less the slice `NonNull` block.

@@ -54,7 +54,7 @@ def main():
     run('parsers',['cargo','build','--locked','--offline','--manifest-path','tools/panic-audit/Cargo.toml','--bin','state_sites','--bin','unsafe_sites','--target-dir','target/panic-inventory'])
     bindings=check();core=core_bindings()
     # Issue #16 unit 6: the pinned site inventory and proof items of the Rc credit closure.
-    credit_sites=credit_closure.check(ROOT)
+    credit_sites=credit_closure.check(ROOT);credit_rows=credit_closure.check_rows(ROOT,bindings);credit_controls=[]
     # The storage kernel is placed in front of the model in every composition.
     template=storage_kernel.kernel()+(ROOT/'tools/memory-proof/shared.verus.rs').read_text()
     squeeze=lambda text:re.sub(r'\s+','',re.sub(r'//[^\n]*','',text))
@@ -82,6 +82,9 @@ def main():
         for name,pattern,count in [('kani','shared::proofs::',20+len(credit_closure.HARNESSES)),('kani-budget','budget::concurrent::proofs::',2)]:
             _,log=run(name,['cargo','kani','--lib','--harness',pattern])
             assert f'Complete - {count} successfully verified harnesses, 0 failures, {count} total.'in log
+        # The credit harnesses again by exact name, with every cover satisfied, and the product-defect controls.
+        credit_closure.kani(ROOT,OUT/'credit')
+        if a.mutations:credit_controls=credit_closure.kani_controls(ROOT,OUT/'credit')
         reduced=['reduced_model_guard_matches_every_bounded_raw_reservation',
             'buffered_increment_rolls_back_exactly_its_own_credit',
             'flagged_weak_clone_release_preserves_layout_and_lock_separation',
@@ -109,6 +112,14 @@ def main():
           ('raw-increment-without-contract','fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)\n    requires shared_raw_credit_contract(h,strong),\n','fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)\n'),
           ('raw-decrement-without-contract','fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)\n    requires shared_raw_credit_contract(h,strong),\n','fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)\n'),
           ('raw-credit-contract-without-storage','    raw_valid(h) && strong>=1\n','    strong>=1\n'),
+          # Issue #16 unit 6, questions 4 and 5 (applied by precedent): the total kernels and the NonNull caller.
+          ('count-read-live-above-maximum','    let live=if word<=crate::shared::count::MAX_COUNT {word} else {0};','    let live=word;'),
+          ('observed-word-zero-is-live','    if word==0 {\n        None\n    } else if word<=crate::shared::count::MAX_COUNT {','    if word<=crate::shared::count::MAX_COUNT {'),
+          ('take-last-of-any-word','    if old!=1 {\n        return None;\n    }\n    Some(0)','    Some(0)'),
+          ('unique-with-weak-owners','    strong==1 && weak==1\n}','    strong==1\n}'),
+          ('publish-two','    (1,cleared)','    (2,cleared)'),
+          ('non-null-without-source','    requires shared_non_null_source(address),\n',''),
+          ('non-null-source-any-address','    address!=0\n}\nfn shared_non_null_caller','    true\n}\nfn shared_non_null_caller'),
         ]:model('mutation-caller-'+name,replace_once(template,old,new),True)
         model('mutation-admission-arguments',replace_once(template,'crate::budget::admission::admit(limit,used,bytes)','crate::budget::admission::admit(used,limit,bytes)'),True)
         model('mutation-unbounded-debt',replace_once(template,'0<=pending<maximum','0<=pending'),True)
@@ -185,7 +196,7 @@ def main():
                     row['detected']=True
     assert digest()==before,'shared source changed during verification'
     report=dict(status='pass',source_sha256=before,source_unchanged=True,bindings=bindings,core=core,results=results,kani_run=a.kani,loom_run=a.loom,
-        credit_closure=dict(sites=len(credit_sites),harnesses=[credit_closure.qualify(n) for n in credit_closure.HARNESSES]),
+        credit_closure=dict(sites=len(credit_sites),rows=sum(credit_rows.values()),harnesses=[credit_closure.qualify(n) for n in credit_closure.HARNESSES],kani_controls=credit_controls),
         direct_numeric=direct_numeric,word_domain='Verus Either32Or64; no word-type body rewriting',
         verified_functions=sorted(verified_function_names(template)),
         kani_harnesses=['shared::proofs::'+n for n in re.findall(r'#\[kani::proof\](?:\s*#\[[^\n]+\])*\s*fn (\w+)\(', (ROOT/'src/shared/proofs.rs').read_text())]+[credit_closure.qualify(n) for n in credit_closure.HARNESSES]+['budget::concurrent::proofs::concurrent_budget_admission_all_machine_words','budget::concurrent::proofs::actual_concurrent_reservation_commit_and_cancel'],

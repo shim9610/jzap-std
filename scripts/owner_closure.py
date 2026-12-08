@@ -95,6 +95,8 @@ PROOF_FILES = {
     'vec::edit::panic_proofs::': 'src/vec/edit_proofs.rs',
     'vec::ownership::panic_proofs::': 'src/vec/ownership_proofs.rs',
     'deque::proofs::closure::': 'src/deque/closure_proofs.rs',
+    # Issue #16, unit 4 (owner decision of 2026-12-08): the Drain guard, below deque::iter.
+    'deque::iter::guard_proofs::': 'src/deque/guard_proofs.rs',
     'collections::binary_heap::proofs::closure::': 'src/collections/binary_heap/closure_proofs.rs',
     'scratch::proofs::closure::': 'src/scratch/closure_proofs.rs',
 }
@@ -109,6 +111,8 @@ HELPERS = {
     ('src/vec/edit_proofs.rs', 'closure_extract'): ['kani::assume(state.is_ok())', 'kani::assume(closure_extract_invariant(&extract))'],
     ('src/boxed/buffer_proofs.rs', 'closure_owner'): ['kani::assume(layout.is_ok())', 'kani::assume(closure_invariant(&owner))'],
     ('src/deque/closure_proofs.rs', 'closure_deque'): ['kani::assume(closure_invariant(&owner))'],
+    # The pair invariant of a Drain guard with the owner it borrows (issue #16, unit 4).
+    ('src/deque/guard_proofs.rs', 'closure_guard'): ['kani::assume(span.is_ok())', 'kani::assume(closure_guard_invariant(&drain))'],
     # A Vec under the Vec invariant, read through the getters pinned in VEC_GETTERS.
     ('src/deque/closure_proofs.rs', 'closure_vec_owner'):
         ['kani::assume(owner.len()<=owner.capacity()&&owner.capacity()<=owner.max_len())'],
@@ -132,6 +136,7 @@ HELPER_OWNERS = {
     ('src/vec/edit_proofs.rs', 'closure_extract'): 'Vec',
     ('src/boxed/buffer_proofs.rs', 'closure_owner'): 'Buffer',
     ('src/deque/closure_proofs.rs', 'closure_deque'): 'VecDeque',
+    ('src/deque/guard_proofs.rs', 'closure_guard'): 'VecDeque',
     ('src/deque/closure_proofs.rs', 'closure_vec_owner'): 'Vec',
     ('src/collections/binary_heap/closure_proofs.rs', 'closure_heap'): 'Vec',
     ('src/scratch/closure_proofs.rs', 'closure_vec_owner'): 'Vec',
@@ -517,7 +522,7 @@ PROOF_SETS = {
     'Vec': ['src/vec/query_proofs.rs', 'src/vec/metadata_proofs.rs', 'src/vec/growth_proofs.rs',
             'src/vec/edit_proofs.rs', 'src/vec/ownership_proofs.rs'],
     'Buffer': ['src/boxed/buffer_proofs.rs'],
-    'VecDeque': ['src/deque/closure_proofs.rs'],
+    'VecDeque': ['src/deque/closure_proofs.rs', 'src/deque/guard_proofs.rs'],
     'BinaryHeap': ['src/collections/binary_heap/closure_proofs.rs'],
     # One proof file holds the ScratchBuf and the borrowed Scratch harnesses.
     'Scratch': ['src/scratch/closure_proofs.rs'],

@@ -1088,8 +1088,8 @@ class PremiseTests(unittest.TestCase):
             self.assertEqual(disposition(contract, verified, closed), STATED_NOT_PROVED)
         # 12 instantiated-kani contracts, 11 instantiated-kani+local heap contracts
         # the eight scratch contracts (rules A and C, issue #16 unit 8) and the 30
-        # VecDeque callers (18 entries, 6 growth entries, 4 guard callers, 2 helpers; issue #16 unit 4).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 61)
+        # VecDeque callers (18 entries, 6 growth entries, 3 guard callers, 1 helper; issue #16 unit 4).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 59)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -1443,7 +1443,9 @@ class PremiseTests(unittest.TestCase):
                'drain_guard(start,end,tail,cap,*old(span)),\n ensures true,\n{\n'
                ' let length=crate::arithmetic::bounded::wrapping_add(end,tail);\n proof { closed_ring(s,head,length,cap,limit,size); }\n match span.next() {',
                'guard caller does not preserve the invariant')
-        edited(la.DEQUE_MODEL, 'drain_guard(start,end,tail,cap,span),\n{', 'span.wf(),\n{', 'undischarged or missing local fact')
+        tail = (',\n ensures drain_guard(start,end,tail,cap,*final(span)),\n{\n let length=crate::arithmetic::bounded::wrapping_add(end,tail);\n'
+                ' proof { closed_ring(s,head,length,cap,limit,size); }\n match span.next_back() {')
+        edited(la.DEQUE_MODEL, 'drain_guard(start,end,tail,cap,*old(span))' + tail, 'old(span).wf()' + tail, 'undischarged or missing local fact')
         # The writer set of the guard words in the product file (the hash pin is
         # lifted here to reach the scan): an assignment of a guard word, a second
         # literal, another span transition, an owner store outside Finish.
@@ -1465,6 +1467,28 @@ class PremiseTests(unittest.TestCase):
                         la.check(root, closed)
                 with self.assertRaisesRegex(AssertionError, 'deque files changed'):
                     la.check(root, closed)
+        # The Kani proof of the product guard (owner decision of 2026-12-08): a
+        # harness out of its group, with an assumption or a weaker assertion, a
+        # weaker pair invariant, a missing product defect control.
+        import verify_source
+        self.assertEqual(set(la.GUARD_NEEDS), set(la.DEQUE_GUARDS))
+        for short in la.GUARD_HARNESSES:
+            with self.assertRaisesRegex(AssertionError, 'guard harness not in a group'):
+                la.check(ROOT, closed, groups={k: v for k, v in groups.items() if k != la.GUARD_H + short})
+        edited(la.GUARD_PROOF, '    let mut drain = closure_guard(&mut owner);\n', '    let mut drain = closure_guard(&mut owner);\n    kani::assume(drain.tail == 0);\n',
+               'guard harness not admissible')
+        edited(la.GUARD_PROOF, '    assert!(closure_guard_invariant(&drain));\n    assert!(drain.end == end && drain.tail == tail);',
+               '    assert!(drain.end == end && drain.tail == tail);', 'guard harness assertion changed')
+        edited(la.GUARD_PROOF, '    assert!(owner.len() == start + tail);', '    assert!(owner.len() >= start);', 'guard harness assertion changed')
+        edited(la.GUARD_PROOF, '        && drain.span.back() <= drain.end\n', '', 'Kani guard invariant changed')
+        without = [row for row in verify_source.CONTROLS if row[0] != 'guard-deque-finish-length']
+        with patch.object(verify_source, 'CONTROLS', without):
+            with self.assertRaisesRegex(AssertionError, 'without its product defect control'):
+                la.check(ROOT, closed)
+        # Debug for Drain and the helper `slot` are not accepted: no Kani run of fmt.
+        self.assertTrue({'deque_drain_fmt_guard', 'deque_slot_caller'} <= set(la.DEQUE_LEFT))
+        for name in ('deque_drain_fmt_guard', 'deque_slot_caller'):
+            self.assertEqual(disposition(name, {name}, closed), 'premise-stated-not-proved')
         # (3) The helpers: a new product call of `slot` or `copy_ring`, a caller
         # that is not accepted, a caller that no longer reaches the helper, a
         # call from a function outside the caller's rows.
@@ -1473,7 +1497,7 @@ class PremiseTests(unittest.TestCase):
             text = (root / la.DEQUE).read_text()
             old = '    pub fn is_empty(&self) -> bool {\n        self.len() == 0\n    }'
             self.assertEqual(text.count(old), 1)
-            (root / la.DEQUE).write_text(text.replace(old, old + '\n    fn peek_raw(&self) -> *mut T {\n        unsafe { self.slot(0) }\n    }'))
+            (root / la.DEQUE).write_text(text.replace(old, old + '\n    fn shift(&mut self) {\n        unsafe { self.copy_ring(0, 0, 0, false) }\n    }'))
             with patch.object(la, 'check_deque', lambda root: None):
                 with self.assertRaisesRegex(AssertionError, 'deque call table changed'):
                     la.check(root, closed)

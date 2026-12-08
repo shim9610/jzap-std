@@ -28,7 +28,7 @@ fn closure_invariant<T, P: AllocationPolicy, L: LengthPolicy>(owner: &VecDeque<T
 /// word that satisfies `closure_invariant` under the given limit, and nothing
 /// else. A zero-sized element needs no bytes, so the aligned dangling pointer
 /// is valid storage for every count.
-fn closure_deque<T, P: AllocationPolicy, L: LengthPolicy>(
+pub(in crate::deque) fn closure_deque<T, P: AllocationPolicy, L: LengthPolicy>(
     policy: P,
     limit: L,
 ) -> VecDeque<T, P, L> {
@@ -60,7 +60,10 @@ fn closure_vec_owner<T, P: AllocationPolicy, L: LengthPolicy>(policy: P, limit: 
 }
 
 /// The exit check of a closure harness: the invariant, under the same limit.
-fn closure_exit<T, P: AllocationPolicy, L: LengthPolicy>(owner: &VecDeque<T, P, L>, limit: usize) {
+pub(in crate::deque) fn closure_exit<T, P: AllocationPolicy, L: LengthPolicy>(
+    owner: &VecDeque<T, P, L>,
+    limit: usize,
+) {
     assert!(closure_invariant(owner));
     assert!(owner.max_len() == limit);
 }

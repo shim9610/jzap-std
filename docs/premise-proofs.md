@@ -694,6 +694,9 @@ library invariant.
   the `std` invariants.
 - User callbacks return (they do not panic or abort) and satisfy the stated
   trait laws.
+- The operating system and C library calls of the entropy source behave as
+  documented (added by the owner on 2026-12-08; unit 5, the seven call blocks
+  of `src/collections/hash_map/entropy.rs`).
 
 Underneath the whole list, every proof also assumes that the hardware (CPU,
 memory, interconnect) executes the program correctly. A hardware fault such as
@@ -753,7 +756,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 2 | Budget ledger | 15 | `occupied + available <= limit`, charge ownership | Stopped at the design (below): the ledger closure does not close. `occupied + available <= limit` holds after `commit`, cancel and `release` only for the bytes of a live entitlement. Seven product sites release a bare byte count taken from a charge retained by a storage owner of another unit, and no closure pairs an owner's layout and policy with a ledger charge. No contract moved, no file other than this document changed |
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
-| 5 | Hash table | 19 | Table shape, credit, tag and ownership | Stopped at the design on 2026-12-08 ("Unit 5: hash table" at the end of this document). One row closed without a new rule: the literal of `RawTable::empty`, rebound to the new contract `hash_empty_owner` (`no-premise`). The table invariant is over the control bytes on the heap, not over words alone; no approved basis establishes it for every mask, and the storage pairing of a table is not the pairing of rule B. 110 rows stay stated; six decisions are put to the owner. No file under `src/` changed |
+| 5 | Hash table | 19 | Table shape, credit, tag and ownership | Stopped at the design on 2026-12-08 ("Unit 5: hash table" at the end of this document). One row closed without a new rule: the literal of `RawTable::empty`, rebound to the new contract `hash_empty_owner` (`no-premise`). The table invariant is over the control bytes on the heap, not over words alone; no approved basis establishes it for every mask, and the storage pairing of a table is not the pairing of rule B. 110 rows stayed stated and six decisions were put to the owner. Owner decisions of 2026-12-08 applied since: the 7 entropy rows are `trust-boundary` under the new item for the entropy source calls, and the 2 NEON rows are `trust-boundary` under the compiler and `core` item; the 12 `Send`/`Sync` rows and the `into_iter` row are rebound to `hash_auto_trait_owner` and stay stated, with a draft rule (auto-trait shadow) awaiting confirmation. 101 rows of the unit are stated. No file under `src/` changed |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
@@ -9080,3 +9083,274 @@ verified set taken from the hash summary of the run above.
 The 113 are the 110 rows of this unit and the 3 rows of the unit 10 scenario.
 Certificate total, by the recount of the previous subsections: 853 stated
 before, 852 after; 1,197 rows.
+
+### Decision 4 applied: the entropy rows as `trust-boundary` (owner decision of 2026-12-08)
+
+The owner approved question 4 ("Two trust items approved (owner decisions of
+2026-12-08)" above). The fixed trust list has the new item "the operating
+system and C library calls of the entropy source behave as documented"
+("Trust boundary" section; `premise_status.TRUST_BOUNDARY_ITEMS`, key
+`entropy-source`, in those words). Questions 1, 2, 3, 5 and 6 are not decided;
+their rows stay stated and nothing was done on them. The branch was first
+merged with `origin/claude/busy-turing-9o50cg` at `ba35fc2`.
+
+The 7 unsafe blocks of `src/collections/hash_map/entropy.rs` are rebound from
+`hash_layout_ranges` to a contract of their own:
+
+| Part | Where | Text |
+| --- | --- | --- |
+| contract | `tools/memory-proof/hash-map.verus.rs`, `hash_entropy_caller` | `requires entropy_source_contract(length, written)`, the one item: a call that reports a byte count has written at most `length` bytes (`written <= length`); it models `usize::try_from(written)` and ensures a returned count is at most `length` |
+| basis | `premise_status.TRUST_BOUNDARY['hash_entropy_caller'] = 'entropy-source'`, `TRUST_TEXT` | the `requires` is exactly that one conjunct and the spec text is pinned (`check_trusted`) |
+| binding | `scripts/hash_map_bindings.py`, `check()` | every scanner row of `entropy.rs`; a row that is not an unsafe block of `sys_getrandom`, `read_urandom` or `os_seed` fails the binding |
+| pins | `hash_map_bindings.ENTROPY_CALLS`, `entropy_calls` | each of the 7 blocks is exactly one call, on the pointer and length of one safe buffer, a static path, or the descriptor `open` returned; the file has no other unsafe block |
+
+The pinned blocks (comments and whitespace removed):
+
+| Function | Block |
+| --- | --- |
+| `sys_getrandom` | `unsafe{getrandom(buffer.as_mut_ptr().cast(),buffer.len(),flags)}` |
+| `read_urandom` | `unsafe{open(c"/dev/urandom".as_ptr(),O_RDONLY\|O_CLOEXEC)}`, `unsafe{read(fd,rest.as_mut_ptr().cast(),rest.len())}`, `unsafe{close(fd)}` |
+| `os_seed` (Windows) | `unsafe{ProcessPrng(bytes.as_mut_ptr(),bytes.len())}` |
+| `os_seed` (Apple) | `unsafe{CCRandomGenerateBytes(bytes.as_mut_ptr().cast(),bytes.len())}` |
+| `os_seed` (BSD family, Haiku, illumos, Solaris) | `unsafe{arc4random_buf(bytes.as_mut_ptr().cast(),bytes.len())}` |
+
+`check_trusted` handles this contract through a `calls` entry: its rows are
+the pinned call blocks of one file instead of the body of one public
+`unsafe fn`. A row gets the basis only when it is an unsafe block of that
+file, outside any impl, in one of the three functions.
+
+What the basis does not state: that the library passes the right buffer is
+held by the text pins (pointer and length come from the same safe slice or
+array), not by a solver; the pins are of the source text, as for every
+trust-boundary row. The scanner reads every `cfg` variant, so the Windows,
+Apple and BSD blocks are bound although this host compiles only the Linux
+ones.
+
+Controls:
+
+| Control | Change | Result |
+| --- | --- | --- |
+| `entropy-length-past-buffer` (`verify_hash_map.py`, text; compiles) | `getrandom` is given `buffer.len() + 1` | the correspondence check refuses it |
+| `entropy_count_unchecked` (`verify_hash_map.py`, solver) | the maintained function accepts `written == -1` as a count | Verus rejects it |
+| `test_verify.py` (`check_trusted`) | the same call change; a second `unsafe { close(fd) }`; an extra conjunct beside the item; a weakened spec; rows in another function, file, kind or impl | each refused |
+
+No file under `src/` changed (`git diff 336ef86 -- src` is empty), so no
+machine-code comparison was needed.
+
+**Checks** (2026-12-08, the merged tree, one at a time):
+
+RUN_TABLE
+
+`scripts/source_certificate.py` was not run, for the reason given above.
+
+**Row counts** (`premise_status.disposition` on the 114 hash rows, with the
+verified set of the fresh hash summary):
+
+| Disposition (hash rows) | At `336ef86` | After the `empty` row | After decision 4 |
+| --- | ---: | ---: | ---: |
+| `solver-and-source-connected` | 0 | 1 | 1 |
+| `trust-boundary` | 0 | 0 | 7 |
+| `premise-stated-not-proved` | 114 | 113 | 106 |
+| total | 114 | 114 | 114 |
+
+Of the 106, 103 are rows of this unit and 3 are the unit 10 scenario.
+`hash_layout_ranges` now binds 14 rows: the 12 `unsafe impl` rows,
+`Vacancy::load` and `into_iter` (question 5).
+
+### Decision 3 applied: the NEON rows as `trust-boundary` (owner decision of 2026-12-08)
+
+The owner approved question 3 ("NEON lane values and the `Send`/`Sync` rows
+(owner decisions of 2026-12-08)" above). `hash_neon_mask_octet` and
+`hash_neon_nibble_pair` (2 rows, `src/collections/hash_map/group.rs`) are
+`trust-boundary` under the existing item "the compiler, `core` and `alloc`
+behave as documented" (`core-semantics`).
+
+| Part | Where | Text |
+| --- | --- | --- |
+| contracts | `tools/memory-proof/hash-map.verus.rs` | the `requires` of each lemma is one named spec, the item: `neon_weighted_octet(a,..,h)` (each lane of an octet is within its own weight bit after `vandq_u8` with the weights) and `neon_comparison_pair(lo, hi)` (each lane of a comparison result is `0x00` or `0xff`). The conclusions are unchanged and proved by `bit_vector` |
+| basis | `premise_status.TRUST_BOUNDARY`, `TRUST_TEXT` | both `core-semantics`; the one-conjunct `requires` and the spec text are pinned (`check_trusted`, with a reader for `proof fn`) |
+| pins | `hash_map_bindings.NEON_BODIES`, `NEON_CALLS`, `neon_calls` | the whole bodies of `neon_mask` (the weights `1, 2, .., 128`, `vandq_u8`, the two `vaddv_u8`) and `neon_nibbles` (`vshrn_n_u16::<4>`); the two calls of `neon_mask`, with `vceqq_u8(..)` and `vcltzq_s8(..)` as their argument; the one call of `neon_nibbles`, on `vcltzq_s8(vld1q_s8(ptr.cast()))`; no other use of either function |
+
+The rows are compiled only for aarch64 with NEON and are excluded from Kani
+and Miri by `cfg`; nothing on this host executes them. The text pins are
+compared on every host.
+
+Controls:
+
+| Control | Change | Result |
+| --- | --- | --- |
+| `neon-weights` (`verify_hash_map.py`, text; compiles) | the last weight is 129 | the correspondence check refuses it |
+| `neon-nibble-argument` (text; compiles) | `neon_nibbles` is given the loaded bytes instead of a comparison | refused |
+| `neon_pair_not_a_comparison`, `neon_octet_unweighted` (solver) | the spec admits a lane of 254; the first lane is masked with 3 | Verus rejects each |
+| `test_verify.py` (`check_trusted`) | the two text changes; a third call of `neon_nibbles`; an extra conjunct; a weakened spec; a row of the other function or contract | each refused |
+
+### `Send`/`Sync` rows: rebinding (owner direction of 2026-12-08)
+
+The 12 `unsafe impl Send`/`Sync` rows of the hash table and the unsafe block
+of `HashMap::into_iter` are rebound from `hash_layout_ranges` to the new
+contract `hash_auto_trait_owner` (`tools/memory-proof/hash-map.verus.rs`). It
+states their premise in the model's words: every slot a value reaches through
+its raw pointer is granted by what the type states it owns or borrows
+(`reach.subset_of(granted)`). The lemma is verified; its premise has no basis
+and the 13 rows stay `premise-stated-not-proved`. `into_iter` moves the table
+and the policy once out of a `ManuallyDrop`; that is the same ownership
+statement (the moved-out table is the only owner afterwards).
+
+The `unsafe fn` row of `Vacancy::load` is rebound to `hash_probe_caller`,
+which already binds its unsafe block and the other group kernels (sixteen
+readable control bytes from the caller); it stays stated.
+
+`hash_layout_ranges` now binds no row.
+
+Rows of the other units, not rebound here (their sessions own the binding
+scripts): the 30 `unsafe impl` lines listed in the table below under
+`boxed.rs`, `boxed/slice.rs`, `btree_map*`, `deque.rs`, `shared.rs`,
+`string/edit.rs` and `vec.rs`.
+
+### Draft rule: auto-trait shadow
+
+Status: direction approved by the owner on 2026-12-08; rule text awaiting
+owner confirmation. No row has this basis.
+
+**The premise of an `unsafe impl Send` or `Sync`.** For every instantiation
+that meets the impl's bounds, moving the value to another thread (`Send`) or
+sharing `&value` between threads (`Sync`) is free of data races. It has two
+parts:
+
+- *(E) equivalence.* If each raw pointer field is read as what it stands for
+  (the owner of named element types, a shared borrow, an exclusive borrow, or
+  a counted share), the impl's bounds imply what the compiler derives for a
+  type with those fields.
+- *(M) meaning.* The raw pointer is used only as that owner or borrow: nothing
+  else reaches what it points to except as the reading allows, and no `&self`
+  method writes through it without synchronization.
+
+(E) is a statement about types and bounds; the compiler can decide it for
+every type at once. (M) is the ownership invariant of the type.
+
+**Candidate (evaluated): shadow types.**
+
+1. *Shadow.* For each type with such an impl, a compile-only shadow struct
+   (in a test crate; nothing in the product) with the same fields in the same
+   order. Every field type is identical except those of a pinned replacement
+   table: a raw pointer becomes the owner of the element types it stands for
+   (`Box<T>`, `Box<[(K, V)]>`), `&'a X`, `&'a mut X`, or `std::sync::Arc<X>`;
+   a nested library holder (`RawTable`, `Scan`, `Cursor`, `State`,
+   `BorrowState`) becomes its own shadow.
+2. *Field pin.* The scanner compares the product struct's field list (names
+   and types) with a pinned text, and the shadow's field list with the same
+   text under the replacement table. A new field, a changed type or a changed
+   replacement refuses the row.
+3. *Compiler check, for every type.* A generic function whose `where` clause
+   is the impl's bounds, text-pinned from the impl, asserts that the shadow is
+   `Send` (or `Sync`). It compiles only if the bounds imply the shadow's auto
+   trait for all type arguments. This is not an instantiation.
+4. *Non-vacuity.* For each bound of the impl, a compile-fail case: without
+   it the assertion does not compile. A bound the shadow does not need is
+   listed as conservative with its case expected to compile (`P` on the hash
+   `Drain`, `F: Sync` on the two `ExtractIf`).
+5. *Meaning pins.* Per replacement: for an owner, the type is a closed owner
+   or wrapper of `scripts/owner_closure.py` and the pointer field is private;
+   for `&'a mut X` or `&'a X`, every constructor of the type takes that borrow
+   of the source (pinned signatures) and the marker carries `'a`; for a type
+   parameter left out of the bounds (`S` on the hash `Drain` and `ExtractIf`),
+   a scanner pin that the type reaches its `map` field only as `.table`.
+6. *Controls.* A field added to a product struct; a bound removed from an
+   impl (the positive assertion stops compiling); a replacement changed from
+   owner to borrow; a shadow field that diverges; an access to `map.hasher`
+   added to `Drain`.
+
+**What it establishes and what stays trusted.** Items 1 to 4 establish (E) by
+the compiler for every type argument, under the trust item "the compiler,
+`core` and `alloc` behave as documented" (auto-trait derivation and the
+`Send`/`Sync` impls of `Box`, references and `Arc`). They do not establish
+(M). Item 5 pins where each reading comes from, but that the pointer is the
+only path to what it names, and that no `&self` method writes through it,
+is not proved by any of it. Evidence beside it, none for every input: the
+owner closures (words only); Miri with strict provenance and with tree
+borrows on the test suites (aliasing on executed paths; it runs no test aimed
+at threads); Loom for the shared counters only
+(`tools/shared-loom/tests/concurrent.rs`, `headroom.rs`); the existing
+`tests/auto_traits.rs`. A check that could be built for the `&self` part:
+the `memory` scanner lists the write operations of each function, and a pin
+could require that no method with a `&self` receiver of these types has one;
+it does not exist yet.
+
+**Where the candidate does not apply as stated.**
+
+| Case | Impls | Why | What it would need |
+| --- | --- | --- | --- |
+| a type parameter without a bound | hash `Drain`, `ExtractIf` (4): `S` | the literal shadow `&'a mut HashMap<K, V, S, P>` needs `S: Send` or `S: Sync`; the impls are weaker on purpose | a shadow of the table alone and the access pin of item 5; the pin is a text check |
+| the marker is not the right reading | B-tree and hash `IterMut` `Send` (2) | the marker `PhantomData<(&'a K, &'a mut V)>` is itself a field that needs `K: Sync`; the impl has `K: Send`, the bound of `&'a mut (K, V)`. A shadow that keeps the marker does not compile under the impl's bounds (probe below) | the replacement table also replaces the marker; the shadow is the exclusive borrow of the table, declared per impl and pinned to the `&'a mut self` constructor. The pin is weaker here: "same fields" no longer holds for the marker |
+| shared ownership | `Strong`, `Weak` over `AtomicCount` (4) | the shadow is `Arc`, so (E) holds, but (M) is the counter protocol, not uniqueness | unit 6's basis for the counters; Loom is evidence, not a proof |
+| a pointer that is an index, not a borrow | hash `IntoIter` (`scan.ctrl` aliases `table.ctrl`), B-tree `IntoIter` (ownership only through `Cursor`) | two fields name one allocation | the shadow has one owner; the second pointer is replaced by a plain index |
+| interior mutability | none of the 42 structs holds a `Cell`, `UnsafeCell` or atomic directly | a policy `P` may be `&Budget` over a `Cell`; the `P` bounds carry it | nothing beyond the bound; the shadow keeps `P` as a field |
+| variance and drop check | all | `PhantomData` markers also fix variance and drop check, which auto traits do not see | out of the rule; not a `Send`/`Sync` premise |
+| guards | none of the 42 is a guard with a thread-affine resource | | |
+
+**Alternatives compared.**
+
+| Approach | Establishes | Does not | Cost |
+| --- | --- | --- | --- |
+| shadow types (above) | (E) for every type argument, by the compiler | (M) | test-only code, a field scanner pin per type; no product change |
+| parity with the `std` counterpart (`tests/auto_traits.rs`, existing) | the same `Send`/`Sync` answers as the `std` type at four marker types per parameter | a proof for every type; types or parameters without a counterpart (`P`, `L`, `S` on `Drain`, `NodeView`); (M); it also trusts the `std` impls | exists; an instantiated check |
+| one owning-pointer newtype in the product (as `core::ptr::Unique`): the collections hold `Unique<T>` and the auto traits follow | (E) by construction, with one `unsafe impl` pair instead of 42 | (M) for that one type; the borrowing iterators still need a marker type | a product change in every owner; machine-code identity would have to be shown; outside "a proof does not change the product" |
+| `trust-boundary` alone | nothing mechanical | (E) and (M) | none; the fixed list has no item for library ownership |
+
+**Proposed rule text** (for confirmation, not in force):
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` has this
+> basis when the checker establishes items 1 to 5 above for its type, its
+> controls are detected, and the reading of each pointer is one of: owner of
+> a closed owner or wrapper; `&'a mut` or `&'a` borrow pinned to its
+> constructors; counted share whose counter protocol has its own basis. It is
+> reported under its own name with the residual "the pointer is the only path
+> to what its shadow field names, and no shared method writes through it"
+> stated on every row. Whether that residual may be non-blocking is the
+> owner's decision; if not, the rows stay stated until the `&self` write pin
+> exists and the residual is narrowed to uniqueness.
+
+**The 42 impls.** Bounds are of the impl; "shadow" is the reading of the raw
+pointers. Covered means items 1 to 4 would compile with the stated shadow.
+
+| File | Type | `Send` bounds | `Sync` bounds | Shadow of the pointers | Covered |
+| --- | --- | --- | --- | --- | --- |
+| `boxed.rs:229`, `232` | `Box<T: ?Sized, P>` | `T: Send, P: Send` | `T: Sync, P: Sync` | `ptr`: owner of one `T` | yes |
+| `boxed/slice.rs:275`, `277` | `IntoIter<T, P>` | `T: Send, P: Send` | `T: Sync, P: Sync` | `ptr`: owner of the `[T]` allocation | yes |
+| `btree_map.rs:41`, `43` | `BTreeMap<K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `root`: owner of the node tree | yes |
+| `btree_map/entry.rs:21`, `23` | `OccupiedEntry<'a, K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `at`: position inside the `&'a mut` map | yes |
+| `btree_map/entry.rs:25`, `27` | `VacantEntry<'a, K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `at`: position inside the `&'a mut` map; `key` owned | yes |
+| `btree_map/iter.rs:612`, `614` | `Iter<'a, K, V>` | `K: Sync, V: Sync` | `K: Sync, V: Sync` | `&'a` tree | yes |
+| `btree_map/iter.rs:681`, `683` | `IterMut<'a, K, V>` | `K: Send, V: Send` | `K: Sync, V: Sync` | `&'a mut` tree (not the marker) | yes, with the declared shadow |
+| `btree_map/iter.rs:1005`, `1007` | `IntoIter<K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | cursors: owner of the remaining nodes | yes, one owner |
+| `btree_map/operations.rs:364`, `369` | `ExtractIf<'a, K, V, P, F, E>` | `K, V, P, F: Send` | `K, V, P, F: Sync` | cursors inside the `&'a mut` map; `F` owned; `E` only in `PhantomData<fn() -> E>` | yes; `F: Sync` conservative |
+| `btree_map/view.rs:22`, `24` | `NodeView<'a, K, V>` | `K: Sync, V: Sync` | `K: Sync, V: Sync` | `&'a` subtree | yes |
+| `hash_map.rs:51`, `52` | `HashMap<K, V, S, P>` | `K, V, S, P: Send` | `K, V, S, P: Sync` | `table.ctrl`: owner of the slots and control bytes | yes |
+| `hash_map/iter.rs:191`, `192` | `Iter<'a, K, V>` | `K: Sync, V: Sync` | `K: Sync, V: Sync` | `&'a` table | yes |
+| `hash_map/iter.rs:193`, `194` | `IterMut<'a, K, V>` | `K: Send, V: Send` | `K: Sync, V: Sync` | `&'a mut` table (not the marker) | yes, with the declared shadow |
+| `hash_map/iter.rs:259`, `260` | `IntoIter<K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `table`: owner; `scan.ctrl` an index into it | yes, one owner |
+| `hash_map/iter.rs:432`, `433` | `Drain<'a, K, V, S, P>` | `K, V, P: Send`; `S` free | `K, V, P: Sync`; `S` free | detached `table`: owner; `map`: `&'a mut`, reached only as `.table` | only with the access pin |
+| `hash_map/iter.rs:478`, `482` | `ExtractIf<'a, K, V, S, P, F>` | `K, V, P, F: Send`; `S` free | `K, V, P, F: Sync`; `S` free | `scan` inside the `&'a mut` map, reached only as `.table`; `F` owned | only with the access pin |
+| `deque.rs:36`, `40` | `VecDeque<T, P, L>` | `T, P, L: Send` | `T, P, L: Sync` | `ptr`: owner of the ring | yes |
+| `shared.rs:572`, `578` | `Strong<T: ?Sized, AtomicCount, P>` | `T: Send + Sync, P: Send + Sync` | the same | `ptr`: counted share (`Arc`) of the control block | (E) yes; (M) is the counter protocol |
+| `shared.rs:584`, `590` | `Weak<T: ?Sized, AtomicCount, P>` | `T: Send + Sync, P: Send + Sync` | the same | counted share (`std::sync::Weak`) | (E) yes; (M) is the counter protocol |
+| `string/edit.rs:209`, `210` | `Drain<'a, P, L>` | `P: Send, L: Send` | `P: Sync, L: Sync` | `owner`: `&'a mut String<P, L>` | yes |
+| `vec.rs:93`, `94` | `Vec<T, P, L>` | `T, P, L: Send` | `T, P, L: Sync` | `ptr`: owner of the buffer | yes |
+
+Every bound on `P` and `L` is with its policy trait (`AllocationPolicy`,
+`SharedPolicy`, `LengthPolicy`). The hash `IntoIter` impls (`iter.rs:259`,
+`260`) have no `SAFETY` comment. The table was read from the source.
+
+**Probe** (scratch files, not in the tree; local copies
+`target/verification/i16/unit5/pos.rs`, `neg1.rs`, `neg2.rs`; `rustc` 1.95.0,
+`--crate-type lib`). For the six hash types only, with a stand-in policy
+trait: the twelve generic assertions under exactly the impl bounds compile
+with these shadows: a table that owns `Box<[(K, V)]>`; `&'a Table` for
+`Iter`; `&'a mut Table` for `IterMut` (marker replaced); an owned table and
+an index for `IntoIter`; for `Drain` and `ExtractIf` a `&'a mut Table` in
+place of `map`, with `S` and `P` only in a marker. Each assertion needs the
+outlives bounds `K: 'a` and so on, which the product types imply. Two
+negative cases fail to compile as expected: `IterMut` with its marker kept
+under `K: Send` (`K` cannot be shared between threads), and the literal
+shadow `&'a mut Map<K, V, S, P>` with `S` unbounded (`S` cannot be sent).
+The shadows of the other 30 impls were not compiled.

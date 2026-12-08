@@ -252,9 +252,10 @@ fn local_root_link_gives_the_node_condition() {
 #[kani::proof]
 #[kani::unwind(14)]
 fn local_merge_of_leaves_keeps_the_node_condition() {
-    let height: usize = kani::any();
-    kani::assume(height == 0);
-    merge_step(height);
+    // The literal is the whole case `height == 0`. With a symbolic height CBMC
+    // also encodes the edge copy of the internal branch between the two
+    // children, which exhausts memory (docs/premise-proofs.md, Unit 3).
+    merge_step(0);
 }
 
 /// The same step for children that are internal nodes, at any height above zero.
@@ -342,6 +343,6 @@ fn merge_step(height: usize) {
         assert!(unchanged(&counts(&mut children), &before_children));
         assert!(unchanged(&counts(&mut siblings), &before_siblings));
     }
-    kani::cover!(internal && index + 1 < parent_count);
-    kani::cover!(!internal);
+    kani::cover!(index + 1 < parent_count);
+    kani::cover!(index + 1 == parent_count && left_count == 0);
 }

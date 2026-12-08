@@ -9262,6 +9262,66 @@ Verus reports 1 error). Kani was not rerun: the harness file, the statement
 file and the product files are unchanged. `btree_local.py --verus --controls`:
 pass, 7 Verus controls detected, 7 text controls refused.
 
+#### Continuation: the merge memory failure isolated; leaf merge verifies
+
+The coordinating session recorded "Unit 3: the exhaustive case split may use
+more than one bounded word" (a joint split over index and occupancies is
+admitted; pooling stays not admitted) and asked for one fully fixed case
+first, and for the cause if that did not fit. Every probe below is the leaf or
+internal merge harness alone on the 15 GB machine. Probes E3 to E6, E10 and
+E11 used a temporary edit of `node.rs` in the working tree to remove one
+operation of `merge`; the file was restored from git after each and no such
+edit was committed.
+
+| Probe | Result | Time | Peak RSS |
+| --- | --- | ---: | ---: |
+| leaf (`assume(height == 0)`), index 3, left 5, right 5 fixed | out of memory | 86 s | 13.6 GB |
+| E1: also the parent count fixed (only the child header counts free) | out of memory | 76 s | 13.6 GB |
+| E2: E1 without the `node::merge` call (fixture and snapshots only) | completes (the statement fails, as it must) | 53 s | 2.4 GB |
+| E3: E1, `merge` without `free(right, ..)` | out of memory | 86 s | 13.6 GB |
+| E4: also without `fix(parent, ..)` | out of memory | 85 s | 13.6 GB |
+| E5: also without the parent edge move | out of memory | 77 s | 13.6 GB |
+| E6: also without the four pair moves | out of memory | 87 s | 13.6 GB |
+| E7: unmodified `merge`, fixed words, the height a literal `0` | verified | 52 s | 1.6 GB |
+| E8: unmodified `merge`, literal `0`, every other word free | verified | 189 s | 4.2 GB |
+| E9: internal children (`assume(height > 0)`), index 3, left 5, right 5 fixed | out of memory | 95 s | 13.6 GB |
+| E10: E9, `merge` without `fix(left, ..)` | out of memory | 88 s | 13.6 GB |
+| E11: E9, `merge` without `edges(right, 0, left, ..)` | completes in memory (dereference checks fail, as the moved edges are missing) | 487 s | 9.6 GB |
+
+Cause, as far as these runs show: the edge copy between the two children,
+`edges(right, 0, left, start, n)`, a `ptr::copy` whose source and destination
+are both pointers that `merge` read from the parent's edge array. With a
+symbolic height CBMC encodes that copy even in the leaf case, where the
+branch cannot run; with the literal `0` it is not encoded and the leaf case
+verifies with every other word free. In the internal case the copy is real,
+and one fully fixed case does not fit, so the admitted case split does not
+help and the internal merge stops here. Not established: why this copy is so
+much more expensive than the same-node and argument-pointer copies of split
+and insert (no CBMC internals were read).
+
+State of the merge step:
+
+- `local_merge_of_leaves_keeps_the_node_condition` calls `merge_step(0)`.
+  The literal is exactly the case `height == 0`, so no input is lost against
+  the assumption it replaces. It is registered in `btree_local.STATEMENTS` as
+  a part A row without a model lemma (`refines=None`): it verifies, its
+  assertions and assumptions are pinned, and the control
+  `merge-forgets-the-right-pairs` (`set_len(left, l)`) must be detected. It
+  connects to no theorem, because the model has no merge operation yet.
+- `local_merge_of_internal_nodes_keeps_the_node_condition` stays under `OPEN`
+  with the outcome above.
+Final campaign on this tree (`btree_local.py --kani --verus --controls`, run
+alone): `status: pass`, `complete: true`. Kani: split pass 109 s / 3.0 GB,
+insert pass 146 s / 4.0 GB, root-link pass 13 s, merge-leaves pass 217 s /
+4.2 GB, every cover satisfied. Verus: 32 verified, 0 errors. Controls: 5 Kani
+product mutations detected (the four above and `merge-forgets-the-right-pairs`,
+172 s), 7 Verus weakenings detected, 7 text defects refused. `OPEN` holds one
+harness (internal merge), which is not run by the campaign.
+
+- The steals were not measured. Their multi-element edge copies stay inside
+  one child (`edges(right, 0, right, 1, ..)`, `edges(right, 1, right, 0, r)`);
+  only one edge word crosses between the children.
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner

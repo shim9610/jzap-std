@@ -50,7 +50,7 @@ OUT = ROOT / 'target/verification/btree-local'
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
     FACTS: '288e6c655629251505245e773f98e6e4c6dc62ff637851989961dd707a51e057',
-    HARNESSES: '3025f806ceb75d9fdd4806b901fbca295f3f22863fd4cca2e9941f71b256b50c',
+    HARNESSES: '3397686255167bd2b2832f37643421ee7039edb67a8755b2e843c4125cfe14dd',
     MODEL: '0feaf04284c779bcbdb46520400ffe8d96b018a10266f4e5a70d44fbec5fda6f',
 }
 
@@ -83,18 +83,27 @@ STATEMENTS = {
                  'new.parent==0&&new.parent_idx==0', 'unchanged(&counts(&mutpool),&before)'],
         assumes=['height>0&&child_count<=11'], predicate='node_ok', spec='spec_node_ok(*n,internal)',
         refines='node_ok_is_model_node', requires='spec_node_ok(n,internal)', model='abs'),
+    # Part A only: the leaf case of merge verifies; there is no model operation
+    # for merge yet, so this row connects to no theorem.
+    'merge-leaves': dict(
+        kernel=('node.rs', '', 'fn merge<'), harness='local_merge_of_leaves_keeps_the_node_condition',
+        body='merge_step', call='node::merge(parent,index,height,&Unmetered)',
+        asserts=['node_ok(&old_parent,true)', 'node_ok(&old_left,internal)&&node_ok(&old_right,internal)', 'merged==left',
+                 'merge_post(&old_parent,&old_left,&old_right,&new_parent,&new_left,index,internal)',
+                 'unchanged(&counts(&mutchildren),&before_children)', 'unchanged(&counts(&mutsiblings),&before_siblings)'],
+        assumes=['0<parent_count&&parent_count<=11&&index<parent_count',
+                 'left_count<=11&&right_count<=11&&left_count+right_count+1<=11'],
+        predicate='merge_post', spec='spec_merge_post(*op,*ol,*or,*np,*nl,i,internal)', refines=None, requires=None, model=None),
 }
 # Harnesses that exist and do NOT verify here. They are evidence of nothing;
 # they are listed so that their assumptions stay pinned and their recorded
 # outcome is reported. `--open` reruns them and records the outcome again.
 OPEN = {
-    'merge-leaves': dict(harness='local_merge_of_leaves_keeps_the_node_condition', assumes=['height==0'],
-                         recorded='out-of-memory (13.6 GB peak on a 15 GB machine, 2026-12-08), also with the separator index fixed to 3'),
     'merge-internal': dict(harness='local_merge_of_internal_nodes_keeps_the_node_condition', assumes=['height>0'],
-                           recorded='not run (the leaf case does not fit; the unsplit harness ran out of memory)'),
+                           recorded='out-of-memory (13.6 GB peak on a 15 GB machine, 2026-12-08) at one fixed case '
+                                    '(index 3, left 5, right 5); cause isolated to the edge copy between the two children'),
 }
-OPEN_HELPER_ASSUMES = {'merge_step': ['0<parent_count&&parent_count<=11&&index<parent_count',
-                                      'left_count<=11&&right_count<=11&&left_count+right_count+1<=11']}
+OPEN_HELPER_ASSUMES = {}
 # Assumptions of the fixture helpers, each the bound of a header word that the
 # node-local condition gives (a child's count is at most eleven).
 HELPER_ASSUMES = {'pooled': ['count<=11']}
@@ -173,7 +182,8 @@ def check(root=ROOT, pins=None, statements=None):
         seen += len(expected)
     rows = []
     for name, row in statements.items():
-        body = strip(item(harnesses, 'fn ' + row['harness'] + '('))
+        body = strip(item(harnesses, 'fn ' + row.get('body', row['harness']) + '('))
+        assert strip(item(harnesses, 'fn ' + row['harness'] + '(')).count(row.get('body', row['harness']) + '(') >= 1
         assert '#[kani::proof]' in strip(harnesses[:harnesses.index('fn ' + row['harness'] + '(')])[-40:], \
             ('not a Kani harness', name)
         assert body.count(row['call']) == 1, ('harness does not run the pinned kernel call once', name)
@@ -187,10 +197,11 @@ def check(root=ROOT, pins=None, statements=None):
         assert 'verus_spec(out=>ensuresout==' + row['spec'] + ',))]pubfn' + row['predicate'] + '(' in facts, \
             ('predicate is not proved equal to its specification', name)
         # The model lemma takes exactly the specification as its hypothesis.
-        lemma = strip(item(texts[MODEL], 'proof fn ' + row['refines'] + '('))
-        assert re.search(r'\)requires' + re.escape(row['requires']) + r',ensures', lemma), \
-            ('model lemma hypothesis is not exactly the statement', name)
-        assert row['model'] + '(' in lemma, ('model lemma does not conclude the model operation', name)
+        if row['refines'] is not None:
+            lemma = strip(item(texts[MODEL], 'proof fn ' + row['refines'] + '('))
+            assert re.search(r'\)requires' + re.escape(row['requires']) + r',ensures', lemma), \
+                ('model lemma hypothesis is not exactly the statement', name)
+            assert row['model'] + '(' in lemma, ('model lemma does not conclude the model operation', name)
         # The kernel the harness runs is the reviewed product body.
         file, anchor, head = row['kernel']
         source = (root / 'src/collections/btree_map' / file).read_text()
@@ -364,6 +375,8 @@ KANI_CONTROLS = [
      '        set_len(right, n);\n        set_len(node, add(mid, 1));'),
     ('insert-skips-the-relink', 'insert', 'node.rs', '            fix(node, after, super::geometry::insert_span(n, i).2);',
      '            fix(node, add(after, 1), super::geometry::insert_span(n, i).2);'),
+    ('merge-forgets-the-right-pairs', 'merge-leaves', 'node.rs', '        set_len(left, super::geometry::merge_span(l, r).1);',
+     '        set_len(left, l);'),
     ('root-link-wrong-index', 'root-link', 'node.rs', '        (*child.as_ptr()).parent_idx = i as u16;',
      '        (*child.as_ptr()).parent_idx = add(i, 1) as u16;'),
 ]

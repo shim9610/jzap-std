@@ -10747,3 +10747,28 @@ missing control; `deque_drain_fmt_guard` and `deque_slot_caller` stay stated.
 
 Not run: `scripts/source_certificate.py`, the other `verify_source.py` groups,
 `scripts/verify_owner_protocol.py`, Miri.
+
+#### Merge of the Kani proof of the product Drain guard: coordinator verification (2026-12-08)
+
+`claude/i16-deque-local` at `9da7407` was merged in `d5422e8` (labelled WIP).
+The product edit is four lines at the end of `src/deque/iter.rs` (a comment
+and `#[cfg(kani)] #[path = "guard_proofs.rs"] mod guard_proofs;`). Run by the
+coordinator on `d5422e8`, one after another:
+
+| Check | Result |
+| --- | --- |
+| machine code of the five product binaries against `72c1872` | same 691/834/706/645/573, different 0 |
+| `python3 scripts/verify_source.py --group deque-closure --mutations` | pass; the four `guard-deque-*` controls detected |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/test_verify.py` | 105 tests OK |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+
+Not run: `scripts/source_certificate.py`, the other `verify_source.py` groups,
+`cargo test`, clippy, Miri.
+
+Recount: `instantiated-kani+guard` 10 to 7, `premise-stated-not-proved` 691
+to 694 (`Debug for Drain` 1 row and `unsafe fn slot` 2 rows returned to
+stated: no Kani proof of `fmt` was obtained). The basis name and text for the
+7 rows are still not confirmed by the owner: counted with them the stated
+rows are 701.

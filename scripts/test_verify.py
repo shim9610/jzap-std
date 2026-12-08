@@ -3281,4 +3281,48 @@ class BTreeLocalTests(unittest.TestCase):
         self.assertNotIn('premise_status', inspect.getsource(btree_local))
 
 
+class BTreeCampaignTests(unittest.TestCase):
+    """Issue #16 unit 3: the prepared exhaustive campaign and the samples of the internal-children forms."""
+    def test_case_range_is_exact_and_a_missing_case_is_refused(self):
+        import btree_campaign
+        listed = btree_campaign.cases()
+        self.assertEqual(btree_campaign.check_cases(listed), 3388)
+        with self.assertRaisesRegex(AssertionError, 'case list is not the range'):
+            btree_campaign.check_cases(listed[:100] + listed[101:])
+        with self.assertRaisesRegex(AssertionError, 'a case is listed twice'):
+            btree_campaign.check_cases(listed + listed[:1])
+        changed = dict(listed[0], right=listed[0]['right'] + 1)
+        with self.assertRaisesRegex(AssertionError, 'case words changed'):
+            btree_campaign.check_cases([changed] + listed[1:])
+
+    def test_samples_are_admitted_cases_and_the_range_text_is_pinned(self):
+        import btree_local
+        self.assertEqual(len(btree_local.SAMPLES), 7)
+        for kind, index, left, right in btree_local.SAMPLES.values():
+            self.assertTrue(btree_local.case_admitted(kind, index, left, right))
+        facts = (btree_local.ROOT / btree_local.FACTS).read_text()
+        self.assertTrue(btree_local.strip(btree_local.item(facts, 'pub fn case_admitted(')).endswith(
+            '{' + btree_local.CASE_RANGE + '}'))
+        self.assertFalse(btree_local.case_admitted(0, 0, 5, 6))
+        self.assertTrue(btree_local.case_admitted(0, 0, 5, 5))
+        self.assertTrue(btree_local.case_admitted(1, 10, 11, 0))
+
+    def test_outcomes_and_summary_never_count_a_failure_as_a_pass(self):
+        import btree_campaign
+        ok = 'VERIFICATION:- SUCCESSFUL\n ** 1 of 2 cover properties satisfied\nComplete - 1 successfully verified harnesses, 0 failures, 1 total.'
+        self.assertEqual(btree_campaign.outcome(0, ok, False), 'pass')
+        self.assertEqual(btree_campaign.outcome(0, ok.replace('1 of 2', '0 of 2'), False), 'tool-error')
+        self.assertEqual(btree_campaign.outcome(0, ok, True), 'timeout')
+        self.assertEqual(btree_campaign.outcome(1, 'CBMC appears to have run out of memory', False), 'out-of-memory')
+        self.assertEqual(btree_campaign.outcome(1, 'VERIFICATION:- FAILED', False), 'fail')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'r.jsonl'
+            first = btree_campaign.cases()[0]
+            path.write_text(json.dumps(dict(first, outcome='pass', source='other')) + '\n')
+            report = btree_campaign.summary([path], 'current')
+            self.assertEqual(report['passed'], 0)
+            self.assertFalse(report['complete'])
+            self.assertEqual(report['other']['stale source'], 1)
+
+
 if __name__=='__main__':unittest.main()

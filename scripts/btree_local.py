@@ -49,9 +49,9 @@ OUT = ROOT / 'target/verification/btree-local'
 
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
-    FACTS: 'c1a6001dfdf2e703232516ac7d573edb3b1ca426838d04d01fb538bce3610324',
-    HARNESSES: '1e59a4cbab491244f97e22be5f003de3f0dcd83a2c4d4bdad557f9293aed6408',
-    MODEL: '395afcb8dca1b509849dc05bfe9588946a116616fc9af768aa6879067f507a90',
+    FACTS: '972b5addbeeb049233024dcdac1577a85238922a06a9aeb20aa45eb5eeffdb79',
+    HARNESSES: '56c800f84c19816c90c8ace5328621e0c1162893008a20293812a053d9968706',
+    MODEL: '02016195895b2314ed8145914f9892a19c19af8e2c4ff22435ae6d691ba7426f',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -65,8 +65,8 @@ STEAL_ASSERTS = ['node_ok(&old_parent,true)', 'node_ok(&old_left,internal)&&node
                  'else{steal_right_post(&old_parent,&old_left,&old_right,&new_parent,&new_left,&new_right,index,internal,)}',
                  'unchanged(&counts(&mutleft_children),&before_left)', 'unchanged(&counts(&mutright_children),&before_right)',
                  'unchanged(&counts(&mutsiblings),&before_siblings)']
-STEAL_ASSUMES = ['0<parent_count&&parent_count<=11&&index<parent_count', 'left_count<=11&&right_count<=11',
-                 'iffrom_left{0<left_count&&right_count<11}else{left_count<11&&0<right_count}']
+STEAL_ASSUMES = ['case_admitted(iffrom_left{1}else{2},index,left_count,right_count,)',
+                 'index<parent_count&&parent_count<=11']
 STATEMENTS = {
     'split': dict(
         kernel=('node.rs', '', 'fn split<'), harness='local_split_keeps_the_node_condition',
@@ -98,8 +98,7 @@ STATEMENTS = {
         asserts=['node_ok(&old_parent,true)', 'node_ok(&old_left,internal)&&node_ok(&old_right,internal)', 'merged==left',
                  'merge_post(&old_parent,&old_left,&old_right,&new_parent,&new_left,index,internal)',
                  'unchanged(&counts(&mutchildren),&before_children)', 'unchanged(&counts(&mutsiblings),&before_siblings)'],
-        assumes=['0<parent_count&&parent_count<=11&&index<parent_count',
-                 'left_count<=11&&right_count<=11&&left_count+right_count+1<=11'],
+        assumes=['case_admitted(0,index,left_count,right_count)', 'index<parent_count&&parent_count<=11'],
         predicate='merge_post', spec='spec_merge_post(*op,*ol,*or,*np,*nl,i,internal)', refines=None, requires=None, model=None),
     # Part A only: the leaf cases of the two steals; no model operation yet.
     'steal-left-leaves': dict(
@@ -130,6 +129,40 @@ OPEN.update({
     'steal-right-internal': dict(harness='local_steal_right_of_internal_nodes_keeps_the_node_condition', assumes=['height>0'],
                                  recorded='out-of-memory (13.6 GB peak, default solver, 2026-12-08)'),
 })
+# Samples of the internal-children forms (owner decision of 2026-12-08, unit 3
+# item 2): fixed boundary cases, reported as samples and never as a proof over
+# the case range. Each body is exactly the pinned call at a free height above
+# zero. Value: (kind, index, left, right) with the kinds of `case_admitted`.
+SAMPLES = {
+    'sample_merge_internal_first_separator_empty_left': (0, 0, 0, 10),
+    'sample_merge_internal_last_separator_empty_right': (0, 10, 10, 0),
+    'sample_merge_internal_deletion_underflow': (0, 5, 4, 5),
+    'sample_steal_left_internal_full_into_empty': (1, 10, 11, 0),
+    'sample_steal_left_internal_last_pair': (1, 0, 1, 10),
+    'sample_steal_right_internal_full_into_empty': (2, 0, 0, 11),
+    'sample_steal_right_internal_last_pair': (2, 10, 10, 1),
+}
+STEP = {0: 'merge_step(height,{1},{2},{3})', 1: 'steal_step(height,true,{1},{2},{3})', 2: 'steal_step(height,false,{1},{2},{3})'}
+# The case range: the compacted body of `case_admitted` in the statement file,
+# and its Python reading, which scripts/btree_campaign.py enumerates.
+CASE_RANGE = ('if!(kind<=2&&index<=10&&left<=11&&right<=11){returnfalse;}if kind==0{left+right<11}'
+              'elseifkind==1{0<left&&right<11}else{left<11&&0<right}').replace(' ', '')
+
+
+def case_admitted(kind, index, left, right):
+    if not (kind <= 2 and index <= 10 and left <= 11 and right <= 11):
+        return False
+    if kind == 0:
+        return left + right < 11
+    if kind == 1:
+        return 0 < left and right < 11
+    return left < 11 and 0 < right
+
+
+CAMPAIGN = ('#[cfg(jzap_btree_case)]modcampaign{usesuper::*;include!(env!("JZAP_BTREE_CASE"));#[kani::proof]#[kani::unwind(14)]'
+            'fncampaign_case(){letheight:usize=kani::any();kani::assume(height>0);matchCASE_KIND{'
+            '0=>merge_step(height,CASE_INDEX,CASE_LEFT,CASE_RIGHT),1=>steal_step(height,true,CASE_INDEX,CASE_LEFT,CASE_RIGHT),'
+            '_=>steal_step(height,false,CASE_INDEX,CASE_LEFT,CASE_RIGHT),}}}')
 # Assumptions of the fixture helpers, each the bound of a header word that the
 # node-local condition gives (a child's count is at most eleven).
 HELPER_ASSUMES = {'pooled': ['count<=11']}
@@ -140,10 +173,11 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
              ('node.rs', '', 'fn splitpoint(')]
 # Theorems of part B that must be present in the verified model.
-THEOREMS = ['merge_keeps_loose', 'merge_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
+THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
+            'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
             'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
             'split_refines', 'insert_refines', 'node_ok_is_model_node']
-MINIMUM_VERIFIED = 37
+MINIMUM_VERIFIED = 42
 
 
 def strip(text):
@@ -242,6 +276,15 @@ def check(root=ROOT, pins=None, statements=None):
         body = strip(item(harnesses, 'fn ' + row['harness'] + '('))
         assert macro_arguments(body, 'kani::assume') == row['assumes'], ('open harness assumptions changed', name)
         seen += len(row['assumes'])
+    for name, (kind, index, left, right) in SAMPLES.items():
+        assert case_admitted(kind, index, left, right), ('sample outside the case range', name)
+        body = strip(item(harnesses, 'fn ' + name + '('))
+        expected = 'letheight:usize=kani::any();kani::assume(height>0);' + STEP[kind].format(kind, index, left, right) + ';'
+        assert body.endswith('(){' + expected + '}'), ('sample body changed', name, body)
+        seen += 1
+    assert strip(item(texts[FACTS], 'pub fn case_admitted(')).endswith('{' + CASE_RANGE + '}'), 'case range changed'
+    assert CAMPAIGN in strip(harnesses), 'campaign harness changed'
+    seen += 1
     assert len(macro_arguments(strip(harnesses), 'kani::assume')) == seen, 'unlisted assumption in the harness file'
     for key in PROJECTED:
         file, anchor, head = key
@@ -250,7 +293,7 @@ def check(root=ROOT, pins=None, statements=None):
     for theorem in THEOREMS:
         assert 'prooffn' + theorem + '(' in model, ('model theorem missing', theorem)
     assert 'assume(' not in model and 'external_body' not in model and 'admit(' not in model, 'model has an unproved step'
-    return dict(statements=rows, open={name: row['recorded'] for name, row in OPEN.items()}, projected=[' '.join(key) for key in PROJECTED], theorems=THEOREMS,
+    return dict(statements=rows, samples=SAMPLES, open={name: row['recorded'] for name, row in OPEN.items()}, projected=[' '.join(key) for key in PROJECTED], theorems=THEOREMS,
                 pins={name: digest(texts[name]) for name in pins})
 
 
@@ -366,6 +409,23 @@ def run_open(out=OUT):
     return rows
 
 
+def run_samples(out=OUT):
+    """Each sample alone, with Kissat. A pass is evidence for that fixed case only."""
+    out.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for name, case in SAMPLES.items():
+        command = kani_command(ROOT / 'Cargo.toml', name)
+        command[command.index('--cbmc-args'):command.index('--cbmc-args')] = ['--solver', 'kissat']
+        code, log, seconds, peak = measured(command, out / (name + '.kani.log'))
+        covers = re.findall(r'(\d+) of (\d+) cover properties satisfied', log)
+        passed = (code == 0 and 'VERIFICATION:- SUCCESSFUL' in log
+                  and 'Complete - 1 successfully verified harnesses, 0 failures, 1 total.' in log
+                  and covers and all(int(done) >= 1 for done, _ in covers))
+        rows.append(dict(sample=name, case=case, passed=bool(passed), seconds=seconds, peak_child_rss_mb=peak, covers=covers,
+                         outcome='pass' if passed else 'out-of-memory' if 'out of memory' in log else 'fail'))
+    return rows
+
+
 def verus_binary():
     sys.path.insert(0, str(ROOT / 'scripts'))
     from verify_direct_verus import executable
@@ -427,6 +487,8 @@ VERUS_CONTROLS = [
      'None => if t.count <= 11 { Some(m_insert(t, t.count, Some(pillar((h - 1) as nat)))) } else { None },'),
     ('model-merge-of-an-overfull-pair', MODEL, '        p.kids[i as int].count + p.kids[i + 1 as int].count + 1 <= 11,\n    ensures loose(m_merge(p, i), h),',
      '        p.kids[i as int].count + p.kids[i + 1 as int].count <= 11,\n    ensures loose(m_merge(p, i), h),'),
+    ('model-steal-from-an-empty-left-child', MODEL, '        p.kids[i as int].count > 0, p.kids[i + 1 as int].count < 11,\n    ensures loose(m_steal_left(p, i), h),',
+     '        p.kids[i + 1 as int].count < 11,\n    ensures loose(m_steal_left(p, i), h),'),
     ('predicate-skips-last-edge', FACTS, '    while i <= n.count {', '    while i < n.count {'),
 ]
 
@@ -476,6 +538,7 @@ def main():
     parser.add_argument('--kani', action='store_true', help='run each node-local harness alone')
     parser.add_argument('--verus', action='store_true', help='run the tree model')
     parser.add_argument('--controls', action='store_true', help='run the deliberate defects of the selected parts')
+    parser.add_argument('--samples', action='store_true', help='run the samples of the internal-children forms (Kissat)')
     parser.add_argument('--open', action='store_true', help='rerun the harnesses listed as not verifying')
     parser.add_argument('--pins', action='store_true', help='print the current digests and exit')
     args = parser.parse_args()
@@ -494,6 +557,9 @@ def main():
     if args.controls and (args.kani or args.verus):
         report['solver_controls'] = solver_controls(kani=args.kani, verus=args.verus)
         failures += [row for row in report['solver_controls'] if not row['detected']]
+    if args.samples:
+        report['samples'] = run_samples()
+        failures += [row for row in report['samples'] if not row['passed']]
     if args.open:
         report['open_runs'] = run_open()
     report['status'] = 'fail' if failures else 'pass'

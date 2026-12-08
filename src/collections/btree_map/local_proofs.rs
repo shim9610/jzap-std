@@ -11,7 +11,8 @@
 //! words of the neighbourhood that must not change are asserted equal.
 use super::super::node::{self, Link};
 use super::local_facts::{
-    Node, insert_post, merge_post, node_ok, split_post, steal_left_post, steal_right_post,
+    Node, case_admitted, insert_post, merge_post, node_ok, split_post, steal_left_post,
+    steal_right_post,
 };
 use crate::budget::Unmetered;
 use core::ptr::{NonNull, addr_of_mut};
@@ -257,7 +258,7 @@ fn local_merge_of_leaves_keeps_the_node_condition() {
     // The literal is the whole case `height == 0`. With a symbolic height CBMC
     // also encodes the edge copy of the internal branch between the two
     // children, which exhausts memory (docs/premise-proofs.md, Unit 3).
-    merge_step(0);
+    merge_step(0, kani::any(), kani::any(), kani::any());
 }
 
 /// The same step for children that are internal nodes, at any height above zero.
@@ -266,16 +267,15 @@ fn local_merge_of_leaves_keeps_the_node_condition() {
 fn local_merge_of_internal_nodes_keeps_the_node_condition() {
     let height: usize = kani::any();
     kani::assume(height > 0);
-    merge_step(height);
+    merge_step(height, kani::any(), kani::any(), kani::any());
 }
 
-fn merge_step(height: usize) {
+/// One merge at separator `index` of children with `left_count` and
+/// `right_count` pairs; the parent count is free above the index.
+fn merge_step(height: usize, index: usize, left_count: usize, right_count: usize) {
     let parent_count: usize = kani::any();
-    let index: usize = kani::any();
-    let left_count: usize = kani::any();
-    let right_count: usize = kani::any();
-    kani::assume(0 < parent_count && parent_count <= 11 && index < parent_count);
-    kani::assume(left_count <= 11 && right_count <= 11 && left_count + right_count + 1 <= 11);
+    kani::assume(case_admitted(0, index, left_count, right_count));
+    kani::assume(index < parent_count && parent_count <= 11);
     let internal = height > 0;
     let mut siblings: Pool = [0; 26];
     let mut children: Pool = [0; 26];
@@ -354,7 +354,7 @@ fn merge_step(height: usize) {
 #[kani::proof]
 #[kani::unwind(14)]
 fn local_steal_left_of_leaves_keeps_the_node_condition() {
-    steal_step(0, true);
+    steal_step(0, true, kani::any(), kani::any(), kani::any());
 }
 
 /// Internal children at any height above zero.
@@ -363,14 +363,14 @@ fn local_steal_left_of_leaves_keeps_the_node_condition() {
 fn local_steal_left_of_internal_nodes_keeps_the_node_condition() {
     let height: usize = kani::any();
     kani::assume(height > 0);
-    steal_step(height, true);
+    steal_step(height, true, kani::any(), kani::any(), kani::any());
 }
 
 /// Leaf children: `node::steal_right`, the mirror image.
 #[kani::proof]
 #[kani::unwind(14)]
 fn local_steal_right_of_leaves_keeps_the_node_condition() {
-    steal_step(0, false);
+    steal_step(0, false, kani::any(), kani::any(), kani::any());
 }
 
 /// Internal children at any height above zero.
@@ -379,24 +379,21 @@ fn local_steal_right_of_leaves_keeps_the_node_condition() {
 fn local_steal_right_of_internal_nodes_keeps_the_node_condition() {
     let height: usize = kani::any();
     kani::assume(height > 0);
-    steal_step(height, false);
+    steal_step(height, false, kani::any(), kani::any(), kani::any());
 }
 
 /// One steal through separator `index`, from the left child when `from_left`.
 /// The neighbourhood is that of `merge_step`: the parent, the two children
 /// and the headers of their children and of the other siblings.
-fn steal_step(height: usize, from_left: bool) {
+fn steal_step(height: usize, from_left: bool, index: usize, left_count: usize, right_count: usize) {
     let parent_count: usize = kani::any();
-    let index: usize = kani::any();
-    let left_count: usize = kani::any();
-    let right_count: usize = kani::any();
-    kani::assume(0 < parent_count && parent_count <= 11 && index < parent_count);
-    kani::assume(left_count <= 11 && right_count <= 11);
-    kani::assume(if from_left {
-        0 < left_count && right_count < 11
-    } else {
-        left_count < 11 && 0 < right_count
-    });
+    kani::assume(case_admitted(
+        if from_left { 1 } else { 2 },
+        index,
+        left_count,
+        right_count,
+    ));
+    kani::assume(index < parent_count && parent_count <= 11);
     let internal = height > 0;
     let mut siblings: Pool = [0; 26];
     let mut left_children: Pool = [0; 26];
@@ -485,4 +482,94 @@ fn steal_step(height: usize, from_left: bool) {
     }
     kani::cover!(index + 1 < parent_count);
     kani::cover!(index + 1 == parent_count);
+}
+
+// Samples of the internal-children forms (owner decision of 2026-12-08,
+// unit 3 item 2): fixed boundary cases of the real kernels at a free height
+// above zero. They are samples, not a proof over the case range; the
+// exhaustive campaign is `scripts/btree_campaign.py`.
+
+/// Merge at the first separator, the left child empty and the right child at
+/// the largest occupancy that fits.
+#[kani::proof]
+#[kani::unwind(14)]
+fn sample_merge_internal_first_separator_empty_left() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    merge_step(height, 0, 0, 10);
+}
+
+/// Merge at the last separator, the mirror image.
+#[kani::proof]
+#[kani::unwind(14)]
+fn sample_merge_internal_last_separator_empty_right() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    merge_step(height, 10, 10, 0);
+}
+
+/// Merge of an underflowing child with a minimal sibling, the case that
+/// deletion produces (4 + 5 + 1 = 10 pairs).
+#[kani::proof]
+#[kani::unwind(14)]
+fn sample_merge_internal_deletion_underflow() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    merge_step(height, 5, 4, 5);
+}
+
+/// Steal from a full left child into an empty right child at the last separator.
+#[kani::proof]
+#[kani::unwind(14)]
+fn sample_steal_left_internal_full_into_empty() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    steal_step(height, true, 10, 11, 0);
+}
+
+/// Steal from a one-pair left child into the fullest right child that admits it.
+#[kani::proof]
+#[kani::unwind(14)]
+fn sample_steal_left_internal_last_pair() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    steal_step(height, true, 0, 1, 10);
+}
+
+/// Steal from a full right child into an empty left child at the first separator.
+#[kani::proof]
+#[kani::unwind(14)]
+fn sample_steal_right_internal_full_into_empty() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    steal_step(height, false, 0, 0, 11);
+}
+
+/// Steal from a one-pair right child into the fullest left child that admits it.
+#[kani::proof]
+#[kani::unwind(14)]
+fn sample_steal_right_internal_last_pair() {
+    let height: usize = kani::any();
+    kani::assume(height > 0);
+    steal_step(height, false, 10, 10, 1);
+}
+
+/// One case of the exhaustive campaign. `scripts/btree_campaign.py` writes a
+/// file with the four case constants, points `JZAP_BTREE_CASE` at it and
+/// builds with `--cfg jzap_btree_case`; no other build compiles this module.
+#[cfg(jzap_btree_case)]
+mod campaign {
+    use super::*;
+    include!(env!("JZAP_BTREE_CASE"));
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn campaign_case() {
+        let height: usize = kani::any();
+        kani::assume(height > 0);
+        match CASE_KIND {
+            0 => merge_step(height, CASE_INDEX, CASE_LEFT, CASE_RIGHT),
+            1 => steal_step(height, true, CASE_INDEX, CASE_LEFT, CASE_RIGHT),
+            _ => steal_step(height, false, CASE_INDEX, CASE_LEFT, CASE_RIGHT),
+        }
+    }
 }

@@ -353,3 +353,23 @@ pub fn steal_right_post(
     }
     node_ok(nl, internal) && node_ok(nr, internal) && steal_parent(op, np, nl, nr, i)
 }
+
+/// The case words of the internal-children merge and steal steps, and their
+/// full joint range. The step harnesses assume exactly this predicate (with
+/// a free parent count above the index); the case generator of
+/// `scripts/btree_campaign.py` enumerates exactly the words it admits. A
+/// `kind` is 0 for merge, 1 for a steal from the left, 2 for a steal from the
+/// right.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub fn case_admitted(kind: usize, index: usize, left: usize, right: usize) -> bool {
+    if !(kind <= 2 && index <= 10 && left <= 11 && right <= 11) {
+        return false;
+    }
+    if kind == 0 {
+        left + right < 11
+    } else if kind == 1 {
+        0 < left && right < 11
+    } else {
+        left < 11 && 0 < right
+    }
+}

@@ -11900,6 +11900,83 @@ cost of the `fix` replacement: 24 write targets reached through pointers
 read from the node, not at a remaining callee. That reading is not
 confirmed by a measurement).
 
+#### Internal-children forms by the model, Kani samples, and the prepared campaign (owner decision of 2026-12-08)
+
+The owner chose option (b) for the internal-children merge and steals
+("Owner decisions of 2026-12-08: `Send`/`Sync` direction and the B-tree
+internal-children forms", item 2, recorded in `6860804`): they close by the
+Verus model with its source text pins, Kani runs a few boundary cases of the
+real product code as **samples**, the certificate names them with a basis
+that says so, and the exhaustive campaign is prepared but run only on the
+owner's go-ahead. No row moves before the rule text is confirmed.
+
+**Model.** `tools/direct-verus/btree-tree-model.rs`, 42 verified, 0 errors:
+
+| Theorem | Statement |
+| --- | --- |
+| `merge_keeps_loose` | (as before) `m_merge` keeps `loose` at every height |
+| `steal_left_keeps_loose`, `steal_right_keeps_loose` | `m_steal_left` / `m_steal_right` (one pair and, for internal children, the boundary child move through the separator) keep `loose` at every height, under the kernel preconditions (the giving child non-empty, the receiving child not full) |
+| `merge_refines`, `steal_left_refines`, `steal_right_refines` | the statement of each kernel implies the model operation on the abstracted nodes, with the bookkeeping of the abstraction as hypotheses (the old and new subtree of each named child; the other siblings keep theirs) |
+
+The bookkeeping hypotheses need the children of a node to be distinct nodes,
+which the node-local condition does not state yet (item 7 below).
+
+**Case range, one text.** The case words of the internal forms are now
+parameters of the step bodies `merge_step` and `steal_step`, which assume
+exactly `case_admitted(kind, index, left, right)` (statement file) and a free
+parent count above the index; the earlier free-word harnesses pass
+`kani::any()` for the three words, so their input set is unchanged (the old
+two assumptions are the same predicate, written out). `btree_local.py` pins
+the compacted body of `case_admitted` (`CASE_RANGE`) and its Python reading,
+which the campaign enumerates: 726 merge cases and 1,331 per steal, 3,388.
+
+**Samples (Kani, real kernels, free height above zero, Kissat).** Chosen at
+the boundaries of the case words: the first and last separator (index 0 and
+10), an empty child against the largest occupancy that admits it, and the one
+case deletion actually produces for merge (an underflowing child of 4 pairs
+with a minimal sibling of 5):
+
+| Sample harness | (index, left, right) | Why |
+| --- | --- | --- |
+| `sample_merge_internal_first_separator_empty_left` | (0, 0, 10) | first separator; empty left, largest right that fits |
+| `sample_merge_internal_last_separator_empty_right` | (10, 10, 0) | last separator; mirror image |
+| `sample_merge_internal_deletion_underflow` | (5, 4, 5) | the merge that deletion performs (4 + 5 + 1 pairs) |
+| `sample_steal_left_internal_full_into_empty` | (10, 11, 0) | last separator; full giver, empty receiver |
+| `sample_steal_left_internal_last_pair` | (0, 1, 10) | first separator; giver with one pair, fullest receiver |
+| `sample_steal_right_internal_full_into_empty` | (0, 0, 11) | mirror of the full-into-empty steal |
+| `sample_steal_right_internal_last_pair` | (10, 10, 1) | mirror of the last-pair steal |
+
+`btree_local.SAMPLES` pins each body (exactly the literal call after
+`assume(height > 0)`) and refuses a sample outside `case_admitted`. Results
+are under "Runs" below. A sample is evidence for its own case only.
+
+**Prepared campaign (not run).** `scripts/btree_campaign.py`:
+
+- `--list` prints the 3,388 case ids; `check_cases` refuses a list that is
+  not exactly the range (missing, extra, repeated or changed case);
+- one case is one Kani run of `campaign::campaign_case`, a harness compiled
+  only under `--cfg jzap_btree_case`, which `include!`s the file of four case
+  constants that the runner writes and names in `JZAP_BTREE_CASE`; the step
+  body is the same as the samples' and the free-word harnesses';
+- `--run --shard k/n --results FILE` runs every n-th case from k and appends
+  one JSON line per case (outcome `pass`, `fail`, `out-of-memory`, `timeout`,
+  `build-error` or `tool-error`, time, peak memory, log path, tool versions,
+  source digest); a rerun skips the cases already passed on the same source
+  digest (`--retry` also reruns the other outcomes);
+- `--summary FILE...` merges result files from any number of machines and
+  reports the campaign complete only when every case passed on the current
+  source digest;
+- `--dry-run` prints the selection and the exact command and environment.
+
+Exact command per case: `JZAP_BTREE_CASE=<case file> RUSTFLAGS="--cfg
+jzap_btree_case" cargo kani --lib --exact --harness
+collections::btree_map::proofs::local::campaign::campaign_case -Z
+unstable-options --solver kissat --cbmc-args --object-bits 10`, Kani 0.68.0
+with CBMC 6.11.0 and Rust 1.95.0 as installed here. Measured cost on one
+4-core, 15 GB machine: 14 to 19 minutes and 7 to 8 GB per case, about 900
+machine-hours in all. One case was run through the runner as a check of the
+mechanism (below); no other case was run.
+
 #### Draft rule text for a new basis
 
 Direction approved by the owner on 2026-12-08; rule text awaiting owner
@@ -11973,3 +12050,90 @@ outside this path (`commit_fit`, `bulk_push`, the root case of
 are not yet stated as theorems of the model at the projected positions (item
 2, last clause). The milestone shows the three parts working together on one
 path; it does not close a row.
+
+#### Draft rule text, second version (open items 1 to 5 and 7)
+
+Draft for the owner, prepared on 2026-12-08 after the owner's decision on the
+internal-children forms. Not confirmed; no row has either basis, and
+`premise_status.py`, `DISPOSITIONS` and the certificate counting are
+unchanged. It replaces the open points of the first draft above with a
+proposal for each; the first draft's seven conditions stay as written except
+where this text changes them.
+
+**Two bases, two names.** The internal-children forms must carry a name that
+says their Kani evidence is sampled, so the draft splits the basis:
+
+| Name | Kani evidence for each kernel the row's function calls | Model and connection |
+| --- | --- | --- |
+| `local-induction@projection` | exhaustive over every word of the neighbourhood, at a free height (the current split, insert, root-link harnesses and the leaf forms of merge and the steals) | conditions 2 to 6 of the first draft |
+| `model-projection@sampled-kani` | for the internal-children merge and steals: the pinned samples, each verified, reported as samples; the exhaustive campaign listed with its status (`not run`, `partial n of 3,388`, `complete on <digest>`) | the same conditions 2 to 6; the step of the model that the samples stand for is the operation proved by `*_keeps_loose` and `*_refines` |
+
+A row whose function calls any internal-children form gets
+`model-projection@sampled-kani`; a row whose kernels are all exhaustively
+covered gets `local-induction@projection`. Neither is merged into the other,
+into `instantiated-kani` (any form) or into `solver-and-source-connected`. If
+the campaign completes on the current source digest, the owner may move the
+rows of the second name to the first; until then the certificate prints the
+campaign status beside every such row.
+
+**Item 1, conditions changed or added.**
+
+- Condition 1 (local steps) also admits the exhaustive case split recorded in
+  `9065ae2` and `7bab3a8`: a step body taking bounded case words, its range a
+  predicate of the statement file pinned by the checker, enumerated exactly,
+  with a missing-case control. Every harness of condition 1 must have at
+  least one satisfied cover; a fixed case may leave another cover
+  unsatisfiable.
+- New condition 8 (samples), for `model-projection@sampled-kani` only: each
+  sample harness is pinned to exactly one admitted case at a free height
+  above zero, verifies, and is reported with its case. Samples never count
+  toward condition 1.
+- Condition 3 adds: the case predicate is in the statement file.
+
+**Item 2, completion.** Proposal: rows of both bases are reported under their
+own names and counts and do not block completion, as with the other named
+bases; `model-projection@sampled-kani` rows are additionally flagged in the
+certificate summary as "sampled", with the campaign status. Alternative for
+the owner: the second name blocks completion until the campaign is complete.
+
+**Item 3, instantiation.** Proposal: `K = V = ()` suffices for these rows. The
+premises of the 53 contracts are counts, indices, heights and shape, all in
+header and edge words, which do not depend on `K` and `V`. The moves of sized
+pairs are covered at leaf level by the existing `u8` kernel harnesses
+(`leaf_insert_remove_every_slot`, `split_every_incoming_edge`,
+`merge_every_fitting_occupancy`, the two borrows, `suffix_every_node_edge`).
+The instantiation is printed with each row.
+
+**Item 4, level loops.** Proposal: a loop that walks levels (`search`,
+`Cursor::first`, `last`, `next`, `prev`, `plan_insert`, `commit_insert`, the
+rebalance loop of `remove_at`, `shrink_root`, `advance_owned`, `fix_border`,
+`bulk_push`) is covered by three parts, each listed with the row: the kernels
+its body calls (condition 1); the arithmetic of one iteration by the existing
+Verus maintained caller of that body (`btree_callers.CALLERS`, the whole-body
+text pin `btree_callers.BODIES`); and the premises of that maintained caller
+at every iteration as a theorem of the model (condition 2). The loop body
+itself is on the projection side (condition 4). Kani cannot run one
+iteration of these loops (measured; see the first milestone subsection).
+
+**Item 5, map words.** `BTreeMap::height < usize::BITS` and `len` are words of
+the map, not of the tree model. Proposal: an owner closure of `BTreeMap` over
+`root`, `height`, `len` in the manner of `scripts/owner_closure.py`: the
+scanner-pinned writer set (`new_in`, `clear`, `commit_fit`, `commit_insert`,
+`remove_at`, `shrink_root`, `bulk_push`, `pillar_from_pool`, `try_append`,
+`try_split_off`, the three clones, `into_iter`), each writer mapped to a
+harness or to a model theorem that shows `height < usize::BITS - 1` before a
+root split (`plan_insert` refuses at `usize::BITS - 1`) and `len` equal to
+the number of pairs of the model tree. Not built; it would be a new owner in
+the existing closure mechanism, not a new rule.
+
+**Item 7, distinct children.** Proposal: add to the node-local condition
+"the children `0..=count` of an internal node are pairwise distinct", as an
+executable predicate in the statement file asserted by every harness on its
+snapshots (no product change), and derive from it the bookkeeping hypotheses
+of `merge_refines` and the steal refinements, so that these lemmas take only
+the statement. Not built.
+
+**What a confirmed text would still need before any row moves:** the mapping
+of each of the 221 rows to its kernels, maintained callers and model theorem
+(not built), items 5 and 7 built and verified, and the checker extended to
+grant the basis per row with its controls.

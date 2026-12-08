@@ -464,6 +464,120 @@ pub proof fn merge_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, i: 
     assert(abs(np, true, sub2).kids =~= p.kids.update(i as int, m).remove(i + 1 as int));
 }
 
+// Removal, the two steals in the model. A leaf child has no children, an
+// internal one moves its boundary child with the pair.
+pub open spec fn m_steal_left(p: Tree, i: nat) -> Tree {
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let nl = Tree { count: (l.count - 1) as nat,
+        kids: if l.kids.len() == 0 { l.kids } else { l.kids.subrange(0, l.count as int) } };
+    let nr = Tree { count: r.count + 1,
+        kids: if l.kids.len() == 0 { r.kids } else { seq![l.kids[l.count as int]] + r.kids } };
+    Tree { count: p.count, kids: p.kids.update(i as int, nl).update(i + 1 as int, nr) }
+}
+
+pub open spec fn m_steal_right(p: Tree, i: nat) -> Tree {
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let nl = Tree { count: l.count + 1,
+        kids: if r.kids.len() == 0 { l.kids } else { l.kids.push(r.kids[0]) } };
+    let nr = Tree { count: (r.count - 1) as nat,
+        kids: if r.kids.len() == 0 { r.kids } else { r.kids.subrange(1, r.kids.len() as int) } };
+    Tree { count: p.count, kids: p.kids.update(i as int, nl).update(i + 1 as int, nr) }
+}
+
+pub proof fn steal_left_keeps_loose(p: Tree, h: nat, i: nat)
+    requires
+        loose(p, h), h > 0, i < p.count,
+        p.kids[i as int].count > 0, p.kids[i + 1 as int].count < 11,
+    ensures loose(m_steal_left(p, i), h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let u = m_steal_left(p, i);
+    let nl = u.kids[i as int];
+    let nr = u.kids[i + 1 as int];
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        assert forall|j: int| 0 <= j < nl.kids.len() implies loose(#[trigger] nl.kids[j], (h - 2) as nat) by {
+            assert(nl.kids[j] == l.kids[j]);
+        }
+        assert forall|j: int| 0 <= j < nr.kids.len() implies loose(#[trigger] nr.kids[j], (h - 2) as nat) by {
+            if j == 0 { assert(nr.kids[j] == l.kids[l.count as int]); } else { assert(nr.kids[j] == r.kids[j - 1]); }
+        }
+    }
+    assert(loose(nl, (h - 1) as nat) && loose(nr, (h - 1) as nat));
+    assert forall|j: int| 0 <= j < u.kids.len() implies loose(#[trigger] u.kids[j], (h - 1) as nat) by {
+        if j != i && j != i + 1 { assert(u.kids[j] == p.kids[j]); }
+    }
+}
+
+pub proof fn steal_right_keeps_loose(p: Tree, h: nat, i: nat)
+    requires
+        loose(p, h), h > 0, i < p.count,
+        p.kids[i as int].count < 11, p.kids[i + 1 as int].count > 0,
+    ensures loose(m_steal_right(p, i), h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let u = m_steal_right(p, i);
+    let nl = u.kids[i as int];
+    let nr = u.kids[i + 1 as int];
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        assert forall|j: int| 0 <= j < nl.kids.len() implies loose(#[trigger] nl.kids[j], (h - 2) as nat) by {
+            if j < l.kids.len() { assert(nl.kids[j] == l.kids[j]); } else { assert(nl.kids[j] == r.kids[0]); }
+        }
+        assert forall|j: int| 0 <= j < nr.kids.len() implies loose(#[trigger] nr.kids[j], (h - 2) as nat) by {
+            assert(nr.kids[j] == r.kids[j + 1]);
+        }
+    }
+    assert(loose(nl, (h - 1) as nat) && loose(nr, (h - 1) as nat));
+    assert forall|j: int| 0 <= j < u.kids.len() implies loose(#[trigger] u.kids[j], (h - 1) as nat) by {
+        if j != i && j != i + 1 { assert(u.kids[j] == p.kids[j]); }
+    }
+}
+
+/// `spec_steal_left_post` implies the model steal, with the bookkeeping of
+/// the abstraction as hypotheses, as in `merge_refines`.
+pub proof fn steal_left_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree, sub2: spec_fn(usize) -> Tree)
+    requires
+        spec_steal_left_post(op, ol, or, np, nl, nr, i, internal),
+        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
+        sub2(ol.id) == abs(nl, internal, sub), sub2(or.id) == abs(nr, internal, sub),
+        forall|j: int| 0 <= j <= np.count && j != i && j != i + 1 ==> sub2(#[trigger] np.kids[j]) == sub(np.kids[j]),
+    ensures abs(np, true, sub2) == m_steal_left(abs(op, true, sub), i as nat),
+{
+    let p = abs(op, true, sub);
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
+    let m = m_steal_left(p, i as nat);
+    assert(abs(nl, internal, sub).kids =~= m.kids[i as int].kids);
+    assert(abs(nr, internal, sub).kids =~= m.kids[i + 1 as int].kids);
+    assert(abs(np, true, sub2).kids =~= m.kids);
+}
+
+pub proof fn steal_right_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree, sub2: spec_fn(usize) -> Tree)
+    requires
+        spec_steal_right_post(op, ol, or, np, nl, nr, i, internal),
+        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
+        sub2(ol.id) == abs(nl, internal, sub), sub2(or.id) == abs(nr, internal, sub),
+        forall|j: int| 0 <= j <= np.count && j != i && j != i + 1 ==> sub2(#[trigger] np.kids[j]) == sub(np.kids[j]),
+    ensures abs(np, true, sub2) == m_steal_right(abs(op, true, sub), i as nat),
+{
+    let p = abs(op, true, sub);
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
+    let m = m_steal_right(p, i as nat);
+    assert(abs(nl, internal, sub).kids =~= m.kids[i as int].kids);
+    assert(abs(nr, internal, sub).kids =~= m.kids[i + 1 as int].kids);
+    assert(abs(np, true, sub2).kids =~= m.kids);
+}
+
 // Part C, solver-checked half: a node snapshot is abstracted to a model node
 // by naming the subtree below each child address. The node-local statements
 // that the Kani harnesses assert imply the model operations.

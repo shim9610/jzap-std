@@ -8733,3 +8733,25 @@ clippy, Miri (the merge changed no Rust file).
 The unit's guard-modelling entry callers (rule A with no local fact) were
 accepted under the precedent rule: the precedent is `heap_sorted_caller`
 (unit 7).
+
+#### Unit 3: exhaustive case split of a local step (coordinator, reported to the owner, 2026-12-08)
+
+The merge neighbourhood ran out of memory in one Kani harness (unit 3's
+follow-up report). Splitting that local step into one harness per value of a
+bounded word (the separator index, `0..=10`) covers the same inputs as the one
+harness, so it is not a height bound and not a weaker statement. It is
+admitted as a form of the local step under these conditions, and reported to
+the owner as applied:
+
+- the case word and its full range are stated in the statement file, and the
+  connection check refuses a case list that is not exactly that range;
+- each case harness assumes only its case value beside the pinned assumptions
+  of the unsplit harness, and has its covers satisfied;
+- a deliberate-defect control shows that a missing case is refused.
+
+Not admitted without an owner decision: pooling the two children into one
+object with a weaker frame (the unit's option b), and leaving removal out of
+the basis (option d). The remaining insert work (model theorems for the
+`commit_insert` row premises, projecting the other callers of `node::insert`)
+proceeds; no row changes its disposition before the owner confirms the rule
+text.

@@ -10577,3 +10577,39 @@ hands its pointer to `control` and `clone_into`.
 The 13 rebound auto-trait rows of unit 5 stay stated. The draft rule
 "auto-trait shadow" and the composition rule for the 13 payload rows of
 unit 6 are not applied to any row.
+
+#### Merges of unit 4, second report, and of the unit 6 `native_shape` row: coordinator verification (2026-12-08)
+
+`claude/i16-shared` at `c09096d` and `claude/i16-deque-local` at `c3732ea`
+were merged (the second in `8015d29`, labelled WIP). Run by the coordinator
+on `8015d29`, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/verify_shared.py --kani --mutations` | pass |
+| `python3 scripts/credit_closure.py --controls --kani --kani-controls` | pass |
+| `python3 scripts/allocation_closure.py --controls --kani --kani-controls` | pass; 32 rows, 11 harnesses (10 default, 1 under `std`), 9 Kani controls detected |
+| `python3 scripts/test_verify.py` | 105 tests OK |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| machine code of the five product binaries against `72c1872` | same 691/834/706/645/573, different 0 |
+| certificate recount (local; fresh `vec-deque` and `shared` summaries, the others reused) | below |
+
+Not run: `scripts/source_certificate.py`, `verify_source.py` groups,
+`cargo test`, clippy, Miri, Loom.
+
+| Disposition | Before (`ee9d1ba`) | After |
+| --- | ---: | ---: |
+| `instantiated-kani+local` | 109 | 118 |
+| `instantiated-kani+trust` | 15 | 20 |
+| `instantiated-kani+guard` (draft, not confirmed by the owner) | 0 | 10 |
+| `trust-boundary` | 24 | 25 |
+| `premise-stated-not-proved` | 716 | 691 |
+| total | 1,197 | 1,197 |
+
+The 10 rows of the draft basis `instantiated-kani+guard` are reported to the
+owner as pending: counted with them the stated rows are 701. Applied by
+precedent and reported to the owner: `value: &T` of `resize` as a rule C
+conjunct (3 rows), and the existing item `std-adoption` for
+`VecDeque::try_from_std_in` (1 row).

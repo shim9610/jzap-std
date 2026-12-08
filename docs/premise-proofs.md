@@ -11258,3 +11258,64 @@ pointer taken from another guard or another source, a use of the guard after
 the `forget`; each must be refused. A new inline site is not covered and
 fails the check. Condition 3 (initialization for the two cyclic constructors)
 is unchanged. Question B (`from_raw` sources) is still open.
+
+#### Merge of the Vec and Box local premises: coordinator verification (2026-12-08)
+
+`claude/i16-vec-box-local` at `674a408` was merged in `0e0d415` (labelled
+WIP). The coordinator reconciled two semantic clashes with the VecDeque unit
+in that commit (no conflict marker): the Vec discharge constants of
+`local_acceptance.py` renamed `_VEC_RESIZE` and `_VEC_PUSH`; the new
+exact-local check of `split()` skips the VecDeque kernel rows, which are
+discharged by their callers through the pinned call tables;
+`FOUNDATION_CONTROLS` 199 and the `check_instantiated` count 79 recounted on
+the merged tree. No file under `src/` outside the proof modules changed.
+
+Run by the coordinator on `0e0d415`, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/test_verify.py` | 113 tests OK |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass |
+| `python3 scripts/verify_source.py --group vec-cursors --group vec-layout-growth --group owner-metadata --mutations` | pass; 66 controls detected |
+| `python3 scripts/verify_source.py --group deque-closure --mutations` | pass; 29 controls detected |
+
+A first run of the `verify_source.py` step with all four groups together was
+stopped by the coordinator's two-hour job limit before it finished; it is not
+counted. The two runs above replace it.
+
+Not run: `scripts/source_certificate.py`, the other `verify_source.py`
+groups, `cargo test`, clippy, Miri.
+
+Recount: `instantiated-kani` 39 to 117, `instantiated-kani+local` 118 to 129,
+`trust-boundary` 25 to 31, `premise-stated-not-proved` 694 to 599 (95 rows).
+Reported to the owner as applied by the unit beyond the record's wording: the
+two `Vec<u8>` suffix-guard rows of `try_write_fmt`, which decision 3 keeps
+stated, are rebound to the stated contract `extend_operation`; they stay
+stated.
+
+#### Unit 6, composition: owner decision on question B, `from_raw` sources (2026-12-08)
+
+Every handle rebuilt by `Strong::from_raw` / `Weak::from_raw` is also a
+handle of the induction. Sources: (1) a user call of the public `unsafe fn
+from_raw`; (2) the library callers that take a pointer from `into_raw` of a
+live handle of the same block and rebuild it with a type change
+(`into_slice`, `into_bytes`, `try_into_array`, the two `assume_init`,
+`downcast`, `decrement_strong_count`); (3) the library's macros expanded at a
+user site (`rc_unsize`, `rc_weak_unsize`, `pin_rc_unsize`).
+
+The coordinator proposed: (1) is the caller's promise stated in the `# Safety`
+section, so those rows take the `+trust` form with the existing item
+`public-unsafe-caller`; (2) and (3) are library code, so no trust: each cast
+is pinned on the source, and a Kani harness rebuilds the handle through the
+real cast and reads the payload through the new handle, checking its place
+and extent, at stated instantiations, with a product-defect control per cast
+(a wrong length, a wrong offset). The owner's answer, in the owner's words:
+"ㅇㅇ 인정해 진행해" (yes, accepted, go ahead).
+
+Scope: only the listed library callers and macros; a new caller or macro
+fails the check until it has its own pin and harness. The rows report the
+instantiations of those harnesses. Conditions 1 to 5 of `699434f` and the
+decision on question A (`07fe4e4`) are unchanged.

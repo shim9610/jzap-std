@@ -50,7 +50,7 @@ OUT = ROOT / 'target/verification/btree-local'
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
     FACTS: '972b5addbeeb049233024dcdac1577a85238922a06a9aeb20aa45eb5eeffdb79',
-    HARNESSES: '56c800f84c19816c90c8ace5328621e0c1162893008a20293812a053d9968706',
+    HARNESSES: '2835ab155f748f1a7b6774c0f0a163848072304afadeed61572f613da3040200',
     MODEL: '02016195895b2314ed8145914f9892a19c19af8e2c4ff22435ae6d691ba7426f',
 }
 

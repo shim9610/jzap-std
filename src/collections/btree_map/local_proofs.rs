@@ -347,6 +347,9 @@ fn merge_step(height: usize, index: usize, left_count: usize, right_count: usize
     }
     kani::cover!(index + 1 < parent_count);
     kani::cover!(index + 1 == parent_count && left_count == 0);
+    // Reachable on the success path of every case, so that a fixed case in
+    // which both covers above are unsatisfiable still shows it was reached.
+    kani::cover!(left_count + right_count < 11);
 }
 
 /// Leaf children: `node::steal_left` keeps the node-local condition of the

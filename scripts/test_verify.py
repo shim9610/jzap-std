@@ -529,6 +529,52 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(ats.auto_bounds(dict(generics="K:Send,V:Send,S,P:AllocationPolicy+Send")),
                          [('K', 'Send'), ('V', 'Send'), ('P', 'Send')])
 
+    def test_shared_writes_mir_finds_a_shared_write_through_the_pointer(self):
+        # Issue #16 unit 5, draft rule auto-trait-shadow, condition (W) on MIR
+        # (owner decision of 2026-12-08): a `&self` method that writes through
+        # the raw pointer field fails, a read passes, and a pointer handed to
+        # an external function outside the tables is unresolved.
+        import shared_writes
+        import shared_writes_mir as swm
+        self.assertEqual(swm.strip_generics('a::B::<K, V>::f::<T>'), 'a::B::f')
+        self.assertEqual(swm.strip_generics('core::ptr::mut_ptr::<impl *mut u8>::write'),
+                         'core::ptr::mut_ptr::<impl *mut u8>::write')
+        self.assertEqual(swm.Checker.core_write('core::ptr::mut_ptr::<impl *mut u8>::write'), (0,))
+        self.assertTrue(swm.Checker.core_read('core::ptr::NonNull::<u8>::as_ptr'))
+        template = """fn demo::<impl at src/demo.rs:1:1: 1:10>::poke(_1: &demo::T) -> () {
+    debug self => _1;
+    let mut _0: ();
+    let mut _2: core::ptr::NonNull<u8>;
+    let mut _3: *mut u8;
+
+    bb0: {
+        _2 = copy ((*_1).0: core::ptr::NonNull<u8>);
+        _3 = core::ptr::NonNull::<u8>::as_ptr(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = CALL -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        return;
+    }
+}
+"""
+        census = shared_writes.census(ROOT)
+        cases = {'core::ptr::mut_ptr::<impl *mut u8>::write(move _3, const 0_u8)': 'violation',
+                 'core::ptr::mut_ptr::<impl *mut u8>::read(move _3)': None,
+                 'core::ptr::addr_eq(move _3, move _3)': 'unresolved'}
+        for call, expected in cases.items():
+            checker = swm.Checker(swm.parse(template.replace('CALL', call)), census)
+            r = checker.run('demo::T')
+            self.assertEqual(r['entries'], 1)
+            kinds = {f['kind'] for f in r['findings']}
+            if expected is None:
+                self.assertFalse(kinds & {'violation', 'unresolved'}, call)
+            else:
+                self.assertIn(expected, kinds, call)
+
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
         # must not change the selection or count of the four scratch model harnesses.

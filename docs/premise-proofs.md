@@ -11471,3 +11471,139 @@ The other 30 impl lines (`boxed.rs`, `boxed/slice.rs`, `btree_map*`,
 `deque.rs`, `shared.rs`, `string/edit.rs`, `vec.rs`) were not shadowed and
 their rows were not touched: the coordinator's instruction extends the
 method only if it holds for the hash types.
+
+### Auto-trait rows: (W) on MIR, and (E) and (W) for the owners with (O) (2026-12-08)
+
+Authority: "Auto-trait rows: owner decision on the form of (W)" (coordinator
+branch, `baad73c`, option a). Status: (E) and (W) are built and pass for the
+six hash types and for the four types that already have (O); the rule text
+below is a draft for the owner. No row moved. No file under `src/` changed
+(`git diff 336ef86 -- src` is empty).
+
+#### Rule text (draft, awaiting owner confirmation)
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` of a
+> type has this basis only when (E), (O) and (W) hold for the type, each
+> established by its checker on the pinned source and toolchain, and every
+> deliberate-defect control of each checker is detected.
+>
+> (E) *Equivalence* (`scripts/auto_trait_shadow.py`, a domain per group of
+> types). The shadow of every struct of the domain is generated from the
+> census field by field; only the fields of the domain's pinned table
+> `replace` are replaced, each with a reading (owner, shared borrow,
+> exclusive borrow, index or marker) and a reason. A raw pointer field
+> without a reading, and a reading without its field, refuse. For every impl,
+> a generic assertion with exactly the impl's generics and `where` clause
+> compiles (the compiler decides it for every type argument); for each
+> `Send`/`Sync` bound, the assertion without it fails to compile unless the
+> bound is listed as conservative with a reason, when it must compile.
+> Borrow readings rest on pinned constructor signatures, and a field read
+> through one sub-field only on an access pin.
+>
+> (O) *Ownership.* The row cites the type's owner closure
+> (`scripts/owner_closure.py`) or ownership induction
+> (`scripts/charge_closure.py`), with its instantiations. A type without one
+> does not get the basis.
+>
+> (W) *No shared write* (`scripts/shared_writes_mir.py`). On the MIR text of
+> the unchanged product source, produced by the pinned nightly toolchain with
+> the recorded flags, no function reached from a method whose `self` is `&T`
+> writes through a value derived from a raw pointer field of `T`. Taint kinds:
+> ROOT (a reference to the shared object or to a sub-struct of it that holds a
+> raw pointer; its other fields are not sources), PTR (a pointer or reference
+> into the pointed-to memory), HOLDER (a local value holding copies, such as
+> an iterator or closure), INT (an address laundered through a transmute or a
+> provenance cast; back to PTR when cast or transmuted to a pointer). A write
+> is a store through a dereference of PTR or ROOT, a `&mut` made through one,
+> a `copy_nonoverlapping` destination, a `drop` in place, or a call of the
+> pinned table `CORE_WRITES` (raw writes, copies, drops, frees, `Cell`,
+> atomics) on such a value. Calls are followed by their resolved callee
+> (crate functions, closures with type-parameter substitution, trait impls by
+> self type, trait and receiver form, every crate impl of a sealed crate
+> trait, and the receiver-compatible trait methods of a crate type that core
+> calls back). A call of a crate trait that users can implement, or of a core
+> impl on a type parameter or a slice of one, with a tainted argument is
+> recorded as `parameter-code`: the value is the type parameter's own, and
+> its writes are bounded by the impl's bound on that parameter ((E)). Any
+> other call that receives a tainted value (an external function outside the
+> pinned tables `CORE_WRITES`, `CORE_READS` and `CORE_PASS`, a function
+> pointer, a trait object, or a path that does not resolve) is `unresolved`
+> and fails the check.
+>
+> Types whose `&self` methods write through the pointer on purpose (the
+> counters of `Strong` and `Weak`) fail (W) and stay stated. Trusted and
+> stated with every row: the compiler item of the fixed trust list (auto-trait
+> derivation; the MIR the pinned compiler prints for the source; the
+> documented behaviour of the `core` and `alloc` functions of the three
+> tables).
+
+#### Results
+
+| Type | Impl lines | (E) | (W) entries / contexts | (W) | `parameter-code` | (O) |
+| --- | --- | --- | --- | --- | ---: | --- |
+| `HashMap` | `hash_map.rs:51`, `52` | pass | 18 / 53 | pass | 11 | none |
+| hash `Iter` | `hash_map/iter.rs:191`, `192` | pass | 6 / 6 | pass | 0 | none |
+| hash `IterMut` | `193`, `194` | pass | 6 / 6 | pass | 0 | none |
+| hash `IntoIter` | `259`, `260` | pass | 6 / 6 | pass | 0 | none |
+| hash `Drain` | `432`, `433` | pass | 6 / 6 | pass | 0 | none |
+| hash `ExtractIf` | `478`, `482` | pass | 2 / 2 | pass | 0 | none |
+| `Vec` | `vec.rs:93`, `94` | pass | 29 / 50 | pass | 15 | owner closure (`owner_closure.py`, `Vec`), charge closure (`Vec`) |
+| `VecDeque` | `deque.rs:36`, `40` | pass | 36 / 58 | pass | 12 | owner closure (`VecDeque`), charge closure (`VecDeque`) |
+| `Box` | `boxed.rs:229`, `232` | pass | 39 / 51 | pass | 6 | charge closure (`Box`) |
+| boxed slice `IntoIter` | `boxed/slice.rs:275`, `277` | pass | 4 / 4 | pass | 0 | charge closure (`IntoIter`) |
+| `Strong` over `AtomicCount` | `shared.rs:572`, `578` | not built | 32 / 63 | **fail**: `fetch_add`, `fetch_sub`, `compare_exchange` on the counters, `Cell::set` of `LocalCount` (the method is generic in the counter), `core::ptr::addr_eq` unresolved | 19 | (stays stated) |
+| `Weak` over `AtomicCount` | `shared.rs:584`, `590` | not built | 9 / 21 | **fail**: `compare_exchange`, `Cell::set`, `addr_eq` | 0 | (stays stated) |
+
+The `parameter-code` entries are, for the collections, the user's `Eq`,
+`Hash`, `Borrow`, `Debug`, `TryClone` and `TryCloneIn` of `K`, `V` and `T`,
+and the user's closures (`fold`, `partition_point`, `binary_search_by`),
+each given a reference into the storage. The failure of `Strong` and `Weak`
+on product code that does write through `&self` is the expected outcome and a
+check of the checker on real code.
+
+If the owner confirms the rule, the 8 impl lines of `Vec`, `VecDeque`, `Box`
+and the boxed slice `IntoIter` meet (E), (O) and (W). The 12 hash lines meet
+(E) and (W) but not (O). Those rows are bound by other units' binding
+scripts; they were not rebound here.
+
+#### Controls
+
+(W), each in a scratch copy of the product, its MIR rebuilt, the type
+expected to fail (9 of 9 detected):
+
+| Control | Defect | Detected as |
+| --- | --- | --- |
+| `hash-direct-write` | `HashMap::len` writes through `self.table.ctrl` | violation in `len` |
+| `hash-helper-write` | `HashMap::capacity` passes `self.table.ctrl` to a helper that writes | violation in the helper `poke` |
+| `hash-unresolved-call` | `HashMap::is_empty` passes the pointer to `core::ptr::addr_eq` (not in the tables) | unresolved |
+| `hash-integer-round-trip` | `HashMap::len` transmutes the pointer to `usize`, casts it back and writes | violation in `len` |
+| `iter-direct-write` | hash `Iter::size_hint` writes through `self.scan.ctrl` | violation |
+| `vec-direct-write` | `Vec::capacity` writes through `self.ptr` | violation |
+| `vec-closure-write` | `Vec::is_empty` writes through `self.ptr` inside a closure it calls | violation in the closure |
+| `deque-helper-drop` | `VecDeque::len` passes `self.ptr` to a helper that drops in place | violation in the helper |
+| `box-direct-write` | `Box::deref` writes through `self.ptr` | violation |
+
+(E): hash domain 7 of 7 (above), owner domain 3 of 3: a raw pointer field
+added to `VecDeque` (refused), `T: Sync` removed from the `Vec` `Sync` impl
+(positive fails), the `Vec` reading changed to a shared borrow (positive
+fails). Owner domain: 8 positive assertions compile; 20 of 20 negative
+variants fail to compile; no conservative bound.
+
+#### What the checks do not establish
+
+- (W) reads the MIR of the host target (`x86_64-unknown-linux-gnu`) with the
+  default features; code under other `cfg`s (the aarch64 NEON group kernels,
+  the Windows, Apple and BSD entropy sources) is not in this MIR. Their
+  `&self` paths are the same group loads and calls; they were not checked.
+- The analysis is flow-insensitive within a function (a local is tainted if
+  any assignment taints it) and keys function contexts by the tainted
+  parameters; it over-approximates and has passed only after the refinements
+  recorded above.
+- `parameter-code` is not a pass of the type parameter's code; it is where
+  the rule relies on the impl's bounds.
+- A value read out of the memory by `ptr::read` and dropped is a copy; its
+  ownership is (O), not (W).
+
+The exploratory source-text tools (`tools/panic-audit/src/bin/shared_access.rs`,
+`scripts/shared_writes.py`) are superseded by the MIR check and are not wired
+into any check.

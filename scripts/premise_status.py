@@ -109,6 +109,14 @@ ESTABLISHED = {
              'shared_increment_caller', 'shared_clone_weak_caller', 'scratch_admitted_length_caller',
              'btree_initial_state', 'ledger_new', 'c_full', 'c_first_kept', 'c_try_prefix',
              'e_try_range', 'initialized_box_prefix', 'external_count_before_allocation']),
+    # Issue #16 unit 6, question 4 (applied by precedent on 2026-12-08; docs/premise-proofs.md,
+    # "Applied by precedent"): the counter kernels of src/shared/count.rs that hold for every word.
+    **_rows('no-premise', 'The maintained function has no requires clause (tools/memory-proof/shared.verus.rs): '
+            'load, new, initial_weak, live_count, external_weaks, take_last, unique and publish of LocalCount '
+            'restated over an arbitrary loaded word (the AtomicCount bodies stay stated); the product bodies '
+            'are pinned by shared_bindings.PHASES and the rows routed by shared_bindings.TOTAL_KERNELS '
+            '(check_total_kernels)',
+            ['shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller']),
     **_rows('no-premise', 'deque_empty_owner has no requires (tools/memory-proof/deque.verus.rs; checked by '
             'local_acceptance.check_deque): the constructor words of VecDeque::new and VecDeque::empty '
             '(head 0, length 0 and the capacity of Capacity::empty through the product kernel '
@@ -368,6 +376,29 @@ OWNERSHIP = 'pinned-ownership-induction'
 # instantiated-kani+trust; the owner rule of 2026-12-01.
 OWNERSHIP_TRUST = 'pinned-ownership-induction+trust'
 CHARGE_CHECKED = 'charge-closure:checked'
+# Issue #16 unit 6: pinned-credit-induction (owner decision 1 of 2026-12-08) and its +trust form
+# (question 6, applied by the precedent of pinned-ownership-induction+trust). A row of
+# scripts/credit_closure.ROWS has it only while the closure is checked on this source
+# (CREDIT_CHECKED, added by the certificate after credit_closure.check passes), every harness of
+# the closure and every Kani product-defect control is in the verified set. Rows in functions
+# generic in the counter list the instantiation C = LocalCount (question 7, by the precedent of
+# instantiated-kani); Arc is not covered.
+CREDIT = 'pinned-credit-induction'
+CREDIT_TRUST = 'pinned-credit-induction+trust'
+CREDIT_CHECKED = 'credit-closure:checked'
+
+
+def credit_basis(contract, site, verified):
+    """CREDIT or CREDIT_TRUST when the row meets every condition of the basis, else None."""
+    import credit_closure as cc
+    if site is None or CREDIT_CHECKED not in verified:
+        return None
+    if not cc.row(contract, site):
+        return None
+    needed = [*('kani:' + cc.qualify(h) for h in cc.HARNESSES), *('kani-control:' + c[0] for c in cc.KANI_CONTROLS)]
+    if not all(x in verified for x in needed):
+        return None
+    return CREDIT_TRUST if cc.TRUST_DOCS else CREDIT
 OWNERSHIP_TARGETS = ('direct:local-budget', 'direct:concurrent-budget')
 REFINEMENT_FACTS = ('direct:ledger-refinement', 'ledger-refinement:checked')
 
@@ -604,7 +635,14 @@ TRUST_BOUNDARY_ITEMS = {
 # also reached from library callers in src/deque.rs), adopted_owner (also
 # requires the budget invariant), capacity_bytes (Capacity::from_validated_raw
 # is pub(crate), not a public unsafe contract).
-TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
+TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
+                  # Issue #16 unit 6: the one unsafe block of each public unsafe count function of
+                  # Strong (src/shared.rs); its premise is the caller's documented contract.
+                  'shared_raw_increment_caller': 'public-unsafe-caller',
+                  'shared_raw_decrement_caller': 'public-unsafe-caller',
+                  # Issue #16 unit 6, question 5 (applied by precedent on 2026-12-08): NonNull::new_unchecked
+                  # of a pointer read out of a NonNull; the Rust guarantee that a NonNull is not null.
+                  'shared_non_null_caller': 'core-semantics'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -708,7 +746,64 @@ TRUST_TEXT = {
               'len<=cap&&cap<=limit&&raw_valid(s)&&s.cap==cap&&s.size==1&&s.align==1'),
         file='src/string/convert.rs', impl='String', function='from_raw_parts',
         signature='pubunsafefnfrom_raw_parts(ptr:NonNull<u8>,len:usize,cap:usize,policy:P,limit:L,)->Self{'),
+    # Issue #16 unit 6. `safety` is the function's whole `# Safety` section with its
+    # signature line, as source text: the documented contract the spec writes out.
+    # `body` is the whole function (whitespace removed): the pointer is the caller's.
+    **{name: dict(
+        model='tools/memory-proof/shared.verus.rs',
+        requires=['shared_raw_credit_contract(h,strong)'],
+        spec=('spec fn shared_raw_credit_contract(',
+              'specfnshared_raw_credit_contract(h:RawStorage,strong:usize)->bool{raw_valid(h)&&strong>=1'),
+        file='src/shared.rs', impl='Strong', function=function, signature=signature, safety=safety, body=body)
+       for name, function, signature, safety, body in (
+           ('shared_raw_increment_caller', 'try_increment_strong_count',
+            'pubunsafefntry_increment_strong_count(ptr:NonNull<Control<C,P,T>>)->Result<(),Error>{',
+            '    /// # Safety\n'
+            '    /// ptr names a live allocation of this exact type with an existing strong\n'
+            '    /// credit. Success creates one additional credit; failure changes nothing.\n'
+            '    pub unsafe fn try_increment_strong_count(',
+            'pubunsafefntry_increment_strong_count(ptr:NonNull<Control<C,P,T>>)->Result<(),Error>{'
+            'let(strong,weak)=unsafe{counts(ptr)};ifstrong.upgrade(weak)?{Ok(())}else{Err(Error::InvalidStructure)}}'),
+           ('shared_raw_decrement_caller', 'decrement_strong_count',
+            'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){',
+            '    /// # Safety\n'
+            '    /// ptr owns one live strong credit of this exact type, which is consumed.\n'
+            '    pub unsafe fn decrement_strong_count(',
+            'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){drop(unsafe{Self::from_raw(ptr)});}'))},
+    # Issue #16 unit 6, question 5. `rows` names the pinned row table: (file, function, block) -> the
+    # statement that reads the operand out of a NonNull, directly before the block.
+    'shared_non_null_caller': dict(
+        model='tools/memory-proof/shared.verus.rs',
+        requires=['shared_non_null_source(address)'],
+        spec=('spec fn shared_non_null_source(', 'specfnshared_non_null_source(address:usize)->bool{address!=0'),
+        rows='NON_NULL_ROWS'),
 }
+
+
+TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
+
+
+def check_total_kernels(root, rows=()):
+    """Issue #16 unit 6, question 4: the four contracts have no requires, and each of their rows is a
+    whole body of a LocalCount method routed by shared_bindings.TOTAL_KERNELS (AtomicCount rows stay
+    stated: owner decision on question 3)."""
+    import shared_bindings
+    text = (Path(root) / 'tools/memory-proof/shared.verus.rs').read_text()
+    assert set(shared_bindings.TOTAL_KERNELS.values()) == set(TOTAL_KERNEL_CONTRACTS), 'total kernel contracts changed'
+    for name in TOTAL_KERNEL_CONTRACTS:
+        heads = list(re.finditer(r'\nfn\s+' + name + r'\s*\(', text))
+        assert len(heads) == 1, ('maintained caller missing or duplicated', name)
+        rest = text[heads[0].end():]
+        head = rest[:rest.index('\n{')]
+        assert not re.search(r'\brequires\b', head) and re.search(r'\bensures\b', head), ('total kernel contract with a requires', name)
+        assert premise(name) == dict(ESTABLISHED[name]) and premise(name)['basis'] == 'no-premise', ('not a no-premise contract', name)
+    for site, contract in rows:
+        if contract not in TOTAL_KERNEL_CONTRACTS:
+            continue
+        context = re.sub(r'\s+', '', site.get('context', ''))
+        assert site.get('file') == 'src/shared/count.rs' and site.get('kind') == 'body' and context == 'LocalCount' \
+            and shared_bindings.TOTAL_KERNELS.get(site.get('function')) == contract, ('total kernel row outside its method', contract, site)
+    return TOTAL_KERNEL_CONTRACTS
 
 
 def check_trusted(root, rows=(), table=None):
@@ -726,17 +821,46 @@ def check_trusted(root, rows=(), table=None):
         start = text.index(head)
         assert local_acceptance.compact(text[start:text.index('\n}\n', start)]) == expected, \
             ('trust-boundary spec changed', name)
+        if 'rows' in row:
+            # A Rust guarantee about an operand (core-semantics): every pinned block follows
+            # the pinned statement that reads its operand out of a NonNull.
+            assert TRUST_BOUNDARY[name] == 'core-semantics', ('row-pinned trust contract of another item', name)
+            import shared_bindings
+            pinned = getattr(shared_bindings, row['rows'])
+            assert pinned, ('trust-boundary contract without pinned rows', name)
+            for (file, function, block), origin in pinned.items():
+                assert 'NonNull::new_unchecked(' in block and 'from_raw' not in block, ('not a bare NonNull::new_unchecked block', block)
+                assert re.search(r'=(?:NonNull::slice_from_raw_parts\(|Self::into_raw\(this\)|__ptr\.as_ptr\(\))', origin), \
+                    ('operand is not read out of a NonNull', origin)
+                source = local_acceptance.compact((Path(root) / file).read_text())
+                body = block[len('unsafe'):] if block.startswith('unsafe') else block
+                found = re.findall(re.escape(origin) + r'(?:letptr=)?unsafe' + re.escape(body), source)
+                assert len(found) == 1, ('pinned NonNull row changed', file, function, block)
+            continue
+        assert TRUST_BOUNDARY[name] == 'public-unsafe-caller', ('signature-pinned trust contract of another item', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
+        # Optional pins (issue #16 unit 6): the documented contract and the whole body.
+        if 'safety' in row:
+            assert (Path(root) / row['file']).read_text().count(row['safety']) == 1, \
+                ('documented contract of the public unsafe fn changed', name)
+        if 'body' in row:
+            assert source.count(row['body']) == 1, ('public unsafe fn body changed', name)
     for site, contract in rows:
         if contract not in table:
             continue
         row = table[contract]
+        if 'rows' in row:
+            import shared_bindings
+            key = (site.get('file'), site.get('function'), shared_bindings.compact(site.get('expression')))
+            assert key in getattr(shared_bindings, row['rows']), ('trust-boundary row outside its pinned rows', contract, site)
+            continue
         context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
         assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
             ('trust-boundary row outside its public unsafe fn', contract, site)
     check_trusted_rows(root)
     check_kani_trust_rows(root)
+    check_total_kernels(root, rows)
     return {name: TRUST_BOUNDARY[name] for name in table}
 
 
@@ -1092,9 +1216,10 @@ STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST)
+NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
+               CREDIT, CREDIT_TRUST)
 
 
 def premise(contract):
@@ -1135,6 +1260,9 @@ def disposition(contract, verified, closure=None, site=None):
     owned = charge_basis(contract, site, verified) if basis is None else None
     if owned:
         return owned
+    credit = credit_basis(contract, site, verified) if basis is None else None
+    if credit:
+        return credit
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

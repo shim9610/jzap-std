@@ -362,6 +362,79 @@ fn shared_header_caller(h:RawStorage)->(address:usize)
 {
     representation_caller(h)
 }
+// The documented caller contract of the two public unsafe count functions, in
+// the words of the storage model (issue #16 unit 6, trust item "the caller of a
+// public unsafe fn meets its documented contract"): the control pointer names
+// a live allocation of this exact type, and one strong credit exists for it.
+// Nothing in the library establishes it; the caller states it.
+spec fn shared_raw_credit_contract(h:RawStorage,strong:usize)->bool {
+    raw_valid(h) && strong>=1
+}
+// Strong::try_increment_strong_count: `counts(ptr)` on the caller's pointer.
+fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)
+    requires shared_raw_credit_contract(h,strong),
+    ensures doc_non_null_new_unchecked(address),strong>=1,
+{
+    representation_caller(h)
+}
+// Strong::decrement_strong_count: `Self::from_raw(ptr)` takes the caller's one
+// credit into a handle; the release that its drop runs is `Strong::drop`.
+fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)
+    requires shared_raw_credit_contract(h,strong),
+    ensures doc_non_null_new_unchecked(address),strong>=1,
+{
+    representation_caller(h)
+}
+// LocalCount kernels that hold for every machine word (issue #16 unit 6,
+// question 4, applied by precedent on 2026-12-08): no `requires`. Each restates
+// the pinned body (shared_bindings.PHASES) over an arbitrary loaded word. The
+// AtomicCount bodies are not modeled here: they stay stated (question 3).
+// LocalCount::load, new, initial_weak, live_count and external_weaks.
+fn shared_count_read_caller(word:usize)->(out:(usize,usize,usize))
+    ensures out.0<=crate::shared::count::MAX_COUNT,out.0==word || out.0==0,
+        out.1<=word,out.2==1,
+{
+    let live=if word<=crate::shared::count::MAX_COUNT {word} else {0};
+    let external=if word==usize::MAX || word==0 {0} else {(word-1) as usize};
+    (live,external,1)
+}
+// LocalCount::take_last: only the word 1 is taken, and it becomes 0.
+fn shared_take_last_caller(old:usize)->(out:Option<usize>)
+    ensures match out {
+        Some(next) => old==1 && next==0,
+        None => old!=1,
+    },
+{
+    if old!=1 {
+        return None;
+    }
+    Some(0)
+}
+// LocalCount::unique: exactly one strong and one weak credit.
+fn shared_unique_caller(strong:usize,weak:usize)->(out:bool)
+    ensures out==(strong==1 && weak==1),
+{
+    strong==1 && weak==1
+}
+// LocalCount::publish: the strong word becomes 1, whatever it was.
+fn shared_publish_caller(old:usize)->(out:usize)
+    ensures out==1,
+{
+    1
+}
+// `NonNull::new_unchecked` of a pointer that was read out of a `NonNull` and
+// cast (issue #16 unit 6, question 5, applied by precedent on 2026-12-08): the
+// premise is the Rust guarantee that a `NonNull` is not null (trust item "the
+// compiler, core and alloc behave as documented").
+spec fn shared_non_null_source(address:usize)->bool {
+    address!=0
+}
+fn shared_non_null_caller(address:usize)->(out:usize)
+    requires shared_non_null_source(address),
+    ensures doc_non_null_new_unchecked(out),
+{
+    address
+}
 // `copy_nonoverlapping(source bytes, a.data(), bytes)`: try_from_box_with, the
 // bitwise branch of try_make_mut, and the str, CStr and native-shape clones.
 fn shared_bytes_copy_caller(a:RawStorage,source:RawStorage,offset:usize,bytes:usize)

@@ -11607,3 +11607,18 @@ variants fail to compile; no conservative bound.
 The exploratory source-text tools (`tools/panic-audit/src/bin/shared_access.rs`,
 `scripts/shared_writes.py`) are superseded by the MIR check and are not wired
 into any check.
+
+#### Checks (2026-12-08, this tree, one at a time)
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/shared_writes_mir.py --controls` (fresh MIR; `rustc 1.100.0-nightly (8925ea358 2026-08-20)`, toolchain `nightly-2026-08-21`, flags `-Zunpretty=mir -Ztrim-diagnostic-paths=no`; 3,268 functions) | 10 types pass; 9 of 9 controls detected | 1 min 6 s |
+| the same MIR, `--types shared::Strong shared::Weak` | both fail (counter writes, `addr_eq`), as expected | under 10 s |
+| `python3 scripts/auto_trait_shadow.py --domain hash --controls` | pass; 12 positive, 32 of 32 negative, 4 of 4 conservative; 7 of 7 controls | 15 s |
+| `python3 scripts/auto_trait_shadow.py --domain owned --controls` | pass; 8 positive, 20 of 20 negative; 3 of 3 controls | 9 s |
+| `python3 scripts/test_verify.py` | 115 tests OK (new: `test_shared_writes_mir_finds_a_shared_write_through_the_pointer`) | 6 min 35 s |
+| `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy all features and core) | 7 min 8 s |
+| `bash scripts/verify.sh --check docs` | PASS (run before this table was added) | under 1 min |
+
+Not run: `scripts/source_certificate.py` (no row changed), Miri, the link
+profiles.

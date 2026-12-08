@@ -8422,3 +8422,159 @@ previous subsection.
 | total | 1,197 | 1,197 |
 
 No Box/Vec credit row is stated now.
+
+## Unit 4, continued: VecDeque local premises (2026-12-08)
+
+Scope: the 100 binding rows of `scripts/verify_deque.py` (`bindings()`: the
+scanner inventory of `src/deque.rs` and `src/deque/`), all of them
+`premise-stated-not-proved` at `336ef86`. No product file and no proof module
+under `src/` changed: `git diff 336ef86 -- src` is empty, so no machine-code
+comparison was needed. Changed: the maintained model
+`tools/memory-proof/deque.verus.rs`, the binding tables
+`scripts/deque_callers.py`, the checks `scripts/local_acceptance.py`,
+`scripts/premise_status.py`, `scripts/verify_deque.py` and
+`scripts/test_verify.py`.
+
+### Result
+
+| Rows | Before | After |
+| --- | ---: | ---: |
+| `instantiated-kani+local` (rule A) | 0 | 40 |
+| `solver-and-source-connected` (`no-premise`) | 0 | 6 |
+| `premise-stated-not-proved` | 100 | 54 |
+| total | 100 | 100 |
+
+Computed from the binding lists of both trees with
+`premise_status.disposition` and `check_instantiated`, every owner closed and
+the deque model functions and the nine deque Kani harnesses verified (local
+script `target/verification/i16/deque-local/counts.py`). On the certificate
+counts of the previous subsection this is 853 to 807 stated rows;
+`scripts/source_certificate.py` itself was not run.
+
+### Method: entry callers that model the guards
+
+The unit 7 survey left every deque caller stated for two reasons: the storage
+premise was `raw_valid(s)` instead of the rule B text, and the local facts
+(`index < len`, `len > 0`, ...) were conjuncts of the `requires`. Both are
+removed by restating, with no new rule:
+
+- An **entry caller** is a maintained Verus function for one product function
+  that is entered with an owner. Its `requires` is exactly the accepted text of
+  the closed VecDeque invariant and the pairing:
+  `len<=cap<=limit, byte_valid(cap,size), ring_head(head,cap,size), paired_storage(s,cap,size)`.
+  This is rule A with (i) and (ii) only and no local fact (as
+  `heap_sorted_caller` in unit 7), so no discharge is needed.
+- The facts that were stated as local conjuncts are now proved inside the
+  entry caller: it models the guard of the product body (`if index >=
+  self.len() { return Err(..) }`, `if self.is_empty() { return None }`, the
+  early returns of `rotate_left`/`rotate_right` and of `try_shrink_to`, the
+  range check of `drain`) and then calls the earlier caller, which keeps its
+  `raw_valid`/`ring` form. Verus proves the earlier caller's whole `requires`
+  at that call for every word and for both zero-sized and sized elements
+  (`size == 0` is a parameter).
+- `ring_head(head,cap,size)` is the head conjunct of the Kani closure invariant
+  (`if size == 0 || cap == 0 { head == 0 } else { head < cap }`); the lemma
+  `closed_ring` derives `raw_valid(s)`, `s.cap == cap` and `ring(head, len,
+  cap, size == 0)` from the invariant and the pairing through `paired_raw`.
+  The rule B definitions are repeated from the heap model.
+- The oracle preconditions of `deque_search_caller` and `deque_retain_caller`
+  (`replies@.len() >= len`, `keeps@.len() >= len`) are gone: the oracles are
+  read through `reply_of` and `keep_of`, which have no precondition (as `pick`
+  in the heap model). These two and `deque_deallocate_caller` are restated in
+  place; the other entries are new functions.
+
+What is trusted, as for every maintained caller: the correspondence of an
+entry caller to its pinned whole product body is a text comparison and a
+review, not a solver proof of Rust semantics. The guards are part of the
+pinned texts on both sides (`deque_callers.BODIES` for the product,
+`deque_callers.CALLERS` for the model). The instantiations of the closed
+owner are those of unit 4: `T = ()` for every constructor and write, where
+`head` is 0 and the pointer is dangling (15 head stores are not executed
+there and have no sized harness), and four sized types for the capacity
+constructors from an empty owner with the storage functions stubbed. They are
+listed with every row (`local_acceptance.instantiations`).
+
+This differs from how `scratch_pop_caller` was left in unit 8 (its `0<len`
+stayed a conjunct and was reported as not dischargeable). The same
+restatement would apply there; it is outside this unit and was not made.
+
+### Contracts moved
+
+| Contract | Rows | Product functions (rows) |
+| --- | ---: | --- |
+| `deque_segments_entry` | 5 | `as_slices`, `as_mut_slices`, `Drop for VecDeque` and its `Tail` guard, `IntoIter::fold` |
+| `deque_get_entry` | 2 | `get`, `get_mut` |
+| `deque_swap_entry` | 1 | `swap` |
+| `deque_front_entry` | 2 | `front`, `front_mut` |
+| `deque_pop_front_entry` | 3 | `pop_front` |
+| `deque_pop_back_entry` | 3 | `pop_back` |
+| `deque_truncate_entry` | 1 | `truncate` (the direct store and the `pop_back` loop) |
+| `deque_contiguous_entry` | 2 | `make_contiguous` |
+| `deque_normalize_entry` | 1 | `normalize` |
+| `deque_shrink_entry` | 4 | `try_shrink_to` |
+| `deque_remove_entry` | 3 | `remove` |
+| `deque_rotate_left_entry`, `deque_rotate_right_entry` | 1 + 1 | `rotate_left`, `rotate_right` (mutually recursive, with a `decreases`) |
+| `deque_into_vec_entry` | 1 | `into_vec` |
+| `deque_drain_entry` | 1 | `drain` (was bound to the bounded scenario `actual_insert_remove_and_drain`) |
+| `deque_search_caller` | 2 | `binary_search_by`, `partition_point` |
+| `deque_retain_caller` | 6 | `try_retain_mut` and its `Repair` guard |
+| `deque_deallocate_caller` | 1 | the `Allocation` guard of `Drop for VecDeque` |
+| `deque_empty_owner` (`no-premise`) | 6 | the literals of `new` and `empty` (were bound to the bounded scenario `actual_ring_moves_and_contiguous_growth`) |
+
+`deque_drain_entry` calls the product kernels `slice::geometry::range` and
+`Span::try_new` (both with verified specifications) on arbitrary endpoints;
+the bodies of `drain` and of `vec::edit::checked_range` are pinned.
+`deque_empty_owner` has no `requires` (checked) and proves the invariant of
+the constructor words through the product kernel `logical_capacity`, as
+`empty_owner` does for Vec. Eight earlier callers now have no row and are
+reached only through the entries (`deque_slices_caller`,
+`deque_pop_front_caller`, `deque_pop_back_caller`, `deque_contiguous_caller`,
+`deque_normalize_caller`, `deque_shrink_caller`, `deque_remove_caller`,
+`deque_rotate_caller`).
+
+### Checks, pins and controls
+
+`local_acceptance.check_deque` (called by `check`): the deque files have the
+reviewed sha256 (`verify_deque.REVIEWED`) and every pinned body matches; the
+set of bound callers is exactly the 18 entries, the callers left stated
+(`DEQUE_LEFT`, each with its reason) and `deque_empty_owner`; each entry is
+the caller bound to its sites and its product bodies are pinned; the rule B
+definitions equal the heap model's text; `ring_head` and `closed_ring` are the
+pinned texts and the head conjunct is in the pinned Kani invariant
+(`owner_closure.OWNERS`); `deque_empty_owner` has no `requires`. `check`
+applies the exact split, the closed owner and the pinned function list of
+every row.
+
+| Control | Kind | Count |
+| --- | --- | ---: |
+| weakened entry callers that Verus must reject (`verify_deque.SOLVER_CONTROLS`, `entry_*` and `closed_ring_head_at_capacity`): a removed or weakened guard in `get`, `swap`, `front`, `pop_front`, `pop_back`, `remove`, `truncate`, `try_shrink_to`, both rotations and `drain`; a removed lemma call; a missing byte bound, pairing, head conjunct or length bound; a wrong stored capacity in the constructor; a head conjunct that admits `head == cap` | solver | 18 |
+| `test_deque_entries_refuse_each_unsound_case` (`scripts/test_verify.py`): VecDeque not closed; a local fact, a missing or weakened owner conjunct, raw storage instead of the pairing, a repeated pairing; a changed `ring_head`, `closed_ring` or rule B definition; the Kani invariant without the head conjunct; a row in `slot`, in a growth function, in `Drain` or in another file; a site bound back; an unlisted bound caller; a changed product guard; a model that lost its guard text; a `requires` on `deque_empty_owner` | script | 1 test |
+
+The existing 30 solver controls, 18 text controls and 11 compiled controls of
+`verify_deque.py` are unchanged.
+
+### Rows left stated (54)
+
+| Contract | Rows | Reason |
+| --- | ---: | --- |
+| `deque_get_caller` | 5 | the `unsafe fn slot` (2) and `Drain::next`, `next_back`, `fmt` (3): the index bound is the invariant of the Drain guard (its span lies below the length the drain started with), entered from user code, as `heap_peek_caller` in unit 7 |
+| `deque_drain_drop_caller` | 2 | `Finish::drop`: the Drain guard words `start`, `end`, `tail` |
+| `deque_copy_ring_caller` | 3 | discharged only by its callers; `Finish::drop` and `try_insert_mut` are not accepted |
+| `deque_write_slice_caller`, `deque_clone_slice_caller` | 2 + 2 | discharged only by their callers, none of which is accepted |
+| `deque_push_back_caller`, `deque_push_front_caller`, `deque_insert_caller`, `deque_extend_copy_caller`, `deque_resize_copy_caller` | 3 + 2 + 2 + 2 + 3 | `len < cap` (or `len + count <= cap`) is the reservation result of `grow` inside the function. `grow` has no specification, so the entry form cannot prove it; a precondition stub (rule A, Kani) needs a product callee at the row, and the length stores and raw pointer writes have none |
+| `deque_front_caller` | 1 | `try_push_front_mut`: `len > 0` after the push, same reason |
+| `deque_grow_caller` | 4 | `raw_valid` of the storage returned by the reallocation is the allocator trust item, which rule C does not admit, beside the capacity facts |
+| `deque_append_caller`, `deque_split_off_caller`, `deque_clone_slices_caller` | 3 + 3 + 8 | the reservation result or a fresh allocation, and the validity and disjointness of storage of another owner (not a slice argument of the function, so not a rule C conjunct) |
+| `deque_raw_parts_caller` | 1 | `try_from_std_in`: storage adopted from std (the std-adoption item) |
+| `kani:deque::proofs::actual_ring_moves_and_contiguous_growth` | 6 | the two `unsafe impl` (Send, Sync) and the four `from_vec` rows: the premise is the Vec invariant of the argument, and the rows are outside a Vec function (as `commit_reserved_owner` in unit 4 step E) |
+| `kani:deque::proofs::actual_clone_limits_and_consuming_fold` | 2 | the `Retire::drop` store (a guard) and the `original` field of the `Rollback` guard of `try_resize_with` |
+
+Decisions that would close more, not taken here: (1) whether the reservation
+result of `grow` (on `Ok`, `len + additional <= capacity`) may be proved by an
+actual-Rust Kani harness at `T = ()` and used as the local fact of the growth
+functions for rows without a product callee (13 rows: the push, insert,
+extend-copy and resize callers and `try_push_front_mut`); (2) a basis for a guard invariant
+(Drain: 7 rows, and `slot` and `copy_ring` through it); (3) whether
+`deque_raw_parts_caller` may be `trust-boundary` under the std-adoption item.
+
+### Run

@@ -119,8 +119,8 @@ WRITES={
  ('src/vec/convenience.rs','try_into_array'):('owner_to_array',['self.len=Checked::new(0)']),
  ('src/vec/convenience.rs','try_from_array_in'):('array_import',['result.len=Checked::new(N)']),
  ('src/vec/convenience.rs','try_write_vectored'):('vectored_owner',['total=(total+Checked::new(part.len())).map_err(|_|Error::Capacity)?','destination=unsafe{destination.add(part.len())}','self.len=Checked::new(needed)']),
- ('src/vec/edit.rs','try_retain_mut'):('retained_loop',['g.owner.len=Checked::new(g.state.written())']),
- ('src/vec/edit.rs','try_dedup_by'):('dedup_loop',['g.owner.len=Checked::new(g.state.written())']),
+ ('src/vec/edit.rs','try_retain_mut'):('retained_in_owner',['g.owner.len=Checked::new(g.state.written())']),
+ ('src/vec/edit.rs','try_dedup_by'):('dedup_in_owner',['g.owner.len=Checked::new(g.state.written())']),
  ('src/vec/edit.rs','try_drain'):('drain_constructor',['self.len=Checked::new(start)']),
  ('src/vec/edit.rs','try_extract_if'):('e_try_range',['self.len=Checked::new(0)']),
  ('src/vec/edit.rs','restore_tail'):('hole_restore',['self.owner.len=Checked::new(crate::arithmetic::bounded::wrapping_add(self.owner.len.get(),self.tail_len,))','self.tail_len=0']),
@@ -393,8 +393,8 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
     assert not [r for r in rows if r['kind']=='compaction_driver_import'], 'unbound compaction driver import'
     entries=[r for r in rows if r['kind']=='compaction_driver_reference']
     expected_entries={
-        ('try_retain_mut','super::compaction_driver::run::<false,E,_,_>'):'retained_loop',
-        ('try_dedup_by','super::compaction_driver::run::<false,E,_,_>'):'dedup_loop',
+        ('try_retain_mut','super::compaction_driver::run::<false,E,_,_>'):'retained_in_owner',
+        ('try_dedup_by','super::compaction_driver::run::<false,E,_,_>'):'dedup_in_owner',
         ('next','super::compaction_driver::extract_next::<E,_,_>'):'extract_next_loop',
         ('stage_excess','super::staging_driver::run'):'staged_collection_loop',
     }
@@ -572,12 +572,14 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif ctor=='SuffixGuard':
             assert actual==dict(owner='self',original='original'),items
             assert fn in ('try_resize_with_init','try_extend_fallible','try_extend_from_within','try_resize_owned','try_write_fmt'),items
-            contract='kani:suffix_guard_restores_every_admitted_original_length'
+            # Owner decision of 2026-12-08: the harness contract is for rows in Vec<T, P, L>. The guard of
+            # Vec<u8>::try_write_fmt is bound to the stated model of that function, with its Writer rows.
+            contract='extend_operation' if fn=='try_write_fmt' else 'kani:suffix_guard_restores_every_admitted_original_length'
         elif ctor=='Compact':
             assert fn in ('try_retain_mut','try_dedup_by'),items
             expected='Compaction::full(original)' if fn=='try_retain_mut' else 'Compaction::first_kept(original)'
             assert actual==dict(owner='self',state=expected),('compaction initial state',items)
-            contract='retained_loop' if fn=='try_retain_mut' else 'dedup_loop'
+            contract='retained_in_owner' if fn=='try_retain_mut' else 'dedup_in_owner'
         elif ctor=='Drain':
             assert actual==dict(owner='self',span='span',tail_start='end',tail_len='tail_len') and fn=='try_drain',items
             contract='drain_constructor'

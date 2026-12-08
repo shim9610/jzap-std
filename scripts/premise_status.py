@@ -1065,6 +1065,31 @@ INSTANTIATED_KANI = {
     # Issue #16, Vec and Box local premises: the methods of the Vec iterator.
     'owned_iterator_cursor': dict(owner='IntoIter', maintained='tools/memory-proof/wrapping-memory.verus.rs',
                                   words=dict(front='front', back='back', cap='cap'), call_requires=()),
+    # Owner decision of 2026-12-08 (question 1): the Vec invariant of two owners, the text compared
+    # once per listed owner word; every row still in Vec<T, P, L>.
+    'append_owner': dict(owner='Vec', maintained='tools/memory-proof/owner-state.verus.rs',
+                         words=[dict(s='destination'), dict(s='source')], call_requires=()),
+    'exchanged_owners': dict(owner='Vec', maintained='tools/memory-proof/owner-state.verus.rs',
+                             words=[dict(s='a'), dict(s='b')], call_requires=()),
+    # Applied by precedent on 2026-12-08 (question 2; the rule text and buffer_collect): exactly the
+    # Vec invariant plus call_requires of the callbacks. `callbacks` lists whole conjunct texts.
+    'initialized_operation': dict(owner='Vec', maintained='tools/memory-proof/operation-closure.verus.rs',
+                                  words=dict(s='s'), call_requires=('cb',)),
+    'complete_splice': dict(owner='Vec', maintained='tools/memory-proof/operation-closure.verus.rs',
+                            words=dict(s='original'), call_requires=('cb', 'alloc')),
+    'retained_in_owner': dict(owner='Vec', maintained='tools/memory-proof/edit-loops.verus.rs', form='expanded',
+                              words=dict(len='len', cap='cap', limit='limit'), call_requires=(),
+                              callbacks=('forall|i:usize|call_requires(cb,(i,))',)),
+    'dedup_in_owner': dict(owner='Vec', maintained='tools/memory-proof/edit-loops.verus.rs', form='expanded',
+                           words=dict(len='len', cap='cap', limit='limit'), call_requires=(),
+                           callbacks=('forall|i:usize,j:usize|call_requires(cb,(i,j))',)),
+    # Owner decision of 2026-12-08 (question 3): the contract is an actual-Rust Kani harness that
+    # scripts/owner_closure.py finds admissible (owner only from a pinned fixture helper, no other
+    # assumption, registered in a certificate group); every row in Vec<T, P, L>.
+    'kani:suffix_guard_restores_every_admitted_original_length': dict(
+        owner='Vec', harness='vec::cursor_proofs::suffix_guard_restores_every_admitted_original_length'),
+    'kani:within_capacity_push_preserves_every_numeric_owner': dict(
+        owner='Vec', harness='vec::cursor_proofs::within_capacity_push_preserves_every_numeric_owner'),
     'buffer_append': dict(owner='Buffer', maintained='tools/memory-proof/operation-closure.verus.rs',
                           words=dict(len='len', cap='cap'), call_requires=()),
     # Vec (issue #16, unit 4 step E): requires exactly the Vec invariant, every row in Vec<T, P, L>.
@@ -1104,12 +1129,41 @@ def maintained_requires(root, contract):
     return re.sub(r'\s+', '', m.group(1))
 
 
+_CALLBACK = re.compile(r'forall\|\w+:usize(?:,\w+:usize)*\|call_requires\(\*?\w+,\(\w+(?:,\w+)*,?\)\)')
+
+
 def expected_requires(contract):
     row = INSTANTIATED_KANI[contract]
-    text = OWNER_INVARIANT[row['owner']][row.get('form', 'requires')].format(**row['words'])
+    form = OWNER_INVARIANT[row['owner']][row.get('form', 'requires')]
+    # One owner word mapping, or a list of two (owner decision of 2026-12-08): the invariant
+    # text once per listed owner, on distinct words.
+    words = row['words'] if isinstance(row['words'], list) else [row['words']]
+    assert 1 <= len(words) <= 2 and len({tuple(sorted(w.items())) for w in words}) == len(words), \
+        ('instantiated-kani contract over repeated or too many owners', contract)
+    text = ','.join(form.format(**w) for w in words)
     for callback in row['call_requires']:
         text += ',forall|i:usize|call_requires(*' + callback + ',(i,))'
+    for conjunct in row.get('callbacks', ()):
+        # Only a call_requires of a callback may stand beside the invariant.
+        assert _CALLBACK.fullmatch(conjunct), ('listed conjunct is not a call_requires of a callback', contract, conjunct)
+        text += ',' + conjunct
     return text + ','
+
+
+def check_harness_contract(root, contract, row, closure, groups=None):
+    """Owner decision of 2026-12-08: a `kani:` contract is instantiated-kani only when its harness
+    is registered in a certificate group and admissible by scripts/owner_closure.py as a writer
+    harness (its owner only from a pinned fixture helper, no other assumption, no owner built or
+    stored by the harness), and the fixture helpers it uses belong to its owner alone."""
+    import owner_closure
+    harness = row['harness']
+    assert contract == 'kani:' + harness.rsplit('::', 1)[1], ('harness contract of another harness', contract)
+    groups = owner_closure.harness_groups() if groups is None else groups
+    assert harness in groups, ('harness contract is not in a group that the certificate runs', contract)
+    uses = set()
+    reason = owner_closure.admissible(Path(root), harness, 'write', {}, uses=uses)
+    assert reason is None, ('harness contract is not admissible', contract, reason)
+    assert uses == {row['owner']}, ('harness contract takes its owner from the fixture of another owner', contract, sorted(uses))
 
 
 def check_instantiated(root, closure, rows=(), verified=None, groups=None):
@@ -1122,6 +1176,10 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
         owner = row['owner']
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
+        if 'harness' in row:
+            check_harness_contract(root, contract, row, closure, groups)
+            listed[contract] = OWNER_INVARIANT[owner]['instantiations']
+            continue
         actual = maintained_requires(root, contract)
         assert actual == expected_requires(contract), \
             ('maintained requires is not exactly the owner invariant', contract, actual, expected_requires(contract))
@@ -1154,14 +1212,12 @@ STATED = {
     **_stated(f'Vec/Buffer owner premises (len <= cap <= limit, owner_valid, byte_valid, the Drain/hole '
               f'invariants, the range validator result, the reservation result) are requires of the '
               f'maintained function; {MIGRATION}:1882-1886, 1949-1951',
-              ['adopted_owner', 'append_owner', 'boxed_to_owner',
-               'exchanged_owners',
+              ['adopted_owner', 'boxed_to_owner',
                'buffer_span',
                'clone_within_operation', 'commit_reserved_owner',
-               'compaction_before_move', 'compaction_before_element', 'complete_splice',
+               'compaction_before_move', 'compaction_before_element',
                'cursor_before_read', 'dedup_loop', 'extend_operation',
                'extract_next_loop', 'extraction_before_move', 'hole_move', 'hole_restore',
-               'initialized_operation', 
                'owned_resize_operation', 'prefix_storage_connection',
                'reservation_before_bulk_write',
                'retained_loop', 'splice_fill_loop',
@@ -1210,10 +1266,8 @@ STATED = {
               'closure that calls previous_kept is unverified Rust',
               ['c_previous_kept']),
     **_stated('The Kani harness assumes the owner premise len <= cap <= limit '
-              '(src/vec/staging_proofs.rs:10, src/vec/cursor_proofs.rs:35, :46)',
-              ['kani:staging_push_preserves_every_admitted_word_owner',
-               'kani:suffix_guard_restores_every_admitted_original_length',
-               'kani:within_capacity_push_preserves_every_numeric_owner']),
+              '(src/vec/staging_proofs.rs:10); its rows are in the free function stage_push',
+              ['kani:staging_push_preserves_every_admitted_word_owner']),
     **_stated('Ghost ledger premises (wf, key membership, owns(l, c)) and the local budget invariant '
               'occupied + available <= limit with charge ownership for release are stated; the '
               'refinement of the model ledger by the local MemoryBudget ghost is proved by the direct '

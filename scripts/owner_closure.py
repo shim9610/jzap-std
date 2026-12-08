@@ -92,6 +92,8 @@ PROOF_FILES = {
     'boxed::buffer::proofs::': 'src/boxed/buffer_proofs.rs',
     'vec::metadata_proofs::': 'src/vec/metadata_proofs.rs',
     'vec::growth_proofs::': 'src/vec/growth_proofs.rs',
+    # Issue #16 (owner decision of 2026-12-08): the two harness contracts of the Vec rows.
+    'vec::cursor_proofs::': 'src/vec/cursor_proofs.rs',
     'vec::edit::panic_proofs::': 'src/vec/edit_proofs.rs',
     'vec::ownership::panic_proofs::': 'src/vec/ownership_proofs.rs',
     'deque::proofs::closure::': 'src/deque/closure_proofs.rs',
@@ -515,7 +517,7 @@ def resolve(sources, file, scope, name):
 # The proof files whose functions a harness of each owner may call.
 PROOF_SETS = {
     'Vec': ['src/vec/query_proofs.rs', 'src/vec/metadata_proofs.rs', 'src/vec/growth_proofs.rs',
-            'src/vec/edit_proofs.rs', 'src/vec/ownership_proofs.rs'],
+            'src/vec/edit_proofs.rs', 'src/vec/ownership_proofs.rs', 'src/vec/cursor_proofs.rs'],
     'Buffer': ['src/boxed/buffer_proofs.rs'],
     'VecDeque': ['src/deque/closure_proofs.rs'],
     'BinaryHeap': ['src/collections/binary_heap/closure_proofs.rs'],

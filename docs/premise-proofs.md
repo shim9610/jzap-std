@@ -8423,6 +8423,27 @@ previous subsection.
 
 No Box/Vec credit row is stated now.
 
+#### Unit 3 direction: local induction with a checked extension (owner decision of 2026-12-08)
+
+Unit 3 (B-tree) stopped at its design: the tree invariant does not close under
+the approved bases (the unit's section on the branch `claude/i16-btree`). The
+owner chose this direction on 2026-12-08 and told the unit to proceed:
+
+- **A, local step.** Actual-Rust Kani on the real product functions: an
+  operation touches only a node neighbourhood and keeps a node-local condition
+  there, for a symbolic node height.
+- **B, extension.** Verus on a pointer-free recursive tree model: if every
+  operation keeps the local condition, the whole-tree invariant holds for every
+  height.
+- **C, connection.** The statements proved in A are the hypotheses of B, held
+  by pins and deliberate-defect controls. This is a trust boundary of the same
+  kind as the existing projection models with their source connection; it is
+  not a solver proof and is reported as such.
+
+This approves the direction only. The basis has no name and no rule text yet:
+the unit drafts both, and no row changes its disposition until the owner
+confirms the rule text.
+
 ## Unit 3: B-tree
 
 Issue #16, session of 2026-12-08, branch `claude/i16-btree` (start

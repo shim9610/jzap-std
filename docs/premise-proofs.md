@@ -11130,3 +11130,25 @@ to 694 (`Debug for Drain` 1 row and `unsafe fn slot` 2 rows returned to
 stated: no Kani proof of `fmt` was obtained). The basis name and text for the
 7 rows are still not confirmed by the owner: counted with them the stated
 rows are 701.
+
+#### Unit 4, question 3: the basis `instantiated-kani+guard` confirmed by the owner (2026-12-08)
+
+The coordinator asked whether the 7 rows that rest on the Kani proof of the
+product `Drain` guard (merge `d5422e8`, verified in `a55160f`) take the basis
+under the name `instantiated-kani+guard`, reported with its instantiation
+(`T = ()`, `LengthLimit` of any word and `Unlimited`), as the same structure
+as `instantiated-kani` on a closed owner with a guard in the owner's place.
+The owner's answer, in the owner's words: "1번은 그렇게 하고" (do that for
+question 1).
+
+Confirmed scope: the 7 rows (`Drain::next` 1, `Drain::next_back` 1,
+`Drop for Drain`/`Finish` 2, `copy_ring` 3). The basis requires the Kani
+harnesses of the real product guard (constructor establishes the guard
+invariant, each step preserves it, drop restores the owner invariant), their
+product-defect controls, the closed owner and the pinned writer set. The
+three returned rows (`Debug for Drain` 1, `unsafe fn slot` 2) stay
+`premise-stated-not-proved`. A guard of another type or file needs its own
+Kani proof and is not covered by this record.
+
+Counts after this record: `instantiated-kani+guard` 7, confirmed;
+`premise-stated-not-proved` 694.

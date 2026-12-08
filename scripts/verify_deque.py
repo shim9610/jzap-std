@@ -57,6 +57,24 @@ SOLVER_CONTROLS=[
  ('retain_copy_two_elements','      overlapping_copy_caller(s,from,to,1);','      overlapping_copy_caller(s,from,to,2);'),
  ('drain_drop_tail_beyond_length',' requires raw_valid(s),s.cap==cap,ring(head,len,cap,zst),start<=end,end<=len,tail==len-end,',' requires raw_valid(s),s.cap==cap,ring(head,len,cap,zst),start<=end,end<=len,'),
  ('drain_drop_without_storage',' requires raw_valid(s),s.cap==cap,ring(head,len,cap,zst),start<=end,end<=len,tail==len-end,',' requires s.cap==cap,ring(head,len,cap,zst),start<=end,end<=len,tail==len-end,'),
+ # Issue #16, deque local premises: the entry callers. A removed or weakened
+ # guard, a removed lemma call and a missing invariant conjunct must each fail.
+ ('entry_get_without_guard',' if index>=len {\n  return None;\n }\n Some(deque_get_caller(s,head,index,len,cap,size==0))',' Some(deque_get_caller(s,head,index,len,cap,size==0))'),
+ ('entry_swap_one_bound',' if a>=len || b>=len {',' if a>=len {'),
+ ('entry_front_without_guard',' if len==0 {\n  return None;\n }\n Some(deque_front_caller(',' Some(deque_front_caller('),
+ ('entry_pop_front_without_guard',' if len==0 {\n  return None;\n }\n Some(deque_pop_front_caller(',' Some(deque_pop_front_caller('),
+ ('entry_pop_back_without_guard',' if len==0 {\n  return None;\n }\n Some(deque_pop_back_caller(',' Some(deque_pop_back_caller('),
+ ('entry_truncate_past_target',' while current>target\n',' while current>=target\n'),
+ ('entry_remove_inclusive',' if index>=len {\n  return None;\n }\n Some(deque_remove_caller(',' if index>len {\n  return None;\n }\n Some(deque_remove_caller('),
+ ('entry_shrink_zero_sized',' if size==0 || new>=cap {\n  return head;',' if new>=cap {\n  return head;'),
+ ('entry_rotate_left_at_length',' if n==0 || n==len || size==0 {\n  return head;\n }\n let right=',' if n==0 || size==0 {\n  return head;\n }\n let right='),
+ ('entry_rotate_right_without_bound',' if n>len {\n  return head;\n }\n if n==0 || n==len || size==0 {\n  return head;\n }\n let left=',' if n==0 || n==len || size==0 {\n  return head;\n }\n let left='),
+ ('entry_segments_without_lemma',' proof { closed_ring(s,head,len,cap,limit,size); }\n deque_slices_caller(',' deque_slices_caller('),
+ ('entry_into_vec_without_byte_bound','byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures doc_non_null_new_unchecked(address),','ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures doc_non_null_new_unchecked(address),'),
+ ('entry_deallocate_without_pairing','byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures doc_layout_from_size_align(bytes,s.align),','byte_valid(cap,size),ring_head(head,cap,size),\n ensures doc_layout_from_size_align(bytes,s.align),'),
+ ('entry_search_without_head','ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures out<=len,\n{\n proof { closed_ring(s,head,len,cap,limit,size); }\n let zst=size==0;\n let mut left=0usize;','paired_storage(s,cap,size),\n ensures out<=len,\n{\n proof { closed_ring(s,head,len,cap,limit,size); }\n let zst=size==0;\n let mut left=0usize;'),
+ ('entry_retain_without_length_bound',' requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures out<=len,\n{\n proof { closed_ring(s,head,len,cap,limit,size); }\n let zst=size==0;\n let mut state',' requires cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures out<=len,\n{\n proof { closed_ring(s,head,len,cap,limit,size); }\n let zst=size==0;\n let mut state'),
+ ('closed_ring_head_at_capacity','    if size==0 || cap==0 { head==0 } else { head<cap }','    if size==0 || cap==0 { head==0 } else { head<=cap }'),
 ]
 # Compiled product changes that the whole-body comparison must refuse.
 TEXT_CONTROLS=[

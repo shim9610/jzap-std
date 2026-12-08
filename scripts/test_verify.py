@@ -913,6 +913,117 @@ class PremiseTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'heap files changed|call table changed'):
                 la.check(root, closed)
 
+    def test_deque_entries_refuse_each_unsound_case(self):
+        # Issue #16, deque local premises: the VecDeque entry callers under rule A
+        # (the closed invariant and the pairing only, no local fact).
+        import deque_callers
+        import local_acceptance as la
+        from premise_status import INSTANTIATED_LOCAL, STATED_NOT_PROVED, disposition, premise
+        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
+        entries = set(la.DEQUE_ENTRIES)
+        self.assertEqual(len(entries), 17)
+        self.assertEqual(entries | set(la.DEQUE_LEFT), set(deque_callers.SITES.values()))
+        accepted = la.check(ROOT, closed)
+        for name in entries:
+            row = la.CONTRACTS[name]
+            self.assertEqual((la.owners(row), row['local'], la.basis(name)), (('VecDeque',), {}, INSTANTIATED_LOCAL))
+            self.assertEqual(la.split(ROOT, name, row), [])
+            self.assertIn('T = ()', accepted[name][0])
+            self.assertEqual(disposition(name, entries, closed), INSTANTIATED_LOCAL)
+            self.assertEqual(disposition(name, set(), closed), 'unproved')
+            for closure in (None, {}, {**closed, 'VecDeque': dict(closed=False)}):
+                with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                    disposition(name, entries, closure)
+        # The callers left stated are not contracts of the rule.
+        for name in la.DEQUE_LEFT:
+            self.assertNotIn(name, la.CONTRACTS)
+            self.assertEqual(premise(name)['status'], 'stated-not-proved')
+            self.assertEqual(disposition(name, set(la.DEQUE_LEFT), closed), STATED_NOT_PROVED)
+        # (1) The owner not closed. Vec closed alone is not enough.
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            la.check(ROOT, {**closed, 'VecDeque': dict(closed=False)})
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+        inv = 'len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),'
+        get = '->(out:Option<usize>)\n requires ' + inv + '\n ensures out.is_some()==(index<len),'
+        # (2) The exact split: a local fact in the requires (the guard result
+        # stated instead of modeled), a missing or weakened owner conjunct, the
+        # raw storage in place of the pairing, a repeated pairing.
+        for new, message in [(inv + 'index<len,', 'undischarged or missing local fact'),
+                             (inv.replace('ring_head(head,cap,size),', ''), 'does not have the owner invariant'),
+                             (inv.replace('len<=cap<=limit', 'len<=cap'), 'does not have the owner invariant'),
+                             (inv.replace('byte_valid(cap,size),', ''), 'does not have the owner invariant'),
+                             (inv.replace('paired_storage(s,cap,size),', 'raw_valid(s),s.cap==cap,'), 'no paired storage'),
+                             (inv + 'paired_storage(s,cap,size),', 'repeats the paired storage')]:
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                path = root / la.DEQUE_MODEL
+                text = path.read_text()
+                self.assertEqual(text.count(get), 1)
+                path.write_text(text.replace(get, get.replace(inv, new)))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check(root, closed)
+        # (3) The pinned definitions: a weaker head conjunct, a lemma with another
+        # premise, a rule B definition that differs from the heap model.
+        for old, new, message in [('    if size==0 || cap==0 { head==0 } else { head<cap }', '    if size==0 || cap==0 { head==0 } else { head<=cap }',
+                                   'deque invariant definition changed'),
+                                  (' ensures raw_valid(s),s.cap==cap,ring(head,len,cap,size==0),\n{\n paired_raw(s,cap,size);',
+                                   ' ensures raw_valid(s),s.cap==cap,ring(head,len,cap,size==0),\n{\n assume(false);',
+                                   'deque invariant definition changed'),
+                                  ('        && if cap==0 || size==0 { s.base==s.align } else { from_allocation(s) }\n}\nproof fn paired_raw',
+                                   '        && if cap==0 || size==0 { true } else { from_allocation(s) }\n}\nproof fn paired_raw',
+                                   'rule B definition differs')]:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                path = root / la.DEQUE_MODEL
+                text = path.read_text()
+                self.assertEqual(text.count(old), 1)
+                path.write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check(root, closed)
+        # The head conjunct is the one of the pinned Kani closure invariant.
+        import owner_closure
+        owner = dict(owner_closure.OWNERS['VecDeque'])
+        owner['invariant'] = (owner['invariant'][0], owner['invariant'][1].replace('owner.head.get()<owner.cap.get()', 'true'))
+        with patch.dict(owner_closure.OWNERS, {'VecDeque': owner}):
+            with self.assertRaisesRegex(AssertionError, 'no longer has the head conjunct'):
+                la.check(ROOT, closed)
+        # (4) Rows: inside the pinned functions only. A Drain row, the unsafe fn
+        # slot, a growth function and another file are refused for the get entry.
+        good = dict(file='src/deque.rs', function='get', context='VecDeque < T , P , L >', expression='unsafe { & * self . slot (index) }')
+        la.check(ROOT, closed, [(good, 'deque_get_entry'), (dict(good, function='get_mut'), 'deque_get_entry')])
+        for site in (dict(good, function='slot'), dict(good, function='try_push_back'), dict(good, file='src/vec.rs'),
+                     dict(file='src/deque/iter.rs', function='next', context="Drain < '_ , T , P , L >", expression='x'),
+                     dict(good, context="Drain < '_ , T , P , L >")):
+            with self.subTest(site=site), self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(site, 'deque_get_entry')])
+        # (5) Bindings: a site bound back to the caller it left, a new bound caller
+        # that is neither an entry nor listed as left, a product body that changed.
+        with patch.dict(deque_callers.SITES, {('deque.rs', 'get', None): 'deque_get_caller'}):
+            with self.assertRaisesRegex(AssertionError, 'deque site not bound to'):
+                la.check(ROOT, closed)
+        with patch.dict(deque_callers.SITES, {('deque.rs', 'grow', None): 'deque_slot_caller'}):
+            with self.assertRaisesRegex(AssertionError, 'deque contract list changed'):
+                la.check(ROOT, closed)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            path = root / 'src/deque.rs'
+            text = path.read_text()
+            old = '    pub fn get(&self, index: usize) -> Result<&T, Error> {\n        if index >= self.len() {'
+            self.assertEqual(text.count(old), 1)
+            path.write_text(text.replace(old, old.replace('>=', '>')))
+            with self.assertRaisesRegex(AssertionError, 'deque files changed'):
+                la.check(root, closed)
+        # A maintained entry that lost its guard no longer has its pinned text.
+        weakened = dict(deque_callers.CALLERS, deque_get_entry=deque_callers.CALLERS['deque_get_entry'] + ['ifindex>len{returnNone;}'])
+        with patch.object(deque_callers, 'CALLERS', weakened), patch('verify_deque.CALLERS', weakened):
+            with self.assertRaisesRegex(AssertionError, 'caller lost a product call'):
+                la.check(ROOT, closed)
+
     def test_trust_rule_refuses_each_unsound_case(self):
         # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the
         # five source conjuncts under core-semantics; the clone caller has none.

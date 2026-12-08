@@ -694,6 +694,9 @@ library invariant.
   the `std` invariants.
 - User callbacks return (they do not panic or abort) and satisfy the stated
   trait laws.
+- The operating system and C library calls of the entropy source behave as
+  documented (added by the owner on 2026-12-08; unit 5, the seven call blocks
+  of `src/collections/hash_map/entropy.rs`).
 
 Underneath the whole list, every proof also assumes that the hardware (CPU,
 memory, interconnect) executes the program correctly. A hardware fault such as
@@ -758,6 +761,9 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Not started |
 | 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Question 2 (`Allocation` as an owner: the payload and extent rows) is not decided |
+
+| 5 | Hash table | 19 | Table shape, credit, tag and ownership | Stopped at the design on 2026-12-08 ("Unit 5: hash table" at the end of this document). One row closed without a new rule: the literal of `RawTable::empty`, rebound to the new contract `hash_empty_owner` (`no-premise`). The table invariant is over the control bytes on the heap, not over words alone; no approved basis establishes it for every mask, and the storage pairing of a table is not the pairing of rule B. 110 rows stayed stated and six decisions were put to the owner. Owner decisions of 2026-12-08 applied since: the 7 entropy rows are `trust-boundary` under the new item for the entropy source calls, and the 2 NEON rows are `trust-boundary` under the compiler and `core` item; the 12 `Send`/`Sync` rows and the `into_iter` row are rebound to `hash_auto_trait_owner` and stay stated, with a draft rule (auto-trait shadow) awaiting confirmation. 101 rows of the unit are stated. No file under `src/` changed |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Not started |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -9522,3 +9528,612 @@ clippy, Miri, Loom.
 The 14 Arc atomic counter rows stay stated (owner decision). The `Allocation`
 owner (question 2, approved) is not in this merge; the unit is still working
 on it.
+
+## Unit 5: hash table
+
+Stopped at the design on 2026-12-08. One row closed without a new rule; the
+other 110 rows of the unit stay stated, and six decisions are put to the owner
+("Decisions for the owner" below). No file under `src/` changed:
+`git diff 336ef86 -- src` is empty. The Kani probes named below were run in a
+scratch copy of `src/collections/hash_map/proofs.rs` and are not in the tree
+(local copy: `target/verification/i16/unit5/probe-proofs.rs`).
+
+### Rows
+
+`scripts/hash_map_bindings.py` binds 114 rows, all in the HashMap files.
+HashSet (`src/collections/hash_set*`) is a wrapper of `HashMap<T, ()>` with no
+unsafe site and no metadata write (`verify_hash_set.bindings` asserts that the
+scanner finds none), so it has no row. Three rows are bound to the bounded
+scenario `kani:collections::hash_map::proofs::hash_set_replace_preserves_slot_class_length_and_credit`
+and belong to unit 10. The unit has 111 rows in 19 contracts.
+
+| Contract | Rows | Maintained `requires` | What the rows also rest on |
+| --- | ---: | --- | --- |
+| `hash_layout_ranges` | 22 | `data == buckets * size`, `data <= offset`, `width == 16`, `index < buckets`, `offset + buckets + width <= isize::MAX` | a general lemma; none of its 22 sites computes these words (below) |
+| `hash_probe_caller` | 17 | `table_shape(mask)` | the control span behind `ctrl` (storage pairing); 15 rows are the group kernels of `group.rs`, which take a raw pointer |
+| `hash_slot_caller` | 16 | `layout_align(alignment)`, `table_shape(mask)`, `index <= mask` | where `index` comes from: a probe, a scan, or the field of an entry |
+| `hash_allocation_caller` | 10 | `layout_align(alignment)`, `table_shape(mask)` | `ctrl - offset` is the live allocation of the admitted layout; `Free::drop` also needs its charge |
+| `hash_retire_caller` | 10 | `table_shape(mask)`, `index <= mask`, `len >= 1` | the retired slot is FULL and counted in `len` |
+| `hash_set_control_caller` | 5 | `table_shape(mask)`, `index <= mask` | where `index` comes from |
+| `hash_erase_caller` | 5 | `table_shape(mask)`, `index <= mask`, `len >= 1`, `len + growth <= mask` | the erased slot is FULL and counted in `len` |
+| `hash_insert_at_caller` | 5 | `table_shape(mask)`, `deleted >= 0`, `len + growth + deleted == capacity_of(mask)`, `empty ==> growth > 0`, `!empty ==> deleted > 0` | `deleted` is the number of tombstones among the control bytes |
+| `hash_clear_run_caller` | 3 | `table_shape(mask)`, `mask >= 15` | `Clear::run` also runs on tables of 4 and 8 buckets, where it relies on EMPTY padding |
+| `hash_clone_caller` | 3 | `layout_align(alignment)`, `table_shape(mask)` | the FULL count of the source is at most its capacity (an early `return` in the model) |
+| `hash_physical_duplicates` | 3 | pairwise distinct indices | also `hash_slot_caller` |
+| `hash_allocate_caller` | 2 | `layout_align(alignment)`, `buckets >= 4`, `buckets` a power of two | the callers' bucket count; the allocator |
+| `hash_rehash_pending` | 2 | `pending > 0`, `pending + full == len` | also the slot, control, distance and growth callers (`len <= capacity_of(mask)`) |
+| `hash_reset_caller` | 2 | `layout_align(alignment)`, `table_shape(mask)` | the control span behind `ctrl` |
+| `hash_resize_caller` | 2 | two `table_shape`, `index <= source`, `target <= destination` | where the scan index and the vacant target come from |
+| `hash_find_insert_caller` | 1 | `table_shape(mask)` | the control span behind `ctrl` |
+| `hash_scan_caller` | 1 | `table_shape(mask)` | `Scan` holds copies of `ctrl` and `mask` of a table that is still live |
+| `hash_neon_mask_octet` | 1 | each lane is masked to its own bit | the NEON intrinsics (aarch64 only; not compiled under Kani) |
+| `hash_neon_nibble_pair` | 1 | each comparison byte is `0x00` or `0xff` | the NEON intrinsics |
+
+The helper lemmas of the model (`hash_slot_index`, `hash_control_index`,
+`hash_group_index`, `hash_controls_index`) conclude a range only for every
+`t` with `hash_table(t, mask)`: `raw_valid` of the slot array and of the
+control array of `mask + 17` bytes. That a live table of this mask is such a
+`hash_table` is the storage premise of every position row. It is written as
+the hypothesis of a `forall`, not as a `requires`.
+
+### The raw-table invariant
+
+In the words the maintained functions use, with `buckets = mask + 1` for a
+nonempty table and `C = capacity_of(mask)`:
+
+| # | Conjunct | Over |
+| --- | --- | --- |
+| I1 | `mask == 0`, or `table_shape(mask)`: `mask >= 3`, `(mask + 1) & mask == 0`, `mask < usize::MAX / 2 - 16` | the word `mask` |
+| I2 | `mask == 0` implies `len == 0` and `growth == 0` | words |
+| I3 | for a nonempty table, `ctrl - offset` is the start of one live allocation of exactly `checked_layout(size_of::<(K, V)>(), align_of::<(K, V)>(), buckets)`, where `offset` is the second result of that call; for an empty table `ctrl` is dangling and never read | `ctrl`, the allocator |
+| I4 | every control byte `i < buckets` is `EMPTY` (`0xff`), `DELETED` (`0x80`) or a tag below `0x80`; byte `mirror(i, buckets)` equals byte `i`; in a table of 4 or 8 buckets the bytes `buckets..16` are `EMPTY` | `buckets + 16` bytes on the heap |
+| I5 | `len` is the number of tag bytes among `0..buckets`; `len + growth + deleted == C`, with `deleted` the number of `DELETED` bytes among `0..buckets` | words and heap |
+| I6 | slot `i` holds an initialized pair exactly when byte `i` is a tag | heap, ownership |
+
+I5 is the credit of `hash_insert_at_caller`; `len >= 1` at a retired or erased
+slot, `len + growth <= mask` and `len <= capacity_of(mask)` follow from I4 and
+I5. The owning iterators relax I5 on purpose: for a pair type without drop
+glue, `IntoIter::next` and `Drain::next` read a slot without clearing its tag
+or decrementing `len` (`src/collections/hash_map/iter.rs`, "No-drop consumers
+own only the unvisited Scan frontier"); their tables are freed or reset
+afterwards.
+
+Unlike Vec, VecDeque, Buffer and Scratch, the invariant is not over words
+alone. I4 to I6 are over the heap, and a table of zero-sized pairs still
+allocates and reads its control bytes, so no instantiation makes the storage
+vanish.
+
+### Constructors and writers of the table words
+
+`RawTable` has four words, all `pub(crate)`: `ctrl`, `mask`, `len`, `growth`.
+From the scanner inventory (`state_sites` on `hash_map.rs`, `entry.rs`,
+`geometry.rs`, `group.rs`, `iter.rs` and `raw.rs`; 339 rows) and the unsafe
+inventory:
+
+| Kind | Site | Words |
+| --- | --- | --- |
+| literal | `RawTable::empty` (`raw.rs:82`) | all four, zero and dangling |
+| literal | `RawTable::allocate` (`raw.rs:104`), after `storage::allocate` and `write_bytes(EMPTY)` over `buckets + 16` bytes | `ctrl`, `mask = buckets - 1`, `len = 0`, `growth = capacity_for(mask)` |
+| literal | `RawTable::try_clone_copy` (`raw.rs:147`), after `storage::allocate` and a byte copy of the whole source allocation | `ctrl`, and the source's `mask`, `len`, `growth` |
+| store | `insert_at` (`raw.rs:348`, `353`) | `growth - 1` when the slot was `EMPTY`; `len + 1` |
+| store | `erase` (`raw.rs:367`, `371`) | `growth + 1` when the slot becomes `EMPTY`; `len - 1` |
+| store | `clear` (`raw.rs:383`, `384`) | `len = 0`, `growth = capacity_for(mask)` |
+| store | `rehash` (`raw.rs:446`) | `growth = capacity_for(mask) - len` |
+| store | `Clear::run` (`raw.rs:481`, `496`, `503`, `514`) | `len - 1` per retired slot; `growth` at the end |
+| store | `HashMap::resize` (`hash_map.rs:353`, `354`) | `len` and `growth` of the destination |
+| store | `HashMap::try_clone` (`hash_map.rs:528`, `533`, `546`) | `len + 1` per cloned pair; `growth` twice |
+| store | `IntoIter::next`, `fold`; `Drain::next`, `fold` (`iter.rs:221`, `235`, `383`, `397`) | `len - 1`, only for pairs with drop glue |
+| whole table | `HashMap::try_clone` (`hash_map.rs:514`, `519`): `result.table = ..` | from `try_clone_copy` and `allocate` |
+| whole table | `mem::swap(&mut self.table, &mut destination.table)` in `resize` (`hash_map.rs:357`); `mem::swap` in `Restore::drop` (`iter.rs:418`) | two whole tables exchanged |
+| whole table | `mem::replace(.., RawTable::empty())` in `HashMap::drop`, `IntoIter::drop`, `Drain::new` and at `iter.rs:597` | a table moved out, an empty one left |
+| whole table | `ptr::read(&source.table)` in `into_iter` (`iter.rs:269`) | a table moved out of a `ManuallyDrop` |
+| holder literal | `HashMap` (2), `raw::Storage` (1), `raw::Owner` (2), `IntoIter` (2), `Drain` (1), `Clear` (2, `&mut RawTable`) | hold a table |
+| copy of words | `Scan::new` (`iter.rs:16`) | `ctrl`, `mask` and `len` (as `remaining`) of a borrowed table |
+| calls of `allocate` | `try_with_capacity_and_hasher_in` (`buckets_for(capacity)?`), `resize` (its argument), `try_clone` (`self.table.buckets()`) | the bucket count |
+
+The control bytes are written by `write_bytes` in `allocate`, `clear` and
+`Clear::run`, by `set_control` (called from `insert_at`, `erase`, `rehash`,
+`Clear::run`, `resize`, `try_clone`, `IntoIter` and `Drain`), and by the two
+byte copies of `try_clone_copy` and `try_clone`. They are unsafe blocks of the
+unsafe inventory, not rows of the state scanner.
+
+### What the approved bases require, and where they stop
+
+`instantiated-kani` and rules A and C need an owner that `scripts/owner_closure.py`
+closes: every constructor establishes the invariant and every writer preserves
+it, by actual-Rust Kani harnesses over every machine word at the named
+instantiation, each from an arbitrary owner that satisfies only the invariant.
+
+1. **The content conjuncts (I4, I5, I6) have no every-word closure.** The
+   stores of `len` and `growth` use wrapping arithmetic. Under I1 and I2
+   alone, `insert_at` on an `EMPTY` slot with `growth == 0` wraps `growth`,
+   and `insert_at` on a `DELETED` slot breaks any bound on `len + growth`.
+   What rules these out is the tombstone count of I5 together with the guard
+   of `prepare_insert_at`, so no bound on `len` or `growth` is inductive
+   without I4 and I5. An arbitrary owner that satisfies I4 and I5 is a heap
+   object of `mask + 17` bytes for an arbitrary `mask`, with a count over all
+   of its bytes. A Kani harness cannot assume that for a symbolic size; it can
+   for a fixed bucket count. The approved basis names instantiations of the
+   element type and requires every machine word of the owner words; a fixed
+   set of bucket counts is a bounded instantiation of the word `mask`, which
+   the basis does not admit and which AGENTS.md forbids presenting as the
+   same thing. Rows that need I4 to I6: the 10 of `hash_retire_caller`, 5 of
+   `hash_erase_caller`, 5 of `hash_insert_at_caller`, 3 of
+   `hash_clear_run_caller`, 3 of `hash_clone_caller`, 2 of
+   `hash_rehash_pending`, 2 of `hash_resize_caller`, and the rows of
+   `hash_slot_caller` (16), `hash_set_control_caller` (5) and
+   `hash_physical_duplicates` (3) whose index comes from a scan of a small
+   table or from an entry.
+
+   Probe (not a proof of the invariant; one transition, three bucket counts):
+   a fixture builds `RawTable<(), ()>` of `N` buckets with every control
+   content that satisfies I4 and I5 (each byte chosen through `set_control`,
+   `len` and `growth` set from the counts), runs either `find` and `erase` or
+   `find_insert` and `insert_at` under the guard of `prepare_insert_at`, and
+   asserts I4 and I5 again. Verified at `N = 4` (24.1 s), `N = 16` (42.2 s)
+   and `N = 32` (217.6 s), `--object-bits 12`, unwind 18, 18 and 34.
+
+2. **The storage pairing of a table is not the pairing of rule B.** Rule B
+   pairs an owner's pointer with `layout::array::<T>(cap)`, or with the
+   dangling pointer when `cap == 0` or `T` is zero-sized. A table's `ctrl`
+   points `offset` bytes into one allocation that holds the slot array and
+   the control bytes (I3), and it is a real allocation at a zero-sized pair
+   type. Every position contract needs it (`hash_table(t, mask)` above).
+   Stating I3 as a `paired_table` text with its own lemma would be a wider
+   rule B.
+
+3. **The shape conjuncts (I1, I2) could close for every word, for few rows.**
+   I1 and I2 do not depend on the control contents. Probe: `RawTable::<(), ()>::allocate(buckets_for(capacity)?, ..)`
+   for every `capacity` verifies I1 on the real allocation and the real
+   `write_bytes` in 2.2 s, with covers satisfied for masks above `2^50`,
+   `2^52` and `2^60`. The other writers are whole methods with loops over the
+   control bytes whose trip count is `mask / 16 + 1` or `buckets`: the probe
+   loops of `find`, `find_insert` and `vacant`, `Scan::fill_group`, the scan
+   loop of `resize`, the two loops of `Clear::run`, the two of `rehash` and
+   the loop of `try_clone`. Each needs a `cfg(kani)` loop contract on a
+   product loop that reads a heap object of symbolic size (the mechanism is
+   approved; its feasibility here is not established, and the Scratch attempt
+   with `kani::loop_modifies` stopped). With I1 to I3 closed, the contracts
+   whose `requires` is the shape alone and whose rows are in `RawTable`
+   methods are `hash_find_insert_caller` (1 row) and the two `RawTable` rows
+   of `hash_probe_caller`; each has its `mask == 0` or `len == 0` guard inside
+   the function, so each maintained caller would have to be restated with
+   that guard. The 15 kernel rows of `hash_probe_caller` are in free
+   functions of `group.rs` that are also called from `erase`, `Clear::run`
+   and `Scan::fill_group`, whose contracts need I4 and I5; under rule A they
+   do not move before those do. `hash_allocation_caller` needs I3 and, at
+   `Free::drop`, the charge of the allocation, which
+   `pinned-ownership-induction` covers for the Box and Vec owners only.
+
+4. **Verus on the product source.** `direct-source` and `state-invariant` are
+   not available: `RawTable` holds a `NonNull`, which Verus does not verify.
+
+So the approved bases, exactly as defined, do not close the table owner. The
+long harness work was not started.
+
+### Closed: the literal of `RawTable::empty`
+
+The literal row of `RawTable::empty` (`src/collections/hash_map/raw.rs:85`,
+`metadata_init`) was bound to `hash_layout_ranges` by the default of the
+binding script. Its site states no premise: it is the table without an
+allocation. It is rebound, as `Buffer::new` is bound to `empty_buffer` and
+`Vec`'s empty constructors to `empty_owner`:
+
+| Part | Where | Text |
+| --- | --- | --- |
+| contract | `tools/memory-proof/hash-map.verus.rs`, `hash_empty_owner` | no `requires`; `ensures out.0 == 0, out.1 == 0, out.2 == 0, out.1 + out.2 == capacity_of(out.0)` for `(mask, len, growth)`; the body calls `hash_buckets(mask)` and the product `raw::capacity_for(mask)` and asserts both are 0 |
+| binding | `scripts/hash_map_bindings.py`, `RAW[('empty', 'metadata_init', 'RawTable')]` | the one literal row |
+| pins | `hash_map_bindings.py`, `PRODUCT['empty']` and `CALLERS['hash_empty_owner']` | the whole literal `Self{ctrl:NonNull::dangling(),mask:0,len:Checked::new(0),growth:Checked::new(0),marker:PhantomData,}`; the two calls and the returned words of the maintained function |
+| basis | `scripts/premise_status.py`, `ESTABLISHED` | `no-premise`, reported as `solver-and-source-connected` |
+
+Controls (`scripts/verify_hash_map.py`):
+
+| Control | Change | Expected |
+| --- | --- | --- |
+| `empty_owner_with_credit` (solver) | the maintained function returns `(mask, 0, 1)` | Verus rejects it |
+| `empty-literal-mask` (text) | the product literal has `mask: 3` (compiles) | the correspondence check refuses it |
+| `empty-literal-credit` (text) | the product literal has `growth: Checked::new(1)` (compiles) | the correspondence check refuses it |
+
+No file under `src/` changed, so no machine-code comparison was needed.
+
+### Left stated
+
+| Group | Rows | Reason |
+| --- | ---: | --- |
+| credit and retirement: `hash_insert_at_caller`, `hash_erase_caller`, `hash_retire_caller`, `hash_rehash_pending`, `hash_clear_run_caller`, `hash_clone_caller`, `hash_resize_caller` | 30 | need I4 and I5 (point 1); `hash_clear_run_caller` also requires `mask >= 15` while its rows run for 4 and 8 buckets |
+| positions: `hash_slot_caller`, `hash_set_control_caller`, `hash_physical_duplicates` | 24 | `index <= mask` comes from a probe (words only), from a scan (I4 for small tables) or from an entry field; all need I3 (point 2). The two rows of the public `unsafe fn get_disjoint_unchecked_mut` also rest on `hash_slot_caller`, so they are not the caller's promise alone |
+| shape: `hash_probe_caller`, `hash_find_insert_caller`, `hash_scan_caller`, `hash_reset_caller`, `hash_allocate_caller`, `hash_allocation_caller` | 33 | need the owner closed on I1 to I3 (points 2 and 3) |
+| `hash_neon_mask_octet`, `hash_neon_nibble_pair` | 2 | the lane values of the NEON comparison and mask intrinsics; aarch64 only and excluded from Kani by `cfg`; decision 3 |
+| `hash_layout_ranges`: entropy | 7 | the unsafe blocks of `sys_getrandom`, `read_urandom` (3) and `os_seed` (3) in `entropy.rs` call the operating system (`getrandom`, `open`, `read`, `close`, `ProcessPrng`, `arc4random_buf`, and the like) with a live buffer; the premise is that these calls behave as documented, which is not an item of the fixed trust list; decision 4 |
+| `hash_layout_ranges`: `unsafe impl Send`/`Sync` | 12 | `HashMap`, `Iter`, `IterMut`, `IntoIter`, `Drain`, `ExtractIf`; the premise is ownership (I6 and the borrow each iterator holds), not a numeric fact; the bound lemma does not speak about it; decision 5 |
+| `hash_layout_ranges`: `Vacancy::load` (`unsafe fn`), `HashMap::into_iter` | 2 | sixteen readable control bytes from the callers (as the group kernels); a table and a policy moved once out of a `ManuallyDrop`; decision 5 |
+
+### Decisions for the owner
+
+1. **Content invariant at fixed bucket counts.** May the table owner be
+   closed on I1 to I5 by actual-Rust Kani at named bucket counts (4, 8, 16
+   and 32), over every control content and every `len` and `growth` word
+   that satisfy the invariant, at the pair type `((), ())`, and reported
+   under a new name (for example `instantiated-kani@buckets`) with the bucket
+   counts listed with each row? It would be a new basis: it is not every
+   machine word of `mask`. It is what the 30 credit and retirement rows and
+   most of the 24 position rows need. If not, they stay stated.
+2. **Storage pairing of a table.** May rule B be extended by the pairing I3
+   (`ctrl - offset` is the allocation of `checked_layout(size, align, buckets)`),
+   with its own model text and lemma deriving `hash_table(t, mask)` from the
+   allocator item, as `paired_storage` derives `raw_valid`? Without it no
+   position row moves under any closure.
+3. **NEON lanes.** May `hash_neon_mask_octet` and `hash_neon_nibble_pair`
+   (2 rows) be `trust-boundary` under the item "the compiler, `core` and
+   `alloc` behave as documented", with the calls of `neon_mask` and
+   `neon_nibbles` pinned to arguments that are comparison results?
+4. **Operating-system calls.** May the fixed trust list get the item "the
+   operating system and the C library calls of the entropy source behave as
+   documented", and the 7 entropy rows be rebound from `hash_layout_ranges`
+   to a contract of their own with that basis?
+5. **Auto-trait and move rows.** Which contract and basis should the 12
+   `unsafe impl Send`/`Sync` rows, the `Vacancy::load` row and the
+   `into_iter` row have? They are bound to `hash_layout_ranges` by default
+   and none computes its words.
+6. **Every-word shape closure.** With decision 2 approved, should the
+   closure of I1 to I3 for every word be attempted (about ten `cfg(kani)`
+   loop contracts on product loops, each with the machine-code check), for
+   the 3 `RawTable` rows of `hash_find_insert_caller` and `hash_probe_caller`
+   and, with a charge decision for `Free::drop`, the rows of
+   `hash_allocation_caller`?
+
+### Observations on the existing bindings
+
+Recorded, not changed:
+
+- `hash_layout_ranges` is the default contract of the binding script. Of its
+  22 rows, 21 are sites that compute none of its words (table above).
+- `hash_clear_run_caller` requires `mask >= 15`; its three rows are in
+  `Clear::run`, which also runs for 4 and 8 buckets. The model comments say
+  that smaller tables rely on EMPTY padding (I4).
+- `hash_clone_caller` returns early when `len > capacity`, where the product
+  computes `sub(capacity_for(mask), result.len())` without that guard
+  (`hash_map.rs:533`) and then overwrites `growth` with the source's when
+  the table is nonempty. The early return stands for the premise that the
+  FULL count of the source is at most its capacity (I5).
+
+### Run
+
+On this tree (2026-12-08; Rust 1.95.0, Kani 0.68.0 with CBMC 6.11, Verus
+0.2026.11.02, z3 4.16.0), one at a time:
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_hash_map.py` (the new function alone in the composition first) | pass; maintained callers and lemmas 474 verified, 0 errors (473 on the tree before) | 23 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` | pass, `complete=True`; 474 verified, 0 errors; 7 of 7 Kani harnesses; 52 controls detected (27 weakened callers and 1 lemma rejected by Verus, 4 changed product kernels rejected by Verus, 17 text comparisons, 2 Kani counterexamples, 1 compiler control), the three new ones among them; 114 bindings | 14 min 20 s |
+| `python3 scripts/test_verify.py` | 98 tests OK | 3 min 34 s |
+| `cargo fmt --all --check` | OK | under 1 s |
+| `cargo clippy --lib --locked --offline -- -D warnings` (default; `--all-features`) | OK; OK | 3 s; 3 s |
+| `cargo test --locked --offline` (default; `--all-features`) | 451 and 463 passed, 0 failed | 40 s; 39 s |
+| Kani probes (scratch copy, not in the tree): allocation for every capacity; I4 and I5 across one erase or insert at 4, 16 and 32 buckets | verified; 2.2 s; 24.1 s, 42.2 s, 217.6 s | |
+
+Not run: `scripts/verify_hash_set.py` (its inputs did not change in content
+it checks: no HashSet file and no product file changed), Miri, the link
+profiles, and `bash scripts/verify.sh` as a whole.
+
+`scripts/source_certificate.py` (the full campaign) was not run: it reruns
+every area and the four link profiles. The counts below are the certificate's
+own `disposition` on the 114 hash rows of `hash_map_bindings.check()`, with the
+verified set taken from the hash summary of the run above.
+
+### Row counts
+
+| Disposition (hash rows) | Before | After |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 0 | 1 |
+| `premise-stated-not-proved` | 114 | 113 |
+| total | 114 | 114 |
+
+The 113 are the 110 rows of this unit and the 3 rows of the unit 10 scenario.
+Certificate total, by the recount of the previous subsections: 853 stated
+before, 852 after; 1,197 rows.
+
+### Decision 4 applied: the entropy rows as `trust-boundary` (owner decision of 2026-12-08)
+
+The owner approved question 4 ("Two trust items approved (owner decisions of
+2026-12-08)" above). The fixed trust list has the new item "the operating
+system and C library calls of the entropy source behave as documented"
+("Trust boundary" section; `premise_status.TRUST_BOUNDARY_ITEMS`, key
+`entropy-source`, in those words). Questions 1, 2, 3, 5 and 6 are not decided;
+their rows stay stated and nothing was done on them. The branch was first
+merged with `origin/claude/busy-turing-9o50cg` at `ba35fc2`.
+
+The 7 unsafe blocks of `src/collections/hash_map/entropy.rs` are rebound from
+`hash_layout_ranges` to a contract of their own:
+
+| Part | Where | Text |
+| --- | --- | --- |
+| contract | `tools/memory-proof/hash-map.verus.rs`, `hash_entropy_caller` | `requires entropy_source_contract(length, written)`, the one item: a call that reports a byte count has written at most `length` bytes (`written <= length`); it models `usize::try_from(written)` and ensures a returned count is at most `length` |
+| basis | `premise_status.TRUST_BOUNDARY['hash_entropy_caller'] = 'entropy-source'`, `TRUST_TEXT` | the `requires` is exactly that one conjunct and the spec text is pinned (`check_trusted`) |
+| binding | `scripts/hash_map_bindings.py`, `check()` | every scanner row of `entropy.rs`; a row that is not an unsafe block of `sys_getrandom`, `read_urandom` or `os_seed` fails the binding |
+| pins | `hash_map_bindings.ENTROPY_CALLS`, `entropy_calls` | each of the 7 blocks is exactly one call, on the pointer and length of one safe buffer, a static path, or the descriptor `open` returned; the file has no other unsafe block |
+
+The pinned blocks (comments and whitespace removed):
+
+| Function | Block |
+| --- | --- |
+| `sys_getrandom` | `unsafe{getrandom(buffer.as_mut_ptr().cast(),buffer.len(),flags)}` |
+| `read_urandom` | `unsafe{open(c"/dev/urandom".as_ptr(),O_RDONLY\|O_CLOEXEC)}`, `unsafe{read(fd,rest.as_mut_ptr().cast(),rest.len())}`, `unsafe{close(fd)}` |
+| `os_seed` (Windows) | `unsafe{ProcessPrng(bytes.as_mut_ptr(),bytes.len())}` |
+| `os_seed` (Apple) | `unsafe{CCRandomGenerateBytes(bytes.as_mut_ptr().cast(),bytes.len())}` |
+| `os_seed` (BSD family, Haiku, illumos, Solaris) | `unsafe{arc4random_buf(bytes.as_mut_ptr().cast(),bytes.len())}` |
+
+`check_trusted` handles this contract through a `calls` entry: its rows are
+the pinned call blocks of one file instead of the body of one public
+`unsafe fn`. A row gets the basis only when it is an unsafe block of that
+file, outside any impl, in one of the three functions.
+
+What the basis does not state: that the library passes the right buffer is
+held by the text pins (pointer and length come from the same safe slice or
+array), not by a solver; the pins are of the source text, as for every
+trust-boundary row. The scanner reads every `cfg` variant, so the Windows,
+Apple and BSD blocks are bound although this host compiles only the Linux
+ones.
+
+Controls:
+
+| Control | Change | Result |
+| --- | --- | --- |
+| `entropy-length-past-buffer` (`verify_hash_map.py`, text; compiles) | `getrandom` is given `buffer.len() + 1` | the correspondence check refuses it |
+| `entropy_count_unchecked` (`verify_hash_map.py`, solver) | the maintained function accepts `written == -1` as a count | Verus rejects it |
+| `test_verify.py` (`check_trusted`) | the same call change; a second `unsafe { close(fd) }`; an extra conjunct beside the item; a weakened spec; rows in another function, file, kind or impl | each refused |
+
+No file under `src/` changed (`git diff 336ef86 -- src` is empty), so no
+machine-code comparison was needed.
+
+**Checks** (2026-12-08, the merged tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_hash_map.py` | pass; 475 verified, 0 errors (474 before) | 1 min 37 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` (this step alone, before the NEON step) | pass, `complete=True`; 475 verified, 0 errors; 7 of 7 Kani harnesses; 54 controls detected, `entropy-length-past-buffer` and `entropy_count_unchecked` among them | 15 min 49 s |
+
+The checks of the final tree are under "Final checks and counts" below.
+
+**Row counts** (`premise_status.disposition` on the 114 hash rows, with the
+verified set of the hash summary of that run):
+
+| Disposition (hash rows) | At `336ef86` | After the `empty` row | After decision 4 |
+| --- | ---: | ---: | ---: |
+| `solver-and-source-connected` | 0 | 1 | 1 |
+| `trust-boundary` | 0 | 0 | 7 |
+| `premise-stated-not-proved` | 114 | 113 | 106 |
+| total | 114 | 114 | 114 |
+
+Of the 106, 103 are rows of this unit and 3 are the unit 10 scenario.
+`hash_layout_ranges` now binds 14 rows: the 12 `unsafe impl` rows,
+`Vacancy::load` and `into_iter` (question 5).
+
+### Decision 3 applied: the NEON rows as `trust-boundary` (owner decision of 2026-12-08)
+
+The owner approved question 3 ("NEON lane values and the `Send`/`Sync` rows
+(owner decisions of 2026-12-08)" above). `hash_neon_mask_octet` and
+`hash_neon_nibble_pair` (2 rows, `src/collections/hash_map/group.rs`) are
+`trust-boundary` under the existing item "the compiler, `core` and `alloc`
+behave as documented" (`core-semantics`).
+
+| Part | Where | Text |
+| --- | --- | --- |
+| contracts | `tools/memory-proof/hash-map.verus.rs` | the `requires` of each lemma is one named spec, the item: `neon_weighted_octet(a,..,h)` (each lane of an octet is within its own weight bit after `vandq_u8` with the weights) and `neon_comparison_pair(lo, hi)` (each lane of a comparison result is `0x00` or `0xff`). The conclusions are unchanged and proved by `bit_vector` |
+| basis | `premise_status.TRUST_BOUNDARY`, `TRUST_TEXT` | both `core-semantics`; the one-conjunct `requires` and the spec text are pinned (`check_trusted`, with a reader for `proof fn`) |
+| pins | `hash_map_bindings.NEON_BODIES`, `NEON_CALLS`, `neon_calls` | the whole bodies of `neon_mask` (the weights `1, 2, .., 128`, `vandq_u8`, the two `vaddv_u8`) and `neon_nibbles` (`vshrn_n_u16::<4>`); the two calls of `neon_mask`, with `vceqq_u8(..)` and `vcltzq_s8(..)` as their argument; the one call of `neon_nibbles`, on `vcltzq_s8(vld1q_s8(ptr.cast()))`; no other use of either function |
+
+The rows are compiled only for aarch64 with NEON and are excluded from Kani
+and Miri by `cfg`; nothing on this host executes them. The text pins are
+compared on every host.
+
+Controls:
+
+| Control | Change | Result |
+| --- | --- | --- |
+| `neon-weights` (`verify_hash_map.py`, text; compiles) | the last weight is 129 | the correspondence check refuses it |
+| `neon-nibble-argument` (text; compiles) | `neon_nibbles` is given the loaded bytes instead of a comparison | refused |
+| `neon_pair_not_a_comparison`, `neon_octet_unweighted` (solver) | the spec admits a lane of 254; the first lane is masked with 3 | Verus rejects each |
+| `test_verify.py` (`check_trusted`) | the two text changes; a third call of `neon_nibbles`; an extra conjunct; a weakened spec; a row of the other function or contract | each refused |
+
+### `Send`/`Sync` rows: rebinding (owner direction of 2026-12-08)
+
+The 12 `unsafe impl Send`/`Sync` rows of the hash table and the unsafe block
+of `HashMap::into_iter` are rebound from `hash_layout_ranges` to the new
+contract `hash_auto_trait_owner` (`tools/memory-proof/hash-map.verus.rs`). It
+states their premise in the model's words: every slot a value reaches through
+its raw pointer is granted by what the type states it owns or borrows
+(`reach.subset_of(granted)`). The lemma is verified; its premise has no basis
+and the 13 rows stay `premise-stated-not-proved`. `into_iter` moves the table
+and the policy once out of a `ManuallyDrop`; that is the same ownership
+statement (the moved-out table is the only owner afterwards).
+
+The `unsafe fn` row of `Vacancy::load` is rebound to `hash_probe_caller`,
+which already binds its unsafe block and the other group kernels (sixteen
+readable control bytes from the caller); it stays stated.
+
+`hash_layout_ranges` now binds no row.
+
+Rows of the other units, not rebound here (their sessions own the binding
+scripts): the 30 `unsafe impl` lines listed in the table below under
+`boxed.rs`, `boxed/slice.rs`, `btree_map*`, `deque.rs`, `shared.rs`,
+`string/edit.rs` and `vec.rs`.
+
+### Draft rule: auto-trait shadow
+
+Status: direction approved by the owner on 2026-12-08; rule text awaiting
+owner confirmation. No row has this basis.
+
+**The premise of an `unsafe impl Send` or `Sync`.** For every instantiation
+that meets the impl's bounds, moving the value to another thread (`Send`) or
+sharing `&value` between threads (`Sync`) is free of data races. It has two
+parts:
+
+- *(E) equivalence.* If each raw pointer field is read as what it stands for
+  (the owner of named element types, a shared borrow, an exclusive borrow, or
+  a counted share), the impl's bounds imply what the compiler derives for a
+  type with those fields.
+- *(M) meaning.* The raw pointer is used only as that owner or borrow: nothing
+  else reaches what it points to except as the reading allows, and no `&self`
+  method writes through it without synchronization.
+
+(E) is a statement about types and bounds; the compiler can decide it for
+every type at once. (M) is the ownership invariant of the type.
+
+**Candidate (evaluated): shadow types.**
+
+1. *Shadow.* For each type with such an impl, a compile-only shadow struct
+   (in a test crate; nothing in the product) with the same fields in the same
+   order. Every field type is identical except those of a pinned replacement
+   table: a raw pointer becomes the owner of the element types it stands for
+   (`Box<T>`, `Box<[(K, V)]>`), `&'a X`, `&'a mut X`, or `std::sync::Arc<X>`;
+   a nested library holder (`RawTable`, `Scan`, `Cursor`, `State`,
+   `BorrowState`) becomes its own shadow.
+2. *Field pin.* The scanner compares the product struct's field list (names
+   and types) with a pinned text, and the shadow's field list with the same
+   text under the replacement table. A new field, a changed type or a changed
+   replacement refuses the row.
+3. *Compiler check, for every type.* A generic function whose `where` clause
+   is the impl's bounds, text-pinned from the impl, asserts that the shadow is
+   `Send` (or `Sync`). It compiles only if the bounds imply the shadow's auto
+   trait for all type arguments. This is not an instantiation.
+4. *Non-vacuity.* For each bound of the impl, a compile-fail case: without
+   it the assertion does not compile. A bound the shadow does not need is
+   listed as conservative with its case expected to compile (`P` on the hash
+   `Drain`, `F: Sync` on the two `ExtractIf`).
+5. *Meaning pins.* Per replacement: for an owner, the type is a closed owner
+   or wrapper of `scripts/owner_closure.py` and the pointer field is private;
+   for `&'a mut X` or `&'a X`, every constructor of the type takes that borrow
+   of the source (pinned signatures) and the marker carries `'a`; for a type
+   parameter left out of the bounds (`S` on the hash `Drain` and `ExtractIf`),
+   a scanner pin that the type reaches its `map` field only as `.table`.
+6. *Controls.* A field added to a product struct; a bound removed from an
+   impl (the positive assertion stops compiling); a replacement changed from
+   owner to borrow; a shadow field that diverges; an access to `map.hasher`
+   added to `Drain`.
+
+**What it establishes and what stays trusted.** Items 1 to 4 establish (E) by
+the compiler for every type argument, under the trust item "the compiler,
+`core` and `alloc` behave as documented" (auto-trait derivation and the
+`Send`/`Sync` impls of `Box`, references and `Arc`). They do not establish
+(M). Item 5 pins where each reading comes from, but that the pointer is the
+only path to what it names, and that no `&self` method writes through it,
+is not proved by any of it. Evidence beside it, none for every input: the
+owner closures (words only); Miri with strict provenance and with tree
+borrows on the test suites (aliasing on executed paths; it runs no test aimed
+at threads); Loom for the shared counters only
+(`tools/shared-loom/tests/concurrent.rs`, `headroom.rs`); the existing
+`tests/auto_traits.rs`. A check that could be built for the `&self` part:
+the `memory` scanner lists the write operations of each function, and a pin
+could require that no method with a `&self` receiver of these types has one;
+it does not exist yet.
+
+**Where the candidate does not apply as stated.**
+
+| Case | Impls | Why | What it would need |
+| --- | --- | --- | --- |
+| a type parameter without a bound | hash `Drain`, `ExtractIf` (4): `S` | the literal shadow `&'a mut HashMap<K, V, S, P>` needs `S: Send` or `S: Sync`; the impls are weaker on purpose | a shadow of the table alone and the access pin of item 5; the pin is a text check |
+| the marker is not the right reading | B-tree and hash `IterMut` `Send` (2) | the marker `PhantomData<(&'a K, &'a mut V)>` is itself a field that needs `K: Sync`; the impl has `K: Send`, the bound of `&'a mut (K, V)`. A shadow that keeps the marker does not compile under the impl's bounds (probe below) | the replacement table also replaces the marker; the shadow is the exclusive borrow of the table, declared per impl and pinned to the `&'a mut self` constructor. The pin is weaker here: "same fields" no longer holds for the marker |
+| shared ownership | `Strong`, `Weak` over `AtomicCount` (4) | the shadow is `Arc`, so (E) holds, but (M) is the counter protocol, not uniqueness | unit 6's basis for the counters; Loom is evidence, not a proof |
+| a pointer that is an index, not a borrow | hash `IntoIter` (`scan.ctrl` aliases `table.ctrl`), B-tree `IntoIter` (ownership only through `Cursor`) | two fields name one allocation | the shadow has one owner; the second pointer is replaced by a plain index |
+| interior mutability | none of the 42 structs holds a `Cell`, `UnsafeCell` or atomic directly | a policy `P` may be `&Budget` over a `Cell`; the `P` bounds carry it | nothing beyond the bound; the shadow keeps `P` as a field |
+| variance and drop check | all | `PhantomData` markers also fix variance and drop check, which auto traits do not see | out of the rule; not a `Send`/`Sync` premise |
+| guards | none of the 42 is a guard with a thread-affine resource | | |
+
+**Alternatives compared.**
+
+| Approach | Establishes | Does not | Cost |
+| --- | --- | --- | --- |
+| shadow types (above) | (E) for every type argument, by the compiler | (M) | test-only code, a field scanner pin per type; no product change |
+| parity with the `std` counterpart (`tests/auto_traits.rs`, existing) | the same `Send`/`Sync` answers as the `std` type at four marker types per parameter | a proof for every type; types or parameters without a counterpart (`P`, `L`, `S` on `Drain`, `NodeView`); (M); it also trusts the `std` impls | exists; an instantiated check |
+| one owning-pointer newtype in the product (as `core::ptr::Unique`): the collections hold `Unique<T>` and the auto traits follow | (E) by construction, with one `unsafe impl` pair instead of 42 | (M) for that one type; the borrowing iterators still need a marker type | a product change in every owner; machine-code identity would have to be shown; outside "a proof does not change the product" |
+| `trust-boundary` alone | nothing mechanical | (E) and (M) | none; the fixed list has no item for library ownership |
+
+**Proposed rule text** (for confirmation, not in force):
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` has this
+> basis when the checker establishes items 1 to 5 above for its type, its
+> controls are detected, and the reading of each pointer is one of: owner of
+> a closed owner or wrapper; `&'a mut` or `&'a` borrow pinned to its
+> constructors; counted share whose counter protocol has its own basis. It is
+> reported under its own name with the residual "the pointer is the only path
+> to what its shadow field names, and no shared method writes through it"
+> stated on every row. Whether that residual may be non-blocking is the
+> owner's decision; if not, the rows stay stated until the `&self` write pin
+> exists and the residual is narrowed to uniqueness.
+
+**The 42 impls.** Bounds are of the impl; "shadow" is the reading of the raw
+pointers. Covered means items 1 to 4 would compile with the stated shadow.
+
+| File | Type | `Send` bounds | `Sync` bounds | Shadow of the pointers | Covered |
+| --- | --- | --- | --- | --- | --- |
+| `boxed.rs:229`, `232` | `Box<T: ?Sized, P>` | `T: Send, P: Send` | `T: Sync, P: Sync` | `ptr`: owner of one `T` | yes |
+| `boxed/slice.rs:275`, `277` | `IntoIter<T, P>` | `T: Send, P: Send` | `T: Sync, P: Sync` | `ptr`: owner of the `[T]` allocation | yes |
+| `btree_map.rs:41`, `43` | `BTreeMap<K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `root`: owner of the node tree | yes |
+| `btree_map/entry.rs:21`, `23` | `OccupiedEntry<'a, K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `at`: position inside the `&'a mut` map | yes |
+| `btree_map/entry.rs:25`, `27` | `VacantEntry<'a, K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `at`: position inside the `&'a mut` map; `key` owned | yes |
+| `btree_map/iter.rs:612`, `614` | `Iter<'a, K, V>` | `K: Sync, V: Sync` | `K: Sync, V: Sync` | `&'a` tree | yes |
+| `btree_map/iter.rs:681`, `683` | `IterMut<'a, K, V>` | `K: Send, V: Send` | `K: Sync, V: Sync` | `&'a mut` tree (not the marker) | yes, with the declared shadow |
+| `btree_map/iter.rs:1005`, `1007` | `IntoIter<K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | cursors: owner of the remaining nodes | yes, one owner |
+| `btree_map/operations.rs:364`, `369` | `ExtractIf<'a, K, V, P, F, E>` | `K, V, P, F: Send` | `K, V, P, F: Sync` | cursors inside the `&'a mut` map; `F` owned; `E` only in `PhantomData<fn() -> E>` | yes; `F: Sync` conservative |
+| `btree_map/view.rs:22`, `24` | `NodeView<'a, K, V>` | `K: Sync, V: Sync` | `K: Sync, V: Sync` | `&'a` subtree | yes |
+| `hash_map.rs:51`, `52` | `HashMap<K, V, S, P>` | `K, V, S, P: Send` | `K, V, S, P: Sync` | `table.ctrl`: owner of the slots and control bytes | yes |
+| `hash_map/iter.rs:191`, `192` | `Iter<'a, K, V>` | `K: Sync, V: Sync` | `K: Sync, V: Sync` | `&'a` table | yes |
+| `hash_map/iter.rs:193`, `194` | `IterMut<'a, K, V>` | `K: Send, V: Send` | `K: Sync, V: Sync` | `&'a mut` table (not the marker) | yes, with the declared shadow |
+| `hash_map/iter.rs:259`, `260` | `IntoIter<K, V, P>` | `K, V, P: Send` | `K, V, P: Sync` | `table`: owner; `scan.ctrl` an index into it | yes, one owner |
+| `hash_map/iter.rs:432`, `433` | `Drain<'a, K, V, S, P>` | `K, V, P: Send`; `S` free | `K, V, P: Sync`; `S` free | detached `table`: owner; `map`: `&'a mut`, reached only as `.table` | only with the access pin |
+| `hash_map/iter.rs:478`, `482` | `ExtractIf<'a, K, V, S, P, F>` | `K, V, P, F: Send`; `S` free | `K, V, P, F: Sync`; `S` free | `scan` inside the `&'a mut` map, reached only as `.table`; `F` owned | only with the access pin |
+| `deque.rs:36`, `40` | `VecDeque<T, P, L>` | `T, P, L: Send` | `T, P, L: Sync` | `ptr`: owner of the ring | yes |
+| `shared.rs:572`, `578` | `Strong<T: ?Sized, AtomicCount, P>` | `T: Send + Sync, P: Send + Sync` | the same | `ptr`: counted share (`Arc`) of the control block | (E) yes; (M) is the counter protocol |
+| `shared.rs:584`, `590` | `Weak<T: ?Sized, AtomicCount, P>` | `T: Send + Sync, P: Send + Sync` | the same | counted share (`std::sync::Weak`) | (E) yes; (M) is the counter protocol |
+| `string/edit.rs:209`, `210` | `Drain<'a, P, L>` | `P: Send, L: Send` | `P: Sync, L: Sync` | `owner`: `&'a mut String<P, L>` | yes |
+| `vec.rs:93`, `94` | `Vec<T, P, L>` | `T, P, L: Send` | `T, P, L: Sync` | `ptr`: owner of the buffer | yes |
+
+Every bound on `P` and `L` is with its policy trait (`AllocationPolicy`,
+`SharedPolicy`, `LengthPolicy`). The hash `IntoIter` impls (`iter.rs:259`,
+`260`) have no `SAFETY` comment. The table was read from the source.
+
+**Probe** (scratch files, not in the tree; local copies
+`target/verification/i16/unit5/pos.rs`, `neg1.rs`, `neg2.rs`; `rustc` 1.95.0,
+`--crate-type lib`). For the six hash types only, with a stand-in policy
+trait: the twelve generic assertions under exactly the impl bounds compile
+with these shadows: a table that owns `Box<[(K, V)]>`; `&'a Table` for
+`Iter`; `&'a mut Table` for `IterMut` (marker replaced); an owned table and
+an index for `IntoIter`; for `Drain` and `ExtractIf` a `&'a mut Table` in
+place of `map`, with `S` and `P` only in a marker. Each assertion needs the
+outlives bounds `K: 'a` and so on, which the product types imply. Two
+negative cases fail to compile as expected: `IterMut` with its marker kept
+under `K: Send` (`K` cannot be shared between threads), and the literal
+shadow `&'a mut Map<K, V, S, P>` with `S` unbounded (`S` cannot be sent).
+The shadows of the other 30 impls were not compiled.
+
+### Final checks and counts (2026-12-08)
+
+On the final tree (the three steps above and the merge of `ba35fc2`), one at
+a time (Rust 1.95.0, Kani 0.68.0 with CBMC 6.11, Verus 0.2026.11.02, z3
+4.16.0):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_hash_map.py` | pass; 476 verified, 0 errors | 25 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` | pass, `complete=True`; 476 verified, 0 errors; 7 of 7 Kani harnesses; 58 controls detected (30 weakened callers and 1 lemma rejected by Verus, 4 changed product kernels rejected by Verus, 20 text comparisons, 2 Kani counterexamples, 1 compiler control), with the nine controls of this unit among them; 114 bindings | 16 min 46 s |
+| `python3 scripts/test_verify.py` | 99 tests OK | 3 min 56 s |
+| `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy all features and core) | 4 min 40 s |
+| `bash scripts/verify.sh --check docs` | PASS (run before this subsection was added; the subsection changes no rustdoc) | 3 s |
+| `premise_status.check_trusted` on the 114 bindings of the fresh summary | accepted | |
+
+Not run: `scripts/source_certificate.py` (the full campaign; it reruns every
+area and the four link profiles), `scripts/verify_hash_set.py`, Miri and the
+link profiles. No machine-code comparison: `git diff 336ef86 -- src` is empty.
+
+| Disposition (hash rows) | At `336ef86` | Final |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 0 | 1 |
+| `trust-boundary` | 0 | 9 |
+| `premise-stated-not-proved` | 114 | 104 |
+| total | 114 | 114 |
+
+Of the 104, 101 are rows of this unit and 3 are the unit 10 scenario. Ten
+rows of the unit left the stated disposition: the `RawTable::empty` literal,
+the 7 entropy call blocks and the 2 NEON blocks. Questions 1, 2 and 6 are
+undecided; question 5 has a direction and the draft rule above.

@@ -117,6 +117,12 @@ ESTABLISHED = {
             'are pinned by shared_bindings.PHASES and the rows routed by shared_bindings.TOTAL_KERNELS '
             '(check_total_kernels)',
             ['shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller']),
+    **_rows('no-premise', 'hash_empty_owner has no requires (tools/memory-proof/hash-map.verus.rs; issue #16 unit 5). '
+            'Its one row is the struct literal of RawTable::empty (src/collections/hash_map/raw.rs), whose '
+            'whole text scripts/hash_map_bindings.py pins (PRODUCT): mask, len and growth are the literal 0, '
+            'and the contract states only that these words are zero and that len + growth is the capacity '
+            'of the zero mask (the product raw::capacity_for)',
+            ['hash_empty_owner']),
     **_rows('no-premise', 'deque_empty_owner has no requires (tools/memory-proof/deque.verus.rs; checked by '
             'local_acceptance.check_deque): the constructor words of VecDeque::new and VecDeque::empty '
             '(head 0, length 0 and the capacity of Capacity::empty through the product kernel '
@@ -629,6 +635,8 @@ TRUST_BOUNDARY_ITEMS = {
     'public-unsafe-caller': 'The caller of a public unsafe fn meets its documented contract',
     'std-adoption': 'Values adopted from std satisfy the std invariants',
     'returning-callback': 'User callbacks return and satisfy the stated trait laws',
+    # Owner decision of 2026-12-08 (issue #16 unit 5, question 4).
+    'entropy-source': 'The operating system and C library calls of the entropy source behave as documented',
 }
 # contract -> item of TRUST_BOUNDARY_ITEMS. Considered at step 9 and left
 # stated: raw_parts_owner (its rows are the literal of Vec::from_raw_parts,
@@ -642,7 +650,11 @@ TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
                   'shared_raw_decrement_caller': 'public-unsafe-caller',
                   # Issue #16 unit 6, question 5 (applied by precedent on 2026-12-08): NonNull::new_unchecked
                   # of a pointer read out of a NonNull; the Rust guarantee that a NonNull is not null.
-                  'shared_non_null_caller': 'core-semantics'}
+                  'shared_non_null_caller': 'core-semantics',
+                  # Issue #16 unit 5: the seven unsafe blocks of src/collections/hash_map/entropy.rs.
+                  'hash_entropy_caller': 'entropy-source',
+                  # Owner decision of 2026-12-08: the lane values of the NEON intrinsics (src/collections/hash_map/group.rs).
+                  'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -777,7 +789,42 @@ TRUST_TEXT = {
         requires=['shared_non_null_source(address)'],
         spec=('spec fn shared_non_null_source(', 'specfnshared_non_null_source(address:usize)->bool{address!=0'),
         rows='NON_NULL_ROWS'),
+    # `calls`: the rows are the pinned call blocks of scripts/hash_map_bindings.ENTROPY_CALLS
+    # (free functions of one file) instead of the body of one public unsafe fn.
+    'hash_entropy_caller': dict(
+        model='tools/memory-proof/hash-map.verus.rs',
+        requires=['entropy_source_contract(length,written)'],
+        spec=('spec fn entropy_source_contract(',
+              'specfnentropy_source_contract(length:usize,written:isize)->bool{written<=length'),
+        file='src/collections/hash_map/entropy.rs', calls='entropy_calls',
+        functions=('sys_getrandom', 'read_urandom', 'os_seed')),
+    'hash_neon_mask_octet': dict(
+        model='tools/memory-proof/hash-map.verus.rs', proof=True,
+        requires=['neon_weighted_octet(a,b,c,d,e,f,g,h)'],
+        spec=('spec fn neon_weighted_octet(',
+              'specfnneon_weighted_octet(a:u8,b:u8,c:u8,d:u8,e:u8,f:u8,g:u8,h:u8)->bool{a&1==a&&b&2==b&&c&4==c&&d&8==d'
+              '&&e&16==e&&f&32==f&&g&64==g&&h&128==h'),
+        file='src/collections/hash_map/group.rs', calls='neon_calls', functions=('neon_mask',)),
+    'hash_neon_nibble_pair': dict(
+        model='tools/memory-proof/hash-map.verus.rs', proof=True,
+        requires=['neon_comparison_pair(lo,hi)'],
+        spec=('spec fn neon_comparison_pair(',
+              'specfnneon_comparison_pair(lo:u8,hi:u8)->bool{(lo==0||lo==255)&&(hi==0||hi==255)'),
+        file='src/collections/hash_map/group.rs', calls='neon_calls', functions=('neon_nibbles',)),
 }
+
+
+def _proof_requires(root, name, model):
+    """The conjuncts of the `requires` of a maintained `proof fn`."""
+    import local_acceptance
+    text = (Path(root) / model).read_text()
+    heads = list(re.finditer(r'\nproof\s+fn\s+' + name + r'\s*\(', text))
+    assert len(heads) == 1, ('maintained lemma missing or duplicated', name)
+    rest = text[heads[0].end():]
+    m = re.search(r'\brequires\b(.*?)(?:\bensures\b|$)', rest[:rest.index('\n{')], re.S)
+    assert m, ('maintained lemma without requires', name)
+    return local_acceptance.conjuncts_of(local_acceptance.compact(m.group(1)))
+
 
 
 TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
@@ -813,7 +860,8 @@ def check_trusted(root, rows=(), table=None):
     assert set(table) == set(TRUST_BOUNDARY), ('trust-boundary contract without a pinned text', sorted(TRUST_BOUNDARY))
     for name, row in table.items():
         assert TRUST_BOUNDARY[name] in TRUST_BOUNDARY_ITEMS, ('trust-boundary item outside the fixed list', name)
-        conjuncts = local_acceptance.requires(root, name, row['model'])
+        conjuncts = _proof_requires(root, name, row['model']) if row.get('proof') \
+            else local_acceptance.requires(root, name, row['model'])
         assert conjuncts == row['requires'], ('trust-boundary requires is not exactly its item', name, conjuncts)
         text = (Path(root) / row['model']).read_text()
         head, expected = row['spec']
@@ -837,6 +885,11 @@ def check_trusted(root, rows=(), table=None):
                 found = re.findall(re.escape(origin) + r'(?:letptr=)?unsafe' + re.escape(body), source)
                 assert len(found) == 1, ('pinned NonNull row changed', file, function, block)
             continue
+        if row.get('calls'):
+            import hash_map_bindings
+            assert row['file'] in (hash_map_bindings.ENTROPY_FILE, hash_map_bindings.NEON_FILE)
+            getattr(hash_map_bindings, row['calls'])(root)
+            continue
         assert TRUST_BOUNDARY[name] == 'public-unsafe-caller', ('signature-pinned trust contract of another item', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
@@ -854,6 +907,12 @@ def check_trusted(root, rows=(), table=None):
             import shared_bindings
             key = (site.get('file'), site.get('function'), shared_bindings.compact(site.get('expression')))
             assert key in getattr(shared_bindings, row['rows']), ('trust-boundary row outside its pinned rows', contract, site)
+            continue
+        if row.get('calls'):
+            import hash_map_bindings
+            assert site.get('file') == row['file'] and site.get('kind') == 'unsafe_block' \
+                and site.get('function') in row['functions'] and not site.get('context', '').strip(), \
+                ('trust-boundary row outside its pinned calls', contract, site)
             continue
         context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
         assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
@@ -1108,9 +1167,9 @@ STATED = {
                'btree_state_take_caller', 'btree_view_child_caller', 'btree_view_index']),
     **_stated(f'Hash-table shape, credit and tag/ownership invariants are stated; '
               f'{MIGRATION}:2114-2132, 2312-2322',
-              ['hash_allocate_caller', 'hash_allocation_caller', 'hash_clear_run_caller', 'hash_clone_caller',
+              ['hash_auto_trait_owner', 'hash_allocate_caller', 'hash_allocation_caller', 'hash_clear_run_caller', 'hash_clone_caller',
                'hash_erase_caller', 'hash_find_insert_caller', 'hash_insert_at_caller', 'hash_layout_ranges',
-               'hash_neon_mask_octet', 'hash_neon_nibble_pair', 'hash_physical_duplicates',
+               'hash_physical_duplicates',
                'hash_probe_caller', 'hash_rehash_pending', 'hash_reset_caller', 'hash_resize_caller',
                'hash_retire_caller', 'hash_scan_caller', 'hash_set_control_caller', 'hash_slot_caller']),
     **_stated(f'Heap premises (raw_valid storage, slice length equals the heap length, at most '

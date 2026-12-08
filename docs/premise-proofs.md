@@ -9139,12 +9139,15 @@ machine-code comparison was needed.
 
 **Checks** (2026-12-08, the merged tree, one at a time):
 
-RUN_TABLE
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_hash_map.py` | pass; 475 verified, 0 errors (474 before) | 1 min 37 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` (this step alone, before the NEON step) | pass, `complete=True`; 475 verified, 0 errors; 7 of 7 Kani harnesses; 54 controls detected, `entropy-length-past-buffer` and `entropy_count_unchecked` among them | 15 min 49 s |
 
-`scripts/source_certificate.py` was not run, for the reason given above.
+The checks of the final tree are under "Final checks and counts" below.
 
 **Row counts** (`premise_status.disposition` on the 114 hash rows, with the
-verified set of the fresh hash summary):
+verified set of the hash summary of that run):
 
 | Disposition (hash rows) | At `336ef86` | After the `empty` row | After decision 4 |
 | --- | ---: | ---: | ---: |
@@ -9354,3 +9357,34 @@ negative cases fail to compile as expected: `IterMut` with its marker kept
 under `K: Send` (`K` cannot be shared between threads), and the literal
 shadow `&'a mut Map<K, V, S, P>` with `S` unbounded (`S` cannot be sent).
 The shadows of the other 30 impls were not compiled.
+
+### Final checks and counts (2026-12-08)
+
+On the final tree (the three steps above and the merge of `ba35fc2`), one at
+a time (Rust 1.95.0, Kani 0.68.0 with CBMC 6.11, Verus 0.2026.11.02, z3
+4.16.0):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_hash_map.py` | pass; 476 verified, 0 errors | 25 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` | pass, `complete=True`; 476 verified, 0 errors; 7 of 7 Kani harnesses; 58 controls detected (30 weakened callers and 1 lemma rejected by Verus, 4 changed product kernels rejected by Verus, 20 text comparisons, 2 Kani counterexamples, 1 compiler control), with the nine controls of this unit among them; 114 bindings | 16 min 46 s |
+| `python3 scripts/test_verify.py` | 99 tests OK | 3 min 56 s |
+| `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy all features and core) | 4 min 40 s |
+| `bash scripts/verify.sh --check docs` | PASS (run before this subsection was added; the subsection changes no rustdoc) | 3 s |
+| `premise_status.check_trusted` on the 114 bindings of the fresh summary | accepted | |
+
+Not run: `scripts/source_certificate.py` (the full campaign; it reruns every
+area and the four link profiles), `scripts/verify_hash_set.py`, Miri and the
+link profiles. No machine-code comparison: `git diff 336ef86 -- src` is empty.
+
+| Disposition (hash rows) | At `336ef86` | Final |
+| --- | ---: | ---: |
+| `solver-and-source-connected` | 0 | 1 |
+| `trust-boundary` | 0 | 9 |
+| `premise-stated-not-proved` | 114 | 104 |
+| total | 114 | 114 |
+
+Of the 104, 101 are rows of this unit and 3 are the unit 10 scenario. Ten
+rows of the unit left the stated disposition: the `RawTable::empty` literal,
+the 7 entropy call blocks and the 2 NEON blocks. Questions 1, 2 and 6 are
+undecided; question 5 has a direction and the draft rule above.

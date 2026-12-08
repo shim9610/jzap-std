@@ -76,6 +76,22 @@ SOLVER_CONTROLS=[
  ('entry_retain_without_length_bound',' requires len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures out<=len,\n{\n proof { closed_ring(s,head,len,cap,limit,size); }\n let zst=size==0;\n let mut state',' requires cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),\n ensures out<=len,\n{\n proof { closed_ring(s,head,len,cap,limit,size); }\n let zst=size==0;\n let mut state'),
  ('entry_drain_without_range_check',' let (start,end)=match crate::slice::geometry::range(start,end,len) {\n  Ok(checked) => checked,\n  Err(_) => {return None;}\n };\n',''),
  ('entry_empty_owner_stored_capacity','crate::capacity::logical_capacity(size,0,limit)','crate::capacity::logical_capacity(size,limit,limit)'),
+ # Owner decisions of 2026-12-08: the growth entries (a dropped reservation fact
+ # or size guard) and the Drain guard (a weaker invariant, a constructor or a
+ # final move that does not match it).
+ ('entry_push_back_without_fact','paired_storage(s,cap,size),len<cap,\n ensures out.1==len+1,out.1<=cap,\n{','paired_storage(s,cap,size),\n ensures out.1==len+1,out.1<=cap,\n{'),
+ ('entry_push_front_mut_without_fact','paired_storage(s,cap,size),len<cap,\n ensures out<cap,','paired_storage(s,cap,size),\n ensures out<cap,'),
+ ('entry_insert_without_bound','index<=len,len<cap,\n ensures out.1==len+1,ring_head(out.0,cap,size),','len<cap,\n ensures out.1==len+1,ring_head(out.0,cap,size),'),
+ ('entry_extend_copy_without_reservation','  count>0,len as int+count as int<=cap,\n ensures out==len+count,\n{\n proof','  count>0,\n ensures out==len+count,\n{\n proof'),
+ ('entry_extend_copy_source_inside_ring','  raw_valid(source),source.cap==count,same_element(source,s),apart(source,s),\n  count>0,','  raw_valid(source),source.cap==count,same_element(source,s),\n  count>0,'),
+ ('entry_resize_without_reservation','  len<new_len,new_len<=cap,\n{\n proof','  len<new_len,\n{\n proof'),
+ ('entry_resize_zero_sized',' if size!=0 {\n  deque_resize_copy_caller(s,value,head,len,new_len,cap);\n }',' deque_resize_copy_caller(s,value,head,len,new_len,cap);'),
+ ('guard_without_capacity_bound','span@.back<=end && end as int+tail as int<=cap as int','span@.back<=end'),
+ ('guard_without_lower_bound',' span.wf() && start<=span@.front && ',' span.wf() && '),
+ ('guard_constructor_wrong_tail',' let tail=crate::arithmetic::bounded::wrapping_sub(len,end);\n // `self.len = Checked::new(start)`, then',' let tail=crate::arithmetic::bounded::wrapping_sub(len,start);\n // `self.len = Checked::new(start)`, then'),
+ ('guard_finish_wrong_length',' deque_drain_drop_caller(s,head,start,end,tail,length,cap,size==0)\n}',' deque_drain_drop_caller(s,head,start,end,tail,end,cap,size==0)\n}'),
+ ('guard_next_past_span','  Some(i) => Some(deque_get_caller(s,head,i,length,cap,size==0)),\n  None => None,\n }\n}\n// Drain::next_back','  Some(i) => Some(deque_get_caller(s,head,length,length,cap,size==0)),\n  None => None,\n }\n}\n// Drain::next_back'),
+ ('raw_parts_without_adopted_storage',' requires std_adopted_storage(s),\n',' requires true,\n'),
  ('closed_ring_head_at_capacity','    if size==0 || cap==0 { head==0 } else { head<cap }','    if size==0 || cap==0 { head==0 } else { head<=cap }'),
 ]
 # Compiled product changes that the whole-body comparison must refuse.

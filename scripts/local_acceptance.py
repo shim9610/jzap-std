@@ -47,6 +47,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASIS = 'instantiated-kani+local'
 TRUST_BASIS = 'instantiated-kani+trust'
+# Guard induction (issue #16, unit 4; draft for the owner, requested 2026-12-08).
+GUARD_BASIS = 'instantiated-kani+guard'
 # Rule C admits conjuncts of this fixed trust-boundary item only.
 ADMITTED_TRUST = ('core-semantics',)
 SCRATCH_MODEL = 'tools/memory-proof/scratch.verus.rs'
@@ -173,39 +175,138 @@ DEQUE_ENTRIES = {
 # The requires-free constructor caller (premise_status: no-premise), bound to the
 # literals of `new` and `empty`.
 DEQUE_NO_PREMISE = ('deque_empty_owner',)
+# trust-boundary (premise_status.TRUST_BOUNDARY, item std-adoption; owner decision of 2026-12-08).
+DEQUE_TRUSTED = ('deque_raw_parts_caller',)
 # The deque contracts left stated, with the reason (checked, with DEQUE_ENTRIES
 # and DEQUE_NO_PREMISE, to be every maintained caller bound to a deque site).
 DEQUE_LEFT = {
-    'deque_get_caller': 'the rows are in the unsafe fn slot, whose callers include Drain, and in Drain::next, '
-                        'Drain::next_back and Drain::fmt, entered from user code: the index bound is the invariant of '
-                        'the Drain guard (its span lies below the length the drain started with), not an owner invariant',
-    'deque_drain_drop_caller': 'Finish::drop runs with the Drain guard words start, end and tail: a guard invariant, '
-                               'not an owner invariant',
-    'deque_front_caller': 'the row of try_push_front_mut follows a successful try_push_front: len > 0 is a result of '
-                          'the growth and the push inside the function, and the row has no product callee to stub',
-    'deque_push_back_caller': 'len < cap is the reservation result of grow inside the function; the length store has '
-                              'no product callee to stub',
-    'deque_push_front_caller': 'len < cap is the reservation result of grow inside the function; neither row has a '
-                               'product callee to stub',
-    'deque_insert_caller': 'len < cap is the reservation result of try_reserve inside the function; the length store '
-                           'has no product callee to stub',
     'deque_grow_caller': 'raw_valid of the storage returned by the reallocation is the allocator trust item, which '
                          'rule C does not admit, beside the capacity facts of Capacity::try_new',
-    'deque_copy_ring_caller': 'discharged only by its callers; Finish::drop (the Drain guard) and try_insert_mut are '
-                              'not accepted',
-    'deque_write_slice_caller': 'discharged only by its callers; try_append and try_extend_copy are not accepted',
-    'deque_clone_slice_caller': 'discharged only by its callers; clone_to, try_clone_from and try_extend_copy are not '
-                                'accepted',
+    'deque_write_slice_caller': 'discharged only by its callers; try_append is not accepted',
+    'deque_clone_slice_caller': 'discharged only by its callers; clone_to and try_clone_from are not accepted',
     'deque_append_caller': 'the reservation result, and the validity and disjointness of the two slices of another '
                            'owner (not a slice argument of the function, so not a rule C conjunct)',
     'deque_split_off_caller': 'the reservation result of the fresh owner and the validity and disjointness of its '
                               'storage (the allocator trust item, which rule C does not admit)',
     'deque_clone_slices_caller': 'the fresh allocation (allocator trust item) or the reservation result, and the '
                                  'slices of the source owner',
-    'deque_extend_copy_caller': 'the reservation result; the length store has no product callee to stub',
-    'deque_resize_copy_caller': 'the reservation result; the rows have no product callee to stub',
-    'deque_raw_parts_caller': 'try_from_std_in: raw_valid of storage adopted from std is the std-adoption trust item; '
-                              'binding a contract to trust-boundary needs an owner decision',
+}
+# Owner decision of 2026-12-08 (unit 4, question 2): the growth functions at the
+# point after their reservation. The local facts are the reservation results,
+# proved by one actual-Rust Kani harness at T = (); each discharge pins the
+# reservation idiom in the product body, the same idiom in the harness and the
+# harness assertion.
+RESERVATION = 'deque::proofs::closure::closure_reservation_establishes_the_local_facts'
+DEQUE_PROOF = 'src/deque/closure_proofs.rs'
+DEQUE_TRAITS = 'src/deque/traits.rs'
+
+
+def reservation(body, idiom, runs, assertion):
+    return dict(kind='reservation', harness=RESERVATION, body=body, idiom=idiom, runs=runs, assertion=assertion)
+
+
+_PUSH_RUNS = 'if!(len==owner.capacity()&&owner.grow(1,false).is_err()){'
+_PUSH_ASSERT = 'assert!(owner.len()==len&&owner.len()<owner.capacity());'
+_PUSH_BACK = reservation(('deque.rs', '', 'pub fn try_push_back('),
+                         'letlen=self.len();iflen==self.capacity()&&letErr(error)=self.grow(1,false){returnErr(Rejected{value,error});}',
+                         _PUSH_RUNS, _PUSH_ASSERT)
+_PUSH_FRONT = reservation(('deque.rs', '', 'pub fn try_push_front('),
+                          'ifself.len()==self.capacity()&&letErr(error)=self.grow(1,false){returnErr(Rejected{value,error});}',
+                          _PUSH_RUNS, _PUSH_ASSERT)
+_INSERT = reservation(('deque/edit.rs', '', 'pub fn try_insert_mut('),
+                      'ifindex>self.len(){returnErr(Rejected{value,error:Error::Bounds,});}'
+                      'ifletErr(error)=self.try_reserve(1){returnErr(Rejected{value,error});}',
+                      'if!(index>owner.len())&&owner.try_reserve(1).is_ok(){',
+                      'assert!(owner.len()==len&&index<=owner.len()&&owner.len()<owner.capacity());')
+_EXTEND = reservation(('deque/traits.rs', '', 'pub fn try_extend_copy('),
+                      'ifvalues.is_empty(){returnOk(());}letlen=self.len();self.try_reserve(values.len())?;',
+                      'ifcount!=0&&owner.try_reserve(count).is_ok(){',
+                      'assert!(owner.len()==len&&count>0);assert!(len.checked_add(count).is_some_and(|end|end<=owner.capacity()));')
+_RESIZE = reservation(('deque/traits.rs', '', 'pub fn try_resize('),
+                      'ifnew_len<=self.len(){self.truncate(new_len);returnOk(());}ifT::copy_witness().is_some(){'
+                      'letextra=sub(new_len,self.len());self.try_reserve(extra)?;',
+                      'if!(new_len<=owner.len())&&owner.try_reserve(sub(new_len,owner.len())).is_ok(){',
+                      'assert!(owner.len()==len&&owner.len()<new_len&&new_len<=owner.capacity());')
+# contract -> (rows, pinned bodies, local facts, rule C conjuncts).
+DEQUE_GROWTH = {
+    'deque_push_back_entry': ([(DEQUE, 'VecDeque', 'try_push_back'), (DEQUE, 'VecDeque', 'try_push_back_mut')],
+                              [('deque.rs', '', 'pub fn try_push_back('), ('deque.rs', '', 'pub fn try_push_back_mut(')],
+                              {'len<cap': _PUSH_BACK}, {}),
+    'deque_push_front_entry': ([(DEQUE, 'VecDeque', 'try_push_front')], [('deque.rs', '', 'pub fn try_push_front(')],
+                               {'len<cap': _PUSH_FRONT}, {}),
+    'deque_push_front_mut_entry': ([(DEQUE, 'VecDeque', 'try_push_front_mut')],
+                                   [('deque.rs', '', 'pub fn try_push_front_mut('), ('deque.rs', '', 'pub fn try_push_front(')],
+                                   {'len<cap': _PUSH_FRONT}, {}),
+    'deque_insert_entry': ([(DEQUE_EDIT, 'VecDeque', 'try_insert_mut')], [('deque/edit.rs', '', 'pub fn try_insert_mut(')],
+                           {'index<=len': _INSERT, 'len<cap': _INSERT}, {}),
+    # Rule C: the source is the borrowed `values: &[T]` argument.
+    'deque_extend_copy_entry': ([(DEQUE_TRAITS, 'VecDeque', 'try_extend_copy')],
+                                [('deque/traits.rs', '', 'pub fn try_extend_copy(')],
+                                {'count>0': _EXTEND, 'lenasint+countasint<=cap': _EXTEND},
+                                {'raw_valid(source)': 'core-semantics', 'source.cap==count': 'core-semantics',
+                                 'same_element(source,s)': 'core-semantics', 'apart(source,s)': 'core-semantics'}),
+    # Rule C, applied by precedent (2026-12-08) to the borrowed `value: &T`
+    # argument: a safe reference is the one-element case of a safe slice.
+    'deque_resize_entry': ([(DEQUE_TRAITS, 'VecDeque', 'try_resize')], [('deque/traits.rs', '', 'pub fn try_resize(')],
+                           {'len<new_len': _RESIZE, 'new_len<=cap': _RESIZE},
+                           {'raw_valid(value)': 'core-semantics', 'value.cap==1': 'core-semantics',
+                            'same_element(value,s)': 'core-semantics', 'apart(value,s)': 'core-semantics'}),
+}
+# Guard induction (draft basis instantiated-kani+guard): the Drain guard. The
+# owner word `len` of the borrowed owner is the guard word `start`.
+GUARD_SPEC = ('spec fn drain_guard(', 'specfndrain_guard(start:usize,end:usize,tail:usize,cap:usize,span:crate::span::Span)->bool{'
+              'span.wf()&&start<=span@.front&&span@.back<=end&&endasint+tailasint<=capasint')
+GUARD_CONSTRUCTOR = ('deque_drain_entry', 'drain_guard(out.unwrap().0,out.unwrap().1,out.unwrap().2,cap,out.unwrap().3)')
+GUARD_PRESERVED = 'drain_guard(start,end,tail,cap,*final(span))'
+# The writer set of the guard in the hash-pinned src/deque/iter.rs, as counts of
+# compacted text: one literal, no assignment or `&mut` borrow of a guard word,
+# the span changed only through the verified Span transitions, and the owner
+# words written only at the end of Finish::drop.
+GUARD_WRITERS = {
+    'literal': (r'\bDrain\{', 1), 'word assignment': (r'\.(?:start|end|tail|span)=[^=]', 0),
+    'word borrow': (r'&mut(?:\w+\.)+(?:start|end|tail|span)\b', 0),
+    'span copy': (r'letmutremaining=self\.span;', 1), 'span use': (r'\bspan\b', 8),
+    'owner length store': (r'd\.owner\.len=', 1), 'owner head store': (r'd\.owner\.head=', 1),
+    # Finish::drop (2) and the Retire guard of IntoIter::fold (2): no other owner store.
+    'owner store': (r'owner\.(?:len|head|cap|ptr)=[^=]', 4),
+}
+GUARD_SPAN_METHODS = {'next': 1, 'next_back': 1, 'len': 1, 'clear': 1}
+DEQUE_GUARDS = {
+    'deque_drain_next_guard': ([(DEQUE_ITER, 'Drain', 'next')], [('deque/iter.rs', '> Iterator for Drain<', 'fn next(')],
+                               'drain_guard(start,end,tail,cap,*old(span))'),
+    'deque_drain_next_back_guard': ([(DEQUE_ITER, 'Drain', 'next_back')],
+                                    [('deque/iter.rs', '> DoubleEndedIterator for Drain<', 'fn next_back(')],
+                                    'drain_guard(start,end,tail,cap,*old(span))'),
+    'deque_drain_fmt_guard': ([(DEQUE_ITER, 'Drain', 'fmt')], [('deque/iter.rs', 'for Drain<\'_, T, P, L>\n{', 'fn fmt(')],
+                              'drain_guard(start,end,tail,cap,span)'),
+    'deque_drain_finish_guard': ([(DEQUE_ITER, 'Finish', 'drop')],
+                                 [('deque/iter.rs', "Drop for Finish<'_, '_, T, P, L> {", 'fn drop('),
+                                  ('deque/iter.rs', "> Drop for Drain<'_, T, P, L> {", 'fn drop(')],
+                                 'drain_guard(start,end,tail,cap,*old(span))'),
+}
+# The unsafe helpers whose every conjunct is discharged by their callers: the
+# pinned product call table (file, impl, function) -> (calls, maintained caller).
+DEQUE_KERNELS = {
+    'deque_slot_caller': dict(pattern=r'\.slot\(', rows=[(DEQUE, 'VecDeque', 'slot')], bodies=[('deque.rs', '', 'unsafe fn slot(')], calls={
+        (DEQUE, 'VecDeque', 'get'): (1, 'deque_get_entry'), (DEQUE, 'VecDeque', 'get_mut'): (1, 'deque_get_entry'),
+        (DEQUE, 'VecDeque', 'try_push_back'): (1, 'deque_push_back_entry'),
+        (DEQUE, 'VecDeque', 'try_push_back_mut'): (1, 'deque_push_back_entry'),
+        (DEQUE, 'VecDeque', 'pop_back'): (1, 'deque_pop_back_entry'), (DEQUE_EDIT, 'VecDeque', 'swap'): (2, 'deque_swap_entry'),
+        (DEQUE_EDIT, 'VecDeque', 'try_insert_mut'): (1, 'deque_insert_entry'),
+        (DEQUE_EDIT, 'VecDeque', 'remove'): (1, 'deque_remove_entry'),
+        (DEQUE_EDIT, 'VecDeque', 'try_retain_mut'): (2, 'deque_retain_caller'),
+        (DEQUE_EDIT, 'VecDeque', 'binary_search_by'): (1, 'deque_search_caller'),
+        (DEQUE_EDIT, 'VecDeque', 'partition_point'): (1, 'deque_search_caller'),
+        (DEQUE_ITER, 'Drain', 'fmt'): (1, 'deque_drain_fmt_guard'), (DEQUE_ITER, 'Drain', 'next'): (1, 'deque_drain_next_guard'),
+        (DEQUE_ITER, 'Drain', 'next_back'): (1, 'deque_drain_next_back_guard')}),
+    'deque_copy_ring_caller': dict(pattern=r'\.copy_ring\(', rows=[(DEQUE_EDIT, 'VecDeque', 'copy_ring')],
+                                   bodies=[('deque/edit.rs', '', 'unsafe fn copy_ring(')], calls={
+        (DEQUE_EDIT, 'VecDeque', 'try_insert_mut'): (2, 'deque_insert_entry'),
+        (DEQUE_EDIT, 'VecDeque', 'remove'): (2, 'deque_remove_entry'),
+        (DEQUE_EDIT, 'VecDeque', 'rotate_left'): (1, 'deque_rotate_left_entry'),
+        (DEQUE_EDIT, 'VecDeque', 'rotate_right'): (1, 'deque_rotate_right_entry'),
+        (DEQUE_EDIT, 'Repair', 'drop'): (1, 'deque_retain_caller'),
+        (DEQUE_ITER, 'Finish', 'drop'): (2, 'deque_drain_finish_guard')}),
 }
 # contract -> entry. `owner_words`: the (i)/(ii) mapping, or None for a contract
 # discharged by its callers. `rows`: (file, impl, function, call text or None).
@@ -262,6 +363,17 @@ CONTRACTS = {
                   invariant=DEQUE_INVARIANT, owner_words=DEQUE_WORDS, local={},
                   rows=[(f, impl, fn, None) for f, impl, fn in rows])
        for name, (rows, _) in DEQUE_ENTRIES.items()},
+    **{name: dict(area='deque', owner='VecDeque', wrapper=None, model=DEQUE_MODEL, product=None,
+                  invariant=DEQUE_INVARIANT, owner_words=DEQUE_WORDS, local=dict(local), trust=dict(trust),
+                  rows=[(f, impl, fn, None) for f, impl, fn in rows])
+       for name, (rows, _, local, trust) in DEQUE_GROWTH.items()},
+    **{name: dict(area='deque', owner='VecDeque', wrapper=None, model=DEQUE_MODEL, product=None, guard='Drain',
+                  invariant=DEQUE_INVARIANT, owner_words=dict(DEQUE_WORDS, len='start'), local={text: dict(kind='guard')},
+                  rows=[(f, impl, fn, None) for f, impl, fn in rows])
+       for name, (rows, _, text) in DEQUE_GUARDS.items()},
+    **{name: dict(area='deque', owner='VecDeque', wrapper=None, model=DEQUE_MODEL, product=None, kernel=True,
+                  owner_words=None, local={}, rows=[(f, impl, fn, None) for f, impl, fn in row['rows']])
+       for name, row in DEQUE_KERNELS.items()},
     # Rule C: the source of the copy is the borrowed `&[T]` argument.
     'scratch_buf_copy_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
                                     owner_words=WORDS, local={}, trust=dict(SOURCE_SLICE),
@@ -461,7 +573,18 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
         for owner in owners(row):
             assert closure.get(owner, {}).get('closed') is True, ('instantiated-kani+local owner is not closed', name, owner)
         local = split(root, name, row)
-        if row['local'] is CALLERS:
+        if row.get('kernel'):
+            import deque_callers
+            table = deque_call_table(root, DEQUE_KERNELS[name]['pattern'])
+            pinned = {site: count for site, (count, _) in DEQUE_KERNELS[name]['calls'].items()}
+            assert table == pinned, ('deque call table changed', name, table)
+            for site, (_, caller) in DEQUE_KERNELS[name]['calls'].items():
+                assert any(site[:3] == (f, impl, fn) for f, impl, fn, _ in CONTRACTS[caller]['rows']), \
+                    ('deque kernel call outside the rows of its maintained caller', name, site, caller)
+                assert reaches(deque_callers.CALLERS, caller, name) and caller != name, \
+                    ('maintained caller does not reach the contract', caller, name)
+                accept(caller, stack + (name,))
+        elif row['local'] is CALLERS:
             products = row['product'] if isinstance(row['product'], tuple) else (row['product'],)
             for product in products:
                 callers = CALLS[product]
@@ -475,6 +598,13 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
         else:
             for fact in local:
                 discharge = row['local'][fact]
+                if discharge['kind'] == 'reservation':
+                    check_reservation(root, discharge, closed, groups)
+                    continue
+                if discharge['kind'] == 'guard':
+                    check_guard(root, name, fact)
+                    accept(GUARD_CONSTRUCTOR[0], stack + (name,))
+                    continue
                 assert discharge['kind'] == 'kani', ('unknown discharge', name, fact)
                 check_kani(root, discharge, closed, groups)
         accepted[name] = instantiations(row)
@@ -493,8 +623,81 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
 
 
 def basis(name):
-    """Rule C for a contract with trust conjuncts, else rule A."""
-    return TRUST_BASIS if CONTRACTS[name].get('trust') else BASIS
+    """The guard induction for a guard caller and for a helper discharged through
+    one; rule C for a contract with trust conjuncts; else rule A."""
+    row = CONTRACTS[name]
+    if row.get('guard') or row.get('kernel'):
+        return GUARD_BASIS
+    return TRUST_BASIS if row.get('trust') else BASIS
+
+
+def deque_call_table(root, pattern):
+    """(file, impl, function) -> number of product calls matching `pattern` in the deque files."""
+    from owner_closure import strip_comments
+    table = {}
+    for f in (DEQUE, DEQUE_EDIT, DEQUE_ITER, DEQUE_TRAITS):
+        text = strip_comments((Path(root) / f).read_text())
+        fns, impls = functions(text)
+        # Only impl items (at the start of a line), not `impl Trait` in argument position.
+        items = {m.end() for m in re.finditer(r'(?m)^[ \t]*(?:unsafe[ \t]+)?impl\b[^{;]*\{', text)}
+        impls = [i for i in impls if i[0] in items]
+        for m in re.finditer(pattern, text):
+            inside = [x for x in fns if x[1] <= m.start() < x[2]]
+            inner = [i for i in impls if i[0] <= m.start() < i[1]]
+            key = (f, max(inner, key=lambda i: i[0])[2] if inner else '', max(inside, key=lambda x: x[1])[0] if inside else '')
+            table[key] = table.get(key, 0) + 1
+    return table
+
+
+def check_reservation(root, discharge, closed, groups):
+    """The reservation harness is run by the certificate, admissible and on a closed
+    owner; the pinned reservation idiom is in the pinned product body, and the
+    harness has the same idiom followed by the pinned assertion."""
+    import deque_callers
+    from owner_closure import admissible, strip_comments
+    name = discharge['harness']
+    assert name in groups, ('discharge harness not in a group the certificate runs', name)
+    uses = set()
+    reason = admissible(Path(root), name, 'lend', {}, uses=uses)
+    assert reason is None, ('discharge harness not admissible', name, reason)
+    assert uses <= closed, ('discharge harness assumes an owner that is not closed', name, uses)
+    assert discharge['idiom'] in deque_callers.BODIES.get(discharge['body'], ''), \
+        ('reservation idiom is not in the pinned product body', discharge['body'])
+    proof = compact(strip_comments((Path(root) / DEQUE_PROOF).read_text()))
+    assert proof.count(discharge['runs'] + discharge['assertion']) == 1, \
+        ('reservation harness does not assert the fact after the idiom', discharge['body'])
+
+
+def check_guard(root, name, fact):
+    """Guard induction for one Drain caller: the pinned guard predicate; the
+    constructor caller ensures it and a caller that changes the span ensures it
+    again; the writer set of the guard words in the hash-pinned iter.rs."""
+    from owner_closure import strip_comments
+    root = Path(root)
+    model = (root / DEQUE_MODEL).read_text()
+    head, pinned = GUARD_SPEC
+    assert model.count(head) == 1, ('guard invariant definition missing or duplicated', head)
+    start = model.index(head)
+    assert compact(model[start:model.index('\n}\n', start)]) == pinned, ('guard invariant definition changed', head)
+
+    def clause(caller, word):
+        rest = model[model.index('\nfn ' + caller + '('):]
+        header = compact(rest[:rest.index('\n{')])
+        return header.split(word, 1)[1] if word in header else ''
+    assert GUARD_CONSTRUCTOR[1] in clause(GUARD_CONSTRUCTOR[0], 'ensures'), ('guard constructor does not ensure the invariant', name)
+    signature = compact(model[model.index('\nfn ' + name + '('):].split('->', 1)[0].split('requires', 1)[0])
+    if 'span:&mut' in signature:
+        assert fact.endswith('*old(span))') and GUARD_PRESERVED in clause(name, 'ensures'), \
+            ('guard caller does not preserve the invariant', name)
+    else:
+        assert fact.endswith(',span)') and 'span:crate::span::Span' in signature, ('guard caller signature changed', name)
+    source = compact(strip_comments((root / DEQUE_ITER).read_text()))
+    for label, (pattern, count) in GUARD_WRITERS.items():
+        assert len(re.findall(pattern, source)) == count, ('guard writer set changed', label, len(re.findall(pattern, source)))
+    methods = {}
+    for method in re.findall(r'\.span\.(\w+)\(', source):
+        methods[method] = methods.get(method, 0) + 1
+    assert methods == GUARD_SPAN_METHODS, ('guard span uses changed', methods)
 
 
 def owners(row):
@@ -510,7 +713,12 @@ def instantiations(row):
                 'constructor and write, jointly with Vec (scripts/owner_closure.py); 15 head stores are not executed '
                 'at T = () and have no sized harness',
                 'T = u8, u64, [u64; 200] and a 64-aligned 64-byte type for the capacity constructors from an empty '
-                'owner, with the storage functions stubbed']
+                'owner, with the storage functions stubbed'] + (
+            ['the reservation facts by ' + RESERVATION + ' at T = () (Unmetered; LengthLimit of every word and Unlimited)']
+            if any(d.get('kind') == 'reservation' for d in row['local'].values()) or row.get('kernel') else []) + (
+            ['the Drain guard invariant by induction over the maintained callers (Verus, every word): established by '
+             'deque_drain_entry, preserved by each guard caller, writer set pinned in src/deque/iter.rs']
+            if row.get('guard') or row.get('kernel') else [])
     if row.get('owner') == 'Scratch':
         return ['T = () (zero-sized element) over a dangling slice of every length for every Scratch constructor and '
                 'write, except the loop store of try_resize_with_init, which is closed by rule D (guarded-store, '
@@ -560,13 +768,15 @@ def check_deque(root):
     assert phases == verify_deque.REVIEWED, 'deque files changed: the bindings need review'
     verify_deque.correspondence(root)
     bound = set(deque_callers.SITES.values())
-    listed = set(DEQUE_ENTRIES) | set(DEQUE_LEFT) | set(DEQUE_NO_PREMISE)
-    assert listed == bound and not set(DEQUE_ENTRIES) & set(DEQUE_LEFT), ('deque contract list changed', sorted(bound ^ listed))
+    every = {**DEQUE_ENTRIES, **{n: r[:2] for n, r in DEQUE_GROWTH.items()}, **{n: r[:2] for n, r in DEQUE_GUARDS.items()},
+             **{n: (r['rows'], r['bodies']) for n, r in DEQUE_KERNELS.items()}}
+    listed = set(every) | set(DEQUE_LEFT) | set(DEQUE_NO_PREMISE) | set(DEQUE_TRUSTED)
+    assert listed == bound and not set(every) & set(DEQUE_LEFT), ('deque contract list changed', sorted(bound ^ listed))
     deque_text = (root / DEQUE_MODEL).read_text()
     for name in DEQUE_NO_PREMISE:
         head = deque_text[deque_text.index('\nfn ' + name + '('):]
         assert 'requires' not in head[:head.index('\n{')], ('no-premise deque caller has a requires clause', name)
-    for name, (rows, bodies) in DEQUE_ENTRIES.items():
+    for name, (rows, bodies) in every.items():
         sites = {(f.split('/')[-1], fn, impl) for f, impl, fn in rows}
         actual = {(f, fn, impl) for (f, fn, impl), caller in deque_callers.SITES.items() if caller == name}
         assert {(f, fn, None if (f, fn, None) in deque_callers.SITES else impl) for f, fn, impl in sites} == actual, \

@@ -654,7 +654,10 @@ TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
                   # Issue #16 unit 5: the seven unsafe blocks of src/collections/hash_map/entropy.rs.
                   'hash_entropy_caller': 'entropy-source',
                   # Owner decision of 2026-12-08: the lane values of the NEON intrinsics (src/collections/hash_map/group.rs).
-                  'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics'}
+                  'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics',
+                  # Issue #16 unit 4, question 4 (owner decision of 2026-12-08): the storage start of the
+                  # Vec that std hands over in VecDeque::try_from_std_in ("a value handed over by std").
+                  'deque_raw_parts_caller': 'std-adoption'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -784,6 +787,18 @@ TRUST_TEXT = {
             'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){drop(unsafe{Self::from_raw(ptr)});}'))},
     # Issue #16 unit 6, question 5. `rows` names the pinned row table: (file, function, block) -> the
     # statement that reads the operand out of a NonNull, directly before the block.
+    # Issue #16 unit 4: the whole function is pinned, and `adopts` are the std
+    # conversion and the three words read from its result, inside that body.
+    'deque_raw_parts_caller': dict(
+        model='tools/memory-proof/deque.verus.rs',
+        requires=['std_adopted_storage(s)'],
+        spec=('spec fn std_adopted_storage(', 'specfnstd_adopted_storage(s:RawStorage)->bool{raw_valid(s)'),
+        file='src/deque.rs', impl='VecDeque', function='try_from_std_in',
+        signature='pubfntry_from_std_in(source:alloc::collections::VecDeque<T>,policy:P,limit:L,)'
+                  '->Result<Self,Rejected<alloc::collections::VecDeque<T>>>{',
+        adopts=('letmutvec=mem::ManuallyDrop::new(alloc::vec::Vec::from(source));',
+                'Vec::from_raw_parts(NonNull::new_unchecked(vec.as_mut_ptr()),vec.len(),cap,policy,limit,)'),
+        body='pubfntry_from_std_in(source:alloc::collections::VecDeque<T>,policy:P,limit:L,)->Result<Self,Rejected<alloc::collections::VecDeque<T>>>{letcap=ifmem::size_of::<T>()==0{limit.max_len()}else{source.capacity()};ifsource.len()>limit.max_len()||cap>limit.max_len(){returnErr(Rejected{value:source,error:Error::Capacity,});}let(_,layout)=matchCapacity::<T>::try_new(cap){Ok(x)=>x,Err(error)=>{returnErr(Rejected{value:source,error,});}};{letreservation=matchpolicy.budget().reserve(layout.size()){Ok(r)=>r,Err(error)=>{returnErr(Rejected{value:source,error,});}};ifletSome(r)=reservation{r.commit().retain()}}letmutvec=mem::ManuallyDrop::new(alloc::vec::Vec::from(source));letowner=unsafe{Vec::from_raw_parts(NonNull::new_unchecked(vec.as_mut_ptr()),vec.len(),cap,policy,limit,)};Ok(Self::from_vec(owner))}'),
     'shared_non_null_caller': dict(
         model='tools/memory-proof/shared.verus.rs',
         requires=['shared_non_null_source(address)'],
@@ -914,8 +929,12 @@ def check_trusted(root, rows=(), table=None):
             assert row['file'] in (hash_map_bindings.ENTROPY_FILE, hash_map_bindings.NEON_FILE)
             getattr(hash_map_bindings, row['calls'])(root)
             continue
-        assert TRUST_BOUNDARY[name] == 'public-unsafe-caller', ('signature-pinned trust contract of another item', name)
+        assert TRUST_BOUNDARY[name] in ('public-unsafe-caller', 'std-adoption'), ('signature-pinned trust contract of another item', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
+        if TRUST_BOUNDARY[name] == 'std-adoption':
+            # The adopted words come from the pinned std conversion inside the pinned whole body.
+            assert row.get('adopts') and all(text in row.get('body', '') for text in row['adopts']), \
+                ('std-adoption contract without its pinned std conversion', name)
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
         # Optional pins (issue #16 unit 6): the documented contract and the whole body.
         if 'safety' in row:
@@ -1212,11 +1231,11 @@ STATED = {
     **_stated(f'Ring premises (ring(head, len, cap), reservation results, target capacities) are stated; '
               f'{MIGRATION}:2644-2652',
               ['deque_append_caller', 'deque_clone_slice_caller', 'deque_clone_slices_caller',
-               'deque_contiguous_caller', 'deque_copy_ring_caller',
+               'deque_contiguous_caller',
                'deque_drain_drop_caller', 'deque_extend_copy_caller', 'deque_front_caller', 'deque_get_caller',
                'deque_grow_caller', 'deque_insert_caller', 'deque_normalize_caller', 'deque_pop_back_caller',
                'deque_pop_front_caller', 'deque_push_back_caller', 'deque_push_front_caller',
-               'deque_raw_parts_caller', 'deque_remove_caller', 'deque_resize_copy_caller',
+               'deque_remove_caller', 'deque_resize_copy_caller',
                'deque_rotate_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
     **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '
@@ -1257,6 +1276,8 @@ TRUSTED = 'trust-boundary'
 INSTANTIATED_LOCAL = 'instantiated-kani+local'
 # Rule C of issue #16 (approved by the owner on 2026-11-29), its own name.
 INSTANTIATED_TRUST = 'instantiated-kani+trust'
+# Guard induction of issue #16 (unit 4; drafted for the owner on 2026-12-08), its own name.
+INSTANTIATED_GUARD = 'instantiated-kani+guard'
 import local_acceptance as _local
 _LOCAL_EVIDENCE = ('scripts/local_acceptance.py: the Vec invariant and the storage pairing of rule B (closed in '
                    'scripts/owner_closure.py, BinaryHeap a wrapper of Vec), local facts discharged at every row by '
@@ -1298,10 +1319,10 @@ PROVED = 'solver-and-source-connected'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
-DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP,
+DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
                 RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
-NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
+NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
                CREDIT, CREDIT_TRUST)
 
 
@@ -1358,7 +1379,7 @@ def disposition(contract, verified, closure=None, site=None):
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
         return INSTANTIATED
-    if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST):
+    if status in (INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD):
         owners = PREMISES[contract]['owners']
         assert closure is not None and all(closure.get(o, {}).get('closed') is True for o in owners), \
             (status + ' contract whose owner is not closed', contract)

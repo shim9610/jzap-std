@@ -20,7 +20,7 @@ from pathlib import Path
 
 from certificate_artifacts import collect, digest, identity, publish
 from link_call_graph import PAIR_WINDOW_PATH, is_pair_window_edge
-from premise_status import (DISPOSITIONS, INSTANTIATED, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, PINNED_DROP, STATED_NOT_PROVED, TRUSTED, UNPROVED,
+from premise_status import (DISPOSITIONS, INSTANTIATED, INSTANTIATED_GUARD, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, PINNED_DROP, STATED_NOT_PROVED, TRUSTED, UNPROVED,
                             check_instantiated, check_row_bases, check_verified_callers, disposition, verified_function_names)
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -236,7 +236,7 @@ FOUNDATION_GROUPS=(
     'vec-element-loops deque-closure heap-closure scratch-closure '
 ).split()
 
-FOUNDATION_CONTROLS=188
+FOUNDATION_CONTROLS=189
 
 
 def commands(out,profiles):
@@ -325,7 +325,7 @@ def obligations(owner,string,areas,verified,lookup_source,closure=None,root=ROOT
     rows.append((dict(BPLUS_ANCESTOR),'lookup_path_read','initialized-ancestor-prefix'))
     result=[dict(site=site,contract=contract,role=role,disposition=disposition(contract,verified,closure,site))
             for site,contract,role in rows]
-    if any(row['disposition'] in (INSTANTIATED,INSTANTIATED_LOCAL,INSTANTIATED_TRUST,TRUSTED) for row in result):
+    if any(row['disposition'] in (INSTANTIATED,INSTANTIATED_LOCAL,INSTANTIATED_TRUST,INSTANTIATED_GUARD,TRUSTED) for row in result):
         check_instantiated(root,closure,[(row['site'],row['contract']) for row in result],verified)
     # Row bases and pinned-drop-model (issue #16 unit 2, owner decisions of
     # 2026-11-30) are refused unless their functions meet them.

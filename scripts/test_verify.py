@@ -1046,7 +1046,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -1069,7 +1069,8 @@ class PremiseTests(unittest.TestCase):
                                           'shared_raw_decrement_caller': 'public-unsafe-caller',
                                           'shared_non_null_caller': 'core-semantics',
                                           'hash_entropy_caller': 'entropy-source',
-                                          'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics'})
+                                          'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics',
+                                          'deque_raw_parts_caller': 'std-adoption'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
@@ -1086,9 +1087,9 @@ class PremiseTests(unittest.TestCase):
         for contract in stays:
             self.assertEqual(disposition(contract, verified, closed), STATED_NOT_PROVED)
         # 12 instantiated-kani contracts, 11 instantiated-kani+local heap contracts
-        # the eight scratch contracts (rules A and C, issue #16 unit 8) and the 18
-        # VecDeque entry callers (rule A, issue #16 deque local premises).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 49)
+        # the eight scratch contracts (rules A and C, issue #16 unit 8) and the 30
+        # VecDeque callers (18 entries, 6 growth entries, 4 guard callers, 2 helpers; issue #16 unit 4).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 61)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -1253,7 +1254,8 @@ class PremiseTests(unittest.TestCase):
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
         entries = set(la.DEQUE_ENTRIES)
         self.assertEqual(len(entries), 18)
-        self.assertEqual(entries | set(la.DEQUE_LEFT) | {'deque_empty_owner'}, set(deque_callers.SITES.values()))
+        self.assertEqual(entries | set(la.DEQUE_GROWTH) | set(la.DEQUE_GUARDS) | set(la.DEQUE_KERNELS) | set(la.DEQUE_LEFT)
+                         | {'deque_empty_owner', 'deque_raw_parts_caller'}, set(deque_callers.SITES.values()))
         # The constructor caller has no premise; a requires clause on it is refused.
         self.assertEqual((premise('deque_empty_owner')['basis'], disposition('deque_empty_owner', {'deque_empty_owner'}, closed)),
                          ('no-premise', 'solver-and-source-connected'))
@@ -1346,10 +1348,10 @@ class PremiseTests(unittest.TestCase):
                 la.check(ROOT, closed, [(site, 'deque_get_entry')])
         # (5) Bindings: a site bound back to the caller it left, a new bound caller
         # that is neither an entry nor listed as left, a product body that changed.
-        with patch.dict(deque_callers.SITES, {('deque.rs', 'get', None): 'deque_get_caller'}):
+        with patch.dict(deque_callers.SITES, {('deque.rs', 'get', None): 'deque_swap_entry'}):
             with self.assertRaisesRegex(AssertionError, 'deque site not bound to'):
                 la.check(ROOT, closed)
-        with patch.dict(deque_callers.SITES, {('deque.rs', 'grow', None): 'deque_slot_caller'}):
+        with patch.dict(deque_callers.SITES, {('deque.rs', 'grow', None): 'deque_physical'}):
             with self.assertRaisesRegex(AssertionError, 'deque contract list changed'):
                 la.check(ROOT, closed)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1367,6 +1369,178 @@ class PremiseTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'caller lost a product call'):
                 la.check(ROOT, closed)
 
+    def test_deque_growth_and_guard_refuse_each_unsound_case(self):
+        # Issue #16, unit 4, owner decisions of 2026-12-08: the reservation result
+        # as a local fact (question 2) and the draft guard induction (question 3).
+        import deque_callers
+        import local_acceptance as la
+        import owner_closure
+        from premise_status import INSTANTIATED_GUARD, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, disposition
+        closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
+                  'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True)}
+        la.check(ROOT, closed)
+        names = set(la.DEQUE_GROWTH) | set(la.DEQUE_GUARDS) | set(la.DEQUE_KERNELS)
+        self.assertEqual({n: la.basis(n) for n in names}, {
+            **{n: INSTANTIATED_LOCAL for n in ('deque_push_back_entry', 'deque_push_front_entry', 'deque_push_front_mut_entry', 'deque_insert_entry')},
+            **{n: INSTANTIATED_TRUST for n in ('deque_extend_copy_entry', 'deque_resize_entry')},
+            **{n: INSTANTIATED_GUARD for n in (*la.DEQUE_GUARDS, *la.DEQUE_KERNELS)}})
+        for name in names:
+            self.assertEqual(disposition(name, names, closed), la.basis(name))
+            with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                disposition(name, names, {**closed, 'VecDeque': dict(closed=False)})
+        # Every growth fact has a reservation discharge and lists its instantiation.
+        for name, (_, _, local, trust) in la.DEQUE_GROWTH.items():
+            self.assertTrue(local and all(d['kind'] == 'reservation' and d['harness'] == la.RESERVATION for d in local.values()))
+            self.assertTrue(any(la.RESERVATION in line for line in la.instantiations(la.CONTRACTS[name])))
+            self.assertTrue(all(item == 'core-semantics' for item in trust.values()))
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+
+        def edited(file, old, new, message, count=1):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / file).read_text()
+                self.assertEqual(text.count(old), count, (file, old))
+                (root / file).write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check(root, closed)
+        # (1) The reservation harness: out of its group, with an assumption, with a
+        # weaker assertion, with another idiom; a product idiom that is not pinned.
+        groups = owner_closure.harness_groups()
+        self.assertIn(la.RESERVATION, groups)
+        with self.assertRaisesRegex(AssertionError, 'not in a group'):
+            la.check(ROOT, closed, groups={k: v for k, v in groups.items() if k != la.RESERVATION})
+        edited(la.DEQUE_PROOF, '    if !(len == owner.capacity() && owner.grow(1, false).is_err()) {\n',
+               '    kani::assume(len < owner.capacity());\n    if !(len == owner.capacity() && owner.grow(1, false).is_err()) {\n', 'not admissible')
+        edited(la.DEQUE_PROOF, 'assert!(owner.len() == len && owner.len() < owner.capacity());',
+               'assert!(owner.len() == len && owner.len() <= owner.capacity());', 'does not assert the fact after the idiom')
+        edited(la.DEQUE_PROOF, '    if !(index > owner.len()) && owner.try_reserve(1).is_ok() {',
+               '    if !(index > owner.len()) {', 'does not assert the fact after the idiom')
+        row = dict(la.CONTRACTS['deque_insert_entry'])
+        row['local'] = {f: dict(d, idiom=d['idiom'].replace('try_reserve(1)', 'try_reserve(0)')) for f, d in row['local'].items()}
+        with patch.dict(la.CONTRACTS, {'deque_insert_entry': row}):
+            with self.assertRaisesRegex(AssertionError, 'reservation idiom is not in the pinned product body'):
+                la.check(ROOT, closed)
+        # A growth fact without a discharge, and an extra conjunct.
+        edited(la.DEQUE_MODEL, 'paired_storage(s,cap,size),index<=len,len<cap,', 'paired_storage(s,cap,size),index<=len,len<cap,index>0,',
+               'undischarged or missing local fact')
+        # Rule C: a source conjunct under an item the rule does not admit.
+        row = dict(la.CONTRACTS['deque_extend_copy_entry'])
+        row['trust'] = dict(row['trust'], **{'apart(source,s)': 'allocator-storage'})
+        with patch.dict(la.CONTRACTS, {'deque_extend_copy_entry': row}):
+            with self.assertRaisesRegex(AssertionError, 'does not admit'):
+                la.check(ROOT, closed)
+        # (2) The guard: a weaker predicate, a constructor that does not ensure
+        # it, a caller that does not preserve it, a requires without it.
+        edited(la.DEQUE_MODEL, 'span@.back<=end && end as int+tail as int<=cap as int', 'span@.back<=end', 'guard invariant definition changed')
+        edited(la.DEQUE_MODEL, '  && drain_guard(out.unwrap().0,out.unwrap().1,out.unwrap().2,cap,out.unwrap().3),', ',',
+               'guard constructor does not ensure the invariant')
+        edited(la.DEQUE_MODEL, 'drain_guard(start,end,tail,cap,*old(span)),\n ensures drain_guard(start,end,tail,cap,*final(span)),\n{\n'
+               ' let length=crate::arithmetic::bounded::wrapping_add(end,tail);\n proof { closed_ring(s,head,length,cap,limit,size); }\n match span.next() {',
+               'drain_guard(start,end,tail,cap,*old(span)),\n ensures true,\n{\n'
+               ' let length=crate::arithmetic::bounded::wrapping_add(end,tail);\n proof { closed_ring(s,head,length,cap,limit,size); }\n match span.next() {',
+               'guard caller does not preserve the invariant')
+        edited(la.DEQUE_MODEL, 'drain_guard(start,end,tail,cap,span),\n{', 'span.wf(),\n{', 'undischarged or missing local fact')
+        # The writer set of the guard words in the product file (the hash pin is
+        # lifted here to reach the scan): an assignment of a guard word, a second
+        # literal, another span transition, an owner store outside Finish.
+        import verify_deque
+        for old, new, message in [
+                ('            self.span.clear();', '            self.span.clear();\n            self.end = self.start;', 'guard writer set changed'),
+                ('        Ok(Drain {\n            owner: self,', '        let _ = |owner| Drain { owner, span, start, end, tail };\n        Ok(Drain {\n            owner: self,',
+                 'guard writer set changed'),
+                ('        self.span.next().map(|i| {', '        self.span.next();\n        self.span.next().map(|i| {', 'guard (writer set|span uses) changed'),
+                ('        self.span.next_back().map(|i| {', '        self.owner.len = Checked::new(self.end);\n        self.span.next_back().map(|i| {',
+                 'guard writer set changed')]:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / la.DEQUE_ITER).read_text()
+                self.assertEqual(text.count(old), 1, old)
+                (root / la.DEQUE_ITER).write_text(text.replace(old, new))
+                with patch.object(la, 'check_deque', lambda root: None):
+                    with self.assertRaisesRegex(AssertionError, message):
+                        la.check(root, closed)
+                with self.assertRaisesRegex(AssertionError, 'deque files changed'):
+                    la.check(root, closed)
+        # (3) The helpers: a new product call of `slot` or `copy_ring`, a caller
+        # that is not accepted, a caller that no longer reaches the helper, a
+        # call from a function outside the caller's rows.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            text = (root / la.DEQUE).read_text()
+            old = '    pub fn is_empty(&self) -> bool {\n        self.len() == 0\n    }'
+            self.assertEqual(text.count(old), 1)
+            (root / la.DEQUE).write_text(text.replace(old, old + '\n    fn peek_raw(&self) -> *mut T {\n        unsafe { self.slot(0) }\n    }'))
+            with patch.object(la, 'check_deque', lambda root: None):
+                with self.assertRaisesRegex(AssertionError, 'deque call table changed'):
+                    la.check(root, closed)
+        kernel = dict(la.DEQUE_KERNELS['deque_copy_ring_caller'])
+        kernel['calls'] = {**kernel['calls'], (la.DEQUE_ITER, 'Finish', 'drop'): (2, 'deque_drain_drop_caller')}
+        with patch.dict(la.DEQUE_KERNELS, {'deque_copy_ring_caller': kernel}):
+            with self.assertRaises((AssertionError, KeyError)):
+                la.check(ROOT, closed)
+        kernel['calls'] = {**kernel['calls'], (la.DEQUE_ITER, 'Finish', 'drop'): (2, 'deque_get_entry')}
+        with patch.dict(la.DEQUE_KERNELS, {'deque_copy_ring_caller': kernel}):
+            with self.assertRaisesRegex(AssertionError, 'outside the rows of its maintained caller'):
+                la.check(ROOT, closed)
+        weakened = dict(deque_callers.CALLERS, deque_drain_finish_guard=['span.next()'])
+        with patch.object(deque_callers, 'CALLERS', weakened), patch('verify_deque.CALLERS', weakened):
+            with self.assertRaisesRegex(AssertionError, 'does not reach the contract'):
+                la.check(ROOT, closed)
+        # Rows: a guard caller is refused for a row of another Drain method.
+        site = dict(file='src/deque/iter.rs', function='next', context="Drain < '_ , T , P , L >", expression='x')
+        la.check(ROOT, closed, [(site, 'deque_drain_next_guard')])
+        for other in (dict(site, function='next_back'), dict(site, context='VecDeque < T , P , L >')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(other, 'deque_drain_next_guard')])
+
+    def test_deque_std_adoption_row_refuses_each_unsound_case(self):
+        # Issue #16 unit 4, question 4 (owner decision of 2026-12-08): the row of
+        # VecDeque::try_from_std_in is trust-boundary under the std-adoption item.
+        import local_acceptance as la
+        from premise_status import TRUSTED, TRUST_BOUNDARY, TRUST_TEXT, check_trusted, disposition
+        name = 'deque_raw_parts_caller'
+        self.assertEqual((TRUST_BOUNDARY[name], disposition(name, {name}, None)), ('std-adoption', TRUSTED))
+        site = dict(file='src/deque.rs', function='try_from_std_in', context='VecDeque < T , P , L >', expression='x')
+        check_trusted(ROOT, [(site, name)])
+        for other in (dict(site, function='into_vec'), dict(site, file='src/vec/ownership.rs'), dict(site, context='Vec < T , P , L >')):
+            with self.assertRaisesRegex(AssertionError, 'trust-boundary row outside'):
+                check_trusted(ROOT, [(other, name)])
+        # Another item, a missing std conversion pin, a requires with more than the item.
+        with patch.dict(TRUST_BOUNDARY, {name: 'core-semantics'}):
+            with self.assertRaisesRegex(AssertionError, 'another item'):
+                check_trusted(ROOT)
+        row = dict(TRUST_TEXT[name], adopts=('alloc::vec::Vec::from(other)',))
+        with self.assertRaisesRegex(AssertionError, 'without its pinned std conversion'):
+            check_trusted(ROOT, table={**TRUST_TEXT, name: row})
+        for old, new, message in [(' requires std_adopted_storage(s),', ' requires std_adopted_storage(s),s.cap>0,', 'not exactly its item'),
+                                  (' requires std_adopted_storage(s),', ' requires raw_valid(s),', 'not exactly its item'),
+                                  ('spec fn std_adopted_storage(s:RawStorage)->bool {\n    raw_valid(s)', 'spec fn std_adopted_storage(s:RawStorage)->bool {\n    true',
+                                   'trust-boundary spec changed')]:
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
+                shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+                shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+                path = Path(tmp) / la.DEQUE_MODEL
+                text = path.read_text()
+                self.assertEqual(text.count(old), 1)
+                path.write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    check_trusted(Path(tmp))
+        # A changed product body (the std conversion replaced) is refused by its pin.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            path = Path(tmp) / 'src/deque.rs'
+            text = path.read_text()
+            old = '                vec.len(),\n                cap,\n                policy,'
+            self.assertEqual(text.count(old), 1)
+            path.write_text(text.replace(old, '                cap,\n                cap,\n                policy,'))
+            with self.assertRaisesRegex(AssertionError, 'body changed'):
+                check_trusted(Path(tmp))
+
     def test_trust_rule_refuses_each_unsound_case(self):
         # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the
         # five source conjuncts under core-semantics; the clone caller has none.
@@ -1379,7 +1553,7 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},
                          {'scratch_buf_copy_caller', 'scratch_prefix_caller', 'scratch_push_caller', 'scratch_truncate_caller',
-                          'scratch_resize_init_caller', 'scratch_copy_caller'})
+                          'scratch_resize_init_caller', 'scratch_copy_caller', 'deque_extend_copy_entry', 'deque_resize_entry'})
         closed['Scratch'] = dict(closed=True)
         names = {n for n in la.CONTRACTS if n.startswith('scratch_')} | {'scratch_pop_caller'}
         self.assertEqual(disposition('scratch_buf_copy_caller', names, closed), INSTANTIATED_TRUST)

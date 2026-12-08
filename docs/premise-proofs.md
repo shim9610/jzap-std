@@ -8459,3 +8459,23 @@ the owner gives them.
    instantiations only; Arc is not covered. It is a basis of its own name, not
    `pinned-ownership-induction` itself; the unit drafts the rule text, pins and
    controls in the pattern of `scripts/charge_closure.py`.
+
+#### Precedent rule (owner decision of 2026-12-08)
+
+A question that has the same pattern as a rule the owner already approved is
+applied by that precedent without asking first, and is always reported
+afterwards: the docs record names the precedent and marks the item "applied by
+precedent", and the report to the owner lists every such item. A new kind of
+trust, a new proof form or a wider rule is still asked first.
+
+Applied by precedent to unit 6 (the question numbers are the unit's own):
+
+| Question | Applied | Precedent |
+| --- | --- | --- |
+| 6: rows whose closure needs the `from_raw` caller promise | reported under the `+trust` form of the unit's credit basis, with the credit clause pinned in the `# Safety` text of both `from_raw` functions | `pinned-ownership-induction+trust` (owner rule of 2026-12-01) |
+| 7: rows in functions generic in the counter `C` | may have the basis with the instantiation `C = LocalCount` listed on the row; this says nothing about Arc | `instantiated-kani` lists its instantiations (`T = ()`) |
+| 5: `NonNull::new_unchecked` of a pointer read from a `NonNull` | bound as the Rust guarantee that a `NonNull` is not null (`core-semantics`), with the source expression pinned | the owner's rule that a Rust guarantee is not blocked |
+| 4: counter rows that hold for every word | rebound to contracts without a `requires`; no new trust | the no-premise contracts (`empty_owner` and the like) |
+| the two rows of `try_increment_strong_count` and `decrement_strong_count` | `trust-boundary`, item `public-unsafe-caller`, kept as committed by the unit | `string_raw_parts_caller` (2026-11-29) |
+
+Not decided, not applied: questions 2 (`Allocation` as an owner) and 3 (Arc).

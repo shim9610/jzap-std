@@ -8759,3 +8759,21 @@ the basis (option d). The remaining insert work (model theorems for the
 `commit_insert` row premises, projecting the other callers of `node::insert`)
 proceeds; no row changes its disposition before the owner confirms the rule
 text.
+
+#### Two trust items approved (owner decisions of 2026-12-08)
+
+- **VecDeque, `try_from_std_in` (1 row, the unit's question 4): approved.**
+  The row `deque_raw_parts_caller` may be `trust-boundary` under the item
+  "a value handed over by `std`": the pointer, length and capacity are the
+  words `std::collections::VecDeque` returns. The function text is pinned, in
+  the pattern of the other trust-boundary rows.
+- **Hash table, entropy source (7 rows, the unit's question 4): approved.**
+  The fixed trust list gets the item "the operating system and C library calls
+  of the entropy source behave as documented". The 7 rows of
+  `src/collections/hash_map` entropy code are rebound from
+  `hash_layout_ranges` to a contract of their own with exactly that item, with
+  the call texts pinned and a deliberate-defect control.
+
+Each unit adds the item to the "Trust boundary" section and to
+`premise_status.TRUST_BOUNDARY_ITEMS` with these words, and reports the rows
+moved.

@@ -8693,3 +8693,140 @@ reported it. The control now mutates the same call at its present text (the
 first argument of `self.used.compare_exchange` in `reserve`: `used` becomes
 `next`). Run alone on a copy: the mutated source compiles and the
 phase/argument binding refuses it.
+
+## Unit 4, continued: reservation facts and the Drain guard (2026-12-08)
+
+Authority: the owner decisions recorded above under "Unit 4 (VecDeque local
+premises): decisions 2 and 3 (owner, 2026-12-08)" (commit `e339fbf`), relayed
+by the coordinating session. Question 2 is approved; for question 3 the unit
+was asked to draft a basis, apply it and report the draft with the rows it
+moves. **The basis `instantiated-kani+guard` below is that draft: it is
+reported under its own name and is pending the owner's review.** Question 4
+(`try_from_std_in`) is not decided and its row stays stated.
+
+No non-proof product file changed. The only file under `src/` that changed is
+the `cfg(kani)` proof file `src/deque/closure_proofs.rs` (one harness added);
+`git diff 336ef86 -- src ':!src/**/*proofs.rs'` is empty, so no machine-code
+comparison was needed.
+
+### Result (the 100 deque binding rows)
+
+| Rows | At `336ef86` | After the first step (`003a63c`) | Now |
+| --- | ---: | ---: | ---: |
+| `solver-and-source-connected` (`no-premise`) | 0 | 6 | 6 |
+| `instantiated-kani+local` (rule A) | 0 | 40 | 48 |
+| `instantiated-kani+trust` (rule C) | 0 | 0 | 5 |
+| `instantiated-kani+guard` (draft) | 0 | 0 | 10 |
+| `premise-stated-not-proved` | 100 | 54 | 31 |
+
+Same local recount as before (`target/verification/i16/deque-local/counts.py`);
+`scripts/source_certificate.py` was not run.
+
+### Question 2: the reservation result as a local fact
+
+Six entry callers model a growth function at the point where it continues
+after its reservation. Their `requires` is the closed invariant, the pairing,
+the listed local facts, and for two of them rule C conjuncts:
+
+| Contract | Rows | Local facts | Basis |
+| --- | ---: | --- | --- |
+| `deque_push_back_entry` | 3 | `len<cap` | rule A |
+| `deque_push_front_entry` | 2 | `len<cap` | rule A |
+| `deque_push_front_mut_entry` | 1 | `len<cap` (of the push it calls) | rule A |
+| `deque_insert_entry` | 2 | `index<=len`, `len<cap` | rule A |
+| `deque_extend_copy_entry` | 2 | `count>0`, `len+count<=cap`; trust: `raw_valid(source)`, `source.cap==count`, `same_element(source,s)`, `apart(source,s)` of the borrowed `values: &[T]` | rule C |
+| `deque_resize_entry` | 3 | `len<new_len`, `new_len<=cap`; trust: the same four conjuncts of the borrowed `value: &T` | rule C, **applied by precedent**: a safe reference as the one-element case of a safe slice argument |
+
+Discharge (`local_acceptance.check_reservation`, kind `reservation`): the one
+actual-Rust Kani harness
+`deque::proofs::closure::closure_reservation_establishes_the_local_facts`
+(group `deque-closure`) takes an arbitrary closed owner at `T = ()`
+(`closure_deque`, `Unmetered`, `LengthLimit` of every word and `Unlimited`),
+runs the real reservation of each function (`grow(1, false)` under the
+`len == capacity` test; `try_reserve(1)`, `try_reserve(count)`,
+`try_reserve(new_len - len)` after the function's own bounds test) and asserts
+the facts where the function continues, with the length unchanged. The check
+pins, per fact: the reservation idiom as text of the pinned product body, the
+same idiom in the harness immediately followed by the pinned assertion, the
+harness in a certificate group, admissible and on a closed owner. The link
+from the harness idiom to the product idiom is this text pin, not a solver
+step. Instantiation, listed on every row: `T = ()` only.
+
+### Question 3 (draft): guard induction, `instantiated-kani+guard`
+
+**Rule text (draft).** A *guard* is a private struct that holds `&mut Owner`
+of a closed owner and words of its own, and whose methods are entered from
+user code or as drop glue. A contract has the basis only when
+`scripts/local_acceptance.py` (`check`, `check_guard`) establishes all of:
+
+1. *Owner.* The owner is closed in `scripts/owner_closure.py`, with the rule B
+   pairing in its closure.
+2. *Exact split.* The compacted maintained `requires` is exactly the accepted
+   text of the owner invariant over the words of the borrowed owner (for
+   Drain, the owner's length is the guard word `start`), the pairing, and one
+   guard conjunct: the guard invariant, a pinned spec definition
+   (`drain_guard(start,end,tail,cap,span)`: `span.wf() && start <= span.front
+   && span.back <= end && end + tail <= cap`). Any other conjunct refuses it.
+3. *Establishment.* The maintained caller of the guard's one constructor is
+   itself accepted under rule A and its verified `ensures` contains the guard
+   invariant of the words it builds (`deque_drain_entry`).
+4. *Preservation.* Every maintained guard caller that can change a guard word
+   takes it by `&mut` and its verified `ensures` contains the guard invariant
+   of the final value. Guard words of a product state type are changed only by
+   calling that type's verified product transitions in the caller (`Span::next`,
+   `next_back`, `clear`, each with its own `verus_spec`).
+5. *Writer set.* In the hash-pinned product file of the guard, as pinned counts
+   of comment-stripped text: one struct literal of the guard; no assignment
+   and no `&mut` borrow of a guard word; the state-type word used only through
+   the pinned transition calls and one pinned copy; the owner's words written
+   only at the pinned sites.
+6. *Rows.* Every bound row is in the pinned function of its caller.
+7. *Report.* Rows are reported as `instantiated-kani+guard`, counted
+   separately, with the owner instantiations. A helper whose conjuncts are
+   discharged only by its callers (rule A, verified callers) is reported under
+   this name when one of those callers is a guard caller.
+
+Trusted and stated with every row: the correspondence of each maintained
+caller to its pinned product body is a text comparison; the private fields of
+the guard are written only in its module, and the owner cannot be reached
+while the guard borrows it (compiler items: privacy and the exclusive borrow);
+a guard that is forgotten leaves the owner at length `start`, which the
+closure harness of `drain` covers. It is an induction over maintained callers
+verified for every word, not a harness on the product guard: the guard's
+fields are private to `deque::iter`, and a Kani fixture for an arbitrary guard
+state would need a `cfg(kani)` module inside that product file.
+
+**Applied.**
+
+| Contract | Rows | Product function |
+| --- | ---: | --- |
+| `deque_drain_next_guard` | 1 | `Drain::next` |
+| `deque_drain_next_back_guard` | 1 | `Drain::next_back` |
+| `deque_drain_fmt_guard` | 1 | `Debug for Drain` (a copy of the span) |
+| `deque_drain_finish_guard` | 2 | `Drop for Drain` and its `Finish` guard |
+| `deque_slot_caller` | 2 | the `unsafe fn slot`: 16 product calls in 14 functions, each inside the rows of an accepted caller that reaches it |
+| `deque_copy_ring_caller` | 3 | the `unsafe fn copy_ring`: 9 product calls in 6 functions, likewise |
+
+The product call tables of `slot` and `copy_ring` are pinned and compared with
+the files (`deque_call_table`).
+
+### Controls
+
+| Control | Kind | Count |
+| --- | --- | ---: |
+| `verify_deque.SOLVER_CONTROLS`: a growth entry without its reservation fact, bound or source disjointness, or without its size guard; a guard invariant without its capacity or lower bound; a constructor with a wrong tail; a final move with a wrong length; a `next` that reads past the span | solver (Verus must reject) | 12 |
+| `closure-deque-reservation-result` (`verify_source.py`): `grow` returns `Ok` without growing | Kani counterexample of the reservation harness | 1 |
+| `test_deque_growth_and_guard_refuse_each_unsound_case`: the harness out of its group, with an assumption, with a weaker assertion or another idiom; an idiom that is not in the product body; an undischarged fact; a trust conjunct under another item; a weaker guard predicate; a constructor that does not ensure it; a caller that does not preserve it; a guard caller without it; an assigned guard word, a second literal, another span transition, an owner store in `Drain::next`; a new product call of `slot`; a helper caller that is not accepted, outside its rows or not reaching; a guard row in another method | script | 1 test |
+
+`FOUNDATION_CONTROLS` is 189 (one new control).
+
+### Rows left stated (31)
+
+`deque_grow_caller` 4, `deque_append_caller` 3, `deque_split_off_caller` 3,
+`deque_clone_slices_caller` 8, `deque_write_slice_caller` 2,
+`deque_clone_slice_caller` 2 (the allocator item, storage of another owner, or
+a caller that is not accepted; reasons in `local_acceptance.DEQUE_LEFT`),
+`deque_raw_parts_caller` 1 (not decided), and the 8 rows on bounded scenarios
+(Send/Sync, `from_vec`, the `Retire` and `Rollback` guards).
+
+### Run

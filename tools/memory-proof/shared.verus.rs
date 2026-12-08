@@ -362,6 +362,29 @@ fn shared_header_caller(h:RawStorage)->(address:usize)
 {
     representation_caller(h)
 }
+// The documented caller contract of the two public unsafe count functions, in
+// the words of the storage model (issue #16 unit 6, trust item "the caller of a
+// public unsafe fn meets its documented contract"): the control pointer names
+// a live allocation of this exact type, and one strong credit exists for it.
+// Nothing in the library establishes it; the caller states it.
+spec fn shared_raw_credit_contract(h:RawStorage,strong:usize)->bool {
+    raw_valid(h) && strong>=1
+}
+// Strong::try_increment_strong_count: `counts(ptr)` on the caller's pointer.
+fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)
+    requires shared_raw_credit_contract(h,strong),
+    ensures doc_non_null_new_unchecked(address),strong>=1,
+{
+    representation_caller(h)
+}
+// Strong::decrement_strong_count: `Self::from_raw(ptr)` takes the caller's one
+// credit into a handle; the release that its drop runs is `Strong::drop`.
+fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)
+    requires shared_raw_credit_contract(h,strong),
+    ensures doc_non_null_new_unchecked(address),strong>=1,
+{
+    representation_caller(h)
+}
 // `copy_nonoverlapping(source bytes, a.data(), bytes)`: try_from_box_with, the
 // bitwise branch of try_make_mut, and the str, CStr and native-shape clones.
 fn shared_bytes_copy_caller(a:RawStorage,source:RawStorage,offset:usize,bytes:usize)

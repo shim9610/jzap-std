@@ -272,7 +272,11 @@ CALLERS={
  'shared_header_caller':['representation_caller(h)'],
  'shared_bytes_copy_caller':['shared_data_caller(a,offset,bytes)','distinct_nonoverlap_caller(source,a,0,offset,bytes)'],
  'shared_slice_copy_caller':['representation_caller(p)','distinct_nonoverlap_caller(source,p,0,0,len)'],
+ # Issue #16 unit 6: the two public unsafe count functions (trust-boundary).
+ 'shared_raw_increment_caller':['representation_caller(h)'],
+ 'shared_raw_decrement_caller':['representation_caller(h)'],
 }
+RAW_COUNT={'try_increment_strong_count':'shared_raw_increment_caller','decrement_strong_count':'shared_raw_decrement_caller'}
 def maintained_caller(row):
     """The maintained caller of one unsafe block or counter body, or None.
 
@@ -294,6 +298,9 @@ def maintained_caller(row):
             return {'increment':'shared_increment_caller','upgrade':'shared_increment_caller','clone_strong':'shared_buffered_clone_caller',
                     'buffered_clone_strong':'shared_buffered_clone_caller','clone_weak':'shared_clone_weak_caller'}.get(fn)
         return None
+    # Issue #16 unit 6: the one unsafe block of each public unsafe count function;
+    # its premise is the caller's documented contract (premise_status.TRUST_TEXT).
+    if file=='src/shared.rs' and ctx.startswith('Strong') and fn in RAW_COUNT:return RAW_COUNT[fn]
     if 'prefix::initialize' in e or 'get_unchecked' in e:return 'shared_prefix_driver'
     if 'copy_nonoverlapping(' in e:
         return 'shared_slice_copy_caller' if '.cast::<T>()' in e else 'shared_bytes_copy_caller'

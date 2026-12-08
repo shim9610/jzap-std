@@ -598,7 +598,11 @@ TRUST_BOUNDARY_ITEMS = {
 # also reached from library callers in src/deque.rs), adopted_owner (also
 # requires the budget invariant), capacity_bytes (Capacity::from_validated_raw
 # is pub(crate), not a public unsafe contract).
-TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller'}
+TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
+                  # Issue #16 unit 6: the one unsafe block of each public unsafe count function of
+                  # Strong (src/shared.rs); its premise is the caller's documented contract.
+                  'shared_raw_increment_caller': 'public-unsafe-caller',
+                  'shared_raw_decrement_caller': 'public-unsafe-caller'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -702,6 +706,30 @@ TRUST_TEXT = {
               'len<=cap&&cap<=limit&&raw_valid(s)&&s.cap==cap&&s.size==1&&s.align==1'),
         file='src/string/convert.rs', impl='String', function='from_raw_parts',
         signature='pubunsafefnfrom_raw_parts(ptr:NonNull<u8>,len:usize,cap:usize,policy:P,limit:L,)->Self{'),
+    # Issue #16 unit 6. `safety` is the function's whole `# Safety` section with its
+    # signature line, as source text: the documented contract the spec writes out.
+    # `body` is the whole function (whitespace removed): the pointer is the caller's.
+    **{name: dict(
+        model='tools/memory-proof/shared.verus.rs',
+        requires=['shared_raw_credit_contract(h,strong)'],
+        spec=('spec fn shared_raw_credit_contract(',
+              'specfnshared_raw_credit_contract(h:RawStorage,strong:usize)->bool{raw_valid(h)&&strong>=1'),
+        file='src/shared.rs', impl='Strong', function=function, signature=signature, safety=safety, body=body)
+       for name, function, signature, safety, body in (
+           ('shared_raw_increment_caller', 'try_increment_strong_count',
+            'pubunsafefntry_increment_strong_count(ptr:NonNull<Control<C,P,T>>)->Result<(),Error>{',
+            '    /// # Safety\n'
+            '    /// ptr names a live allocation of this exact type with an existing strong\n'
+            '    /// credit. Success creates one additional credit; failure changes nothing.\n'
+            '    pub unsafe fn try_increment_strong_count(',
+            'pubunsafefntry_increment_strong_count(ptr:NonNull<Control<C,P,T>>)->Result<(),Error>{'
+            'let(strong,weak)=unsafe{counts(ptr)};ifstrong.upgrade(weak)?{Ok(())}else{Err(Error::InvalidStructure)}}'),
+           ('shared_raw_decrement_caller', 'decrement_strong_count',
+            'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){',
+            '    /// # Safety\n'
+            '    /// ptr owns one live strong credit of this exact type, which is consumed.\n'
+            '    pub unsafe fn decrement_strong_count(',
+            'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){drop(unsafe{Self::from_raw(ptr)});}'))},
 }
 
 
@@ -722,6 +750,12 @@ def check_trusted(root, rows=(), table=None):
             ('trust-boundary spec changed', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
         assert source.count(row['signature']) == 1, ('not the public unsafe fn of the item', name)
+        # Optional pins (issue #16 unit 6): the documented contract and the whole body.
+        if 'safety' in row:
+            assert (Path(root) / row['file']).read_text().count(row['safety']) == 1, \
+                ('documented contract of the public unsafe fn changed', name)
+        if 'body' in row:
+            assert source.count(row['body']) == 1, ('public unsafe fn body changed', name)
     for site, contract in rows:
         if contract not in table:
             continue

@@ -8562,3 +8562,114 @@ them, and the fixture writes the two words itself.
    change and was not done.
 5. **The twelve `NonNull` rows.** Whether "a `NonNull` is not null" may be
    bound as `core-semantics`.
+
+### Group U: the two public unsafe count functions as `trust-boundary`
+
+Applied on 2026-12-08 on the precedent of `string_raw_parts_caller` (unit 9).
+No file under `src/` changed (`git diff 336ef86 -- src` is empty), so no
+machine-code comparison applies.
+
+| Row | Function (`src/shared.rs`, `impl Strong<T, C, P>`) | Documented caller contract |
+| --- | --- | --- |
+| `unsafe { counts(ptr) }` | `pub unsafe fn try_increment_strong_count(ptr)` | "ptr names a live allocation of this exact type with an existing strong credit" |
+| `unsafe { Self::from_raw(ptr) }` | `pub unsafe fn decrement_strong_count(ptr)` | "ptr owns one live strong credit of this exact type, which is consumed" |
+
+Neither function has a caller inside the library, and each body passes the
+caller's pointer on unchanged. The premise of the row (the header behind `ptr`
+is a live allocation; one strong credit exists for the handle that `from_raw`
+builds) is the caller's promise and nothing else. The rows that follow in the
+same execution (`Counter::upgrade`, and `Strong::drop` of the rebuilt handle)
+are other rows, of groups K and L, and stay stated.
+
+**Contracts** (`tools/memory-proof/shared.verus.rs`). The two rows were bound
+to `shared_header_caller` and `shared_typed_transfer`. They are now bound to
+their own maintained callers, whose `requires` is one spec:
+
+```
+spec fn shared_raw_credit_contract(h:RawStorage,strong:usize)->bool {
+    raw_valid(h) && strong>=1
+}
+fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)
+    requires shared_raw_credit_contract(h,strong),
+    ensures doc_non_null_new_unchecked(address),strong>=1,
+{
+    representation_caller(h)
+}
+```
+
+`shared_raw_decrement_caller` has the same text under its own name.
+`shared_bindings.RAW_COUNT` routes the two blocks by function name, and
+`shared_bindings.CALLERS` lists the product call each caller must contain.
+`premise_status.TRUST_BOUNDARY` maps both contracts to `public-unsafe-caller`.
+
+**Check and pins** (`premise_status.check_trusted`, `TRUST_TEXT`). As for the
+String contract: the maintained `requires` is exactly the one conjunct, the
+spec equals its pinned text, the pinned `pub unsafe fn` signature occurs once,
+and every row of the contract is in that function of `Strong` in
+`src/shared.rs`. Two optional pins were added to the check for these entries;
+they refuse more, and the String entry does not use them:
+
+- `safety`: the function's whole `# Safety` section with its signature line,
+  as source text;
+- `body`: the whole function with whitespace removed.
+
+**Controls.** Each of the following is refused by the unit test
+`test_shared_raw_count_rows_are_exactly_the_public_unsafe_caller_contract`:
+a second conjunct, a conjunct placed before the item, and the item replaced by
+`raw_valid(h)`; a changed spec; either function made `pub(crate)`; a weaker
+`# Safety` text; a body that derives another pointer (`ptr.cast()`); a row in
+`from_raw`, in the other count function, in another file or in `Weak`; an item
+outside the fixed list. An unverified contract is `unproved`, and the three
+contracts the rows came from stay stated. Three Verus controls in
+`verify_shared.py --mutations`, each detected: the `requires` removed from
+either caller (456 verified, 1 error each) and `raw_valid(h)` removed from the
+spec (455 verified, 2 errors); the model itself is 457 verified, 0 errors.
+
+**Checks** (this tree, one at a time; Rust 1.95.0, Verus 0.2026.11.02, z3
+4.16.0, Kani 0.68.0, CBMC 6.11.0):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_shared.py` | PASS, 187 shared bindings, model 457 verified and 0 errors | 36 s |
+| `python3 scripts/verify_shared.py --mutations` | **did not complete**: the model, the 15 Verus controls (the 3 new ones among them) and 12 of the 13 compiled controls were detected; the last compiled control, `budget-compare`, raised `ValueError: source mutation anchor ... 0` | 4 min 10 s |
+| `bash scripts/verify.sh --area shared --check models --check kani` | PASS: `verify_shared.py`; Kani 20 of 20 `shared::proofs` and 2 of 2 `budget::concurrent::proofs` | 1 min 28 s |
+| `python3 scripts/test_verify.py` | 99 tests OK (98 and the new one) | 2 min 29 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks, 187 shared bindings | 14 s |
+| `bash scripts/verify.sh` (quick) | PASS: runner, format, tests, clippy all features and core | 3 min 2 s |
+
+The `budget-compare` anchor of `scripts/verify_shared.py`
+(`.compare_exchange(used, next, Ordering::Relaxed, Ordering::Relaxed)` in
+`src/budget/concurrent.rs`) does not occur in that file at `336ef86` either:
+the call moved into `src/budget/concurrent/ledger_atomic.rs` with the
+`LedgerAtomic` wrapper. The control belongs to the budget ledger (unit 2) and
+was not changed here; it is reported to the coordinator. Until it is fixed,
+`verify_shared.py --mutations` cannot pass on any tree, and the certificate
+stage `shared` runs that command.
+
+A first quick `verify.sh` run failed at `format` because the fresh container's
+1.95.0 toolchain had no `rustfmt` component; after installing `rustfmt` and
+`clippy` the run above passed. Not run: `scripts/source_certificate.py` (the
+full campaign), Loom, Miri, `verify_owner_protocol.py` (no file it hashes for
+the foundation areas changed except `scripts/shared_bindings.py` and
+`scripts/premise_status.py`), `owner_closure.py --controls` (no owner, wrapper
+or harness was added).
+
+**Row counts for the unit** (dispositions of the shared bindings under
+`src/shared.rs` and `src/shared/`, computed with `premise_status.disposition`
+from the bindings of `336ef86` and of this tree and the verified functions of
+the `verify_shared.py` run above):
+
+| Disposition | Before | After |
+| --- | ---: | ---: |
+| solver-and-source-connected | 13 | 13 |
+| `trust-boundary` | 0 | 2 |
+| premise-stated-not-proved | 121 | 119 |
+| total | 134 | 134 |
+
+By the same two rows the certificate's stated count would go from 853 to 851
+and `trust-boundary` from 5 to 7; the certificate was not run. The 16 stated
+rows under `src/budget*` are unchanged.
+
+**Rows left stated** (119): groups L (44), K (25), F (17), V (13), M (11),
+A (3), C (3) and I (3), each for the reason in "Why the approved bases do not
+close the groups" above.

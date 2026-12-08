@@ -123,6 +123,91 @@ class ReplayTests(unittest.TestCase):
         self.assertIn("'--exact',*[a for n in HARNESSES for a in ('--harness',n)]", source)
         self.assertNotIn("'--harness','string::proofs::'", source)
 
+    def test_shared_raw_count_rows_are_exactly_the_public_unsafe_caller_contract(self):
+        # Issue #16, unit 6: the one unsafe block of Strong::try_increment_strong_count and of
+        # Strong::decrement_strong_count is bound to its own contract, whose requires is
+        # exactly the documented contract of the public unsafe caller.
+        import shutil
+        import premise_status
+        import shared_bindings
+        from premise_status import STATED_NOT_PROVED, TRUSTED, UNPROVED, check_trusted, disposition
+        names = {'try_increment_strong_count': 'shared_raw_increment_caller',
+                 'decrement_strong_count': 'shared_raw_decrement_caller'}
+        self.assertEqual(shared_bindings.RAW_COUNT, names)
+        bound = [(r['site'], r['contract']) for r in shared_bindings.check() if r['contract'] in names.values()]
+        self.assertEqual(sorted((s['function'], re.sub(r'\s+', '', s['expression']), c) for s, c in bound),
+                         [('decrement_strong_count', 'unsafe{Self::from_raw(ptr)}', 'shared_raw_decrement_caller'),
+                          ('try_increment_strong_count', 'unsafe{counts(ptr)}', 'shared_raw_increment_caller')])
+        self.assertEqual({n: check_trusted(ROOT)[n] for n in names.values()},
+                         dict.fromkeys(names.values(), 'public-unsafe-caller'))
+        check_trusted(ROOT, bound)
+        for function, name in names.items():
+            self.assertEqual(disposition(name, {name}), TRUSTED)
+            self.assertEqual(disposition(name, set()), UNPROVED)
+            site = dict(file='src/shared.rs', function=function, context='Strong < T , C , P >')
+            # A row of another function, file or type is refused; so is the other function's row.
+            other = [f for f in names if f != function][0]
+            for moved in (dict(site, function='from_raw'), dict(site, function=other), dict(site, file='src/shared/value.rs'),
+                          dict(site, context='Weak < T , C , P >')):
+                with self.assertRaisesRegex(AssertionError, 'outside its public unsafe fn'):
+                    check_trusted(ROOT, [(moved, name)])
+        # The contracts the two rows were bound to stay stated.
+        for old in ('shared_header_caller', 'shared_typed_transfer', 'shared_count_credit'):
+            self.assertEqual(disposition(old, {old}), STATED_NOT_PROVED)
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
+            text = model.read_text()
+            for name in names.values():
+                old = 'fn ' + name + '(h:RawStorage,strong:usize)->(address:usize)\n    requires shared_raw_credit_contract(h,strong),\n'
+                self.assertEqual(text.count(old), 1)
+                head = old.split('    requires')[0]
+                # A second conjunct, a conjunct before the item, and another premise are refused.
+                for changed in ('    requires shared_raw_credit_contract(h,strong), strong>1,\n',
+                                '    requires raw_valid(h), shared_raw_credit_contract(h,strong),\n',
+                                '    requires raw_valid(h),\n'):
+                    model.write_text(text.replace(old, head + changed))
+                    with self.assertRaisesRegex(AssertionError, 'not exactly its item'):
+                        check_trusted(tmp)
+            model.write_text(text.replace('    raw_valid(h) && strong>=1\n', '    raw_valid(h) && strong>=1 && h.cap==1\n'))
+            with self.assertRaisesRegex(AssertionError, 'spec changed'):
+                check_trusted(tmp)
+            model.write_text(text)
+            product = Path(tmp) / 'src/shared.rs'
+            source = product.read_text()
+            for function in names:
+                product.write_text(source.replace('pub unsafe fn ' + function + '(', 'pub(crate) unsafe fn ' + function + '('))
+                with self.assertRaisesRegex(AssertionError, 'not the public unsafe fn'):
+                    check_trusted(tmp)
+            # The documented contract is pinned: a weaker # Safety text is refused.
+            for old, new in (('/// ptr names a live allocation of this exact type with an existing strong\n',
+                              '/// ptr names an allocation of this exact type.\n'),
+                             ('/// ptr owns one live strong credit of this exact type, which is consumed.\n',
+                              '/// ptr is a control pointer.\n')):
+                self.assertEqual(source.count(old), 1)
+                product.write_text(source.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, 'documented contract of the public unsafe fn changed'):
+                    check_trusted(tmp)
+            # The body is pinned: a function that derives the pointer itself is refused.
+            for old, new in (('let (strong, weak) = unsafe { counts(ptr) };\n        if strong.upgrade(weak)? {',
+                              'let (strong, weak) = unsafe { counts(ptr.cast()) };\n        if strong.upgrade(weak)? {'),
+                             ('drop(unsafe { Self::from_raw(ptr) });', 'drop(unsafe { Self::from_raw(ptr.cast()) });')):
+                self.assertEqual(source.count(old), 1)
+                product.write_text(source.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, 'public unsafe fn body changed'):
+                    check_trusted(tmp)
+            product.write_text(source)
+            check_trusted(tmp)
+        saved = dict(premise_status.TRUST_BOUNDARY)
+        try:
+            premise_status.TRUST_BOUNDARY['shared_raw_decrement_caller'] = 'core-semantics-of-nonnull'
+            with self.assertRaisesRegex(AssertionError, 'outside the fixed list'):
+                check_trusted(ROOT)
+        finally:
+            premise_status.TRUST_BOUNDARY.clear()
+            premise_status.TRUST_BOUNDARY.update(saved)
+
     def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
         # Issue #16, unit 9: the String::from_raw_parts block is bound to its own
         # contract, whose requires is exactly the public unsafe caller's contract.
@@ -131,7 +216,7 @@ class ReplayTests(unittest.TestCase):
         import verify_string
         from premise_status import TRUSTED, check_trusted, disposition
         self.assertEqual(verify_string.CONTRACTS[('src/string/convert.rs', 'from_raw_parts')], ['string_raw_parts_caller'])
-        self.assertEqual(check_trusted(ROOT), {'string_raw_parts_caller': 'public-unsafe-caller'})
+        self.assertEqual(check_trusted(ROOT)['string_raw_parts_caller'], 'public-unsafe-caller')
         self.assertEqual(disposition('string_raw_parts_caller', {'string_raw_parts_caller'}), TRUSTED)
         self.assertNotEqual(disposition('string_raw_parts_caller', set()), TRUSTED)
         site = dict(file='src/string/convert.rs', function='from_raw_parts', context='String < P , L >')
@@ -739,7 +824,9 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect'} | vec)
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'})
-        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller'})
+        self.assertEqual(TRUST_BOUNDARY, {'string_raw_parts_caller': 'public-unsafe-caller',
+                                          'shared_raw_increment_caller': 'public-unsafe-caller',
+                                          'shared_raw_decrement_caller': 'public-unsafe-caller'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'resized_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)

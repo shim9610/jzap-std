@@ -102,6 +102,10 @@ def main():
           ('slice-copy-shifted','    distinct_nonoverlap_caller(source,p,0,0,len);','    distinct_nonoverlap_caller(source,p,0,1,len);'),
           ('value-on-any-storage','    requires raw_valid(p),p.cap==1,\n','    requires raw_valid(p),\n'),
           ('prefix-source-shorter','requires raw_valid(p),p.cap==length,raw_valid(source),source.cap==length,\n{\n    let mut state','requires raw_valid(p),p.cap==length,raw_valid(source),\n{\n    let mut state'),
+          # Issue #16 unit 6: the public unsafe count callers without the caller's contract.
+          ('raw-increment-without-contract','fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)\n    requires shared_raw_credit_contract(h,strong),\n','fn shared_raw_increment_caller(h:RawStorage,strong:usize)->(address:usize)\n'),
+          ('raw-decrement-without-contract','fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)\n    requires shared_raw_credit_contract(h,strong),\n','fn shared_raw_decrement_caller(h:RawStorage,strong:usize)->(address:usize)\n'),
+          ('raw-credit-contract-without-storage','    raw_valid(h) && strong>=1\n','    strong>=1\n'),
         ]:model('mutation-caller-'+name,replace_once(template,old,new),True)
         model('mutation-admission-arguments',replace_once(template,'crate::budget::admission::admit(limit,used,bytes)','crate::budget::admission::admit(used,limit,bytes)'),True)
         model('mutation-unbounded-debt',replace_once(template,'0<=pending<maximum','0<=pending'),True)

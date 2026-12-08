@@ -721,7 +721,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):

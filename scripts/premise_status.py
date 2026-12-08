@@ -809,6 +809,14 @@ INSTANTIATED_KANI = {
                           ('insertion_before_moves', 'wrapping-memory.verus.rs'),
                           ('internal_copy_before_append', 'wrapping-memory.verus.rs'),
                           ('drain_constructor', 'operation-closure.verus.rs'))},
+    # Issue #16, Vec and Box local premises: the maintained requires restated as
+    # exactly the Vec invariant, every row in Vec<T, P, L> (docs/premise-proofs.md).
+    **{name: dict(owner='Vec', maintained='tools/memory-proof/owner-state.verus.rs', words=dict(s='s'),
+                  call_requires=()) for name in ('owner_bulk_commit',)},
+    **{name: dict(owner='Vec', maintained='tools/memory-proof/wrapping-memory.verus.rs', form='expanded',
+                  words=dict(len='len', cap='cap', limit='limit'), call_requires=())
+       for name in ('checked_index_before_access', 'removal_before_moves', 'swap_remove_before_moves',
+                    'spare_view_before_slice', 'owned_resize_in_owner', 'clone_within_owner')},
 }
 
 
@@ -873,19 +881,27 @@ STATED = {
               f'maintained function; {MIGRATION}:1882-1886, 1949-1951',
               ['adopted_owner', 'append_owner', 'boxed_to_owner',
                'exchanged_owners',
-               'buffer_span', 'checked_index_before_access',
+               'buffer_span',
                'clone_within_operation', 'commit_reserved_owner',
                'compaction_before_move', 'compaction_before_element', 'complete_splice',
                'cursor_before_read', 'dedup_loop', 'extend_operation',
                'extract_next_loop', 'extraction_before_move', 'hole_move', 'hole_restore',
                'initialized_operation', 
                'owned_resize_operation', 'prefix_storage_connection',
-               'removal_before_moves', 'reservation_before_bulk_write', 'resized_owner',
-               'retained_loop', 'spare_view_before_slice', 'splice_fill_loop',
+               'reservation_before_bulk_write', 'resized_owner',
+               'retained_loop', 'splice_fill_loop',
                'splice_operation', 'stage_operation',
-               'swap_remove_before_moves', 'vectored_owner', 'owner_remaining_limit',
+               'vectored_owner', 'owner_remaining_limit',
                'owner_spare_capacity', 'drain_before_tail_restore',
                'span_clear_caller', 'span_next_caller', 'span_next_back_caller', 'span_remaining_caller']),
+    # Issue #16 (Vec and Box local premises): the one row that the split of
+    # checked_index_before_access leaves outside Vec<T, P, L>.
+    **_stated('The release of the owner storage by the local guard `Allocation` inside `Drop for Vec` '
+              '(src/vec.rs): the guard copies the pointer, the capacity layout and the accounting of the '
+              'owner when it is built. The row is in the guard\'s own drop, not in a function of '
+              'Vec<T, P, L>, so the Vec closure does not reach it and no closure pins the guard words to '
+              'the owner (tools/memory-proof/wrapping-memory.verus.rs, owner_storage_release)',
+              ['owner_storage_release']),
     # A directly verified function does not discharge its own requires. The two
     # stores below follow a guard inside such a function, so the modular call
     # cannot wrap; the function's numeric requires still has to be met by its

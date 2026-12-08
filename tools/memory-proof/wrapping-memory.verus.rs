@@ -82,13 +82,27 @@ fn external_count_before_allocation(count: usize, size: usize) -> (r: Option<usi
     Some(bytes)
 }
 
-fn checked_index_before_access(index: usize, len: usize, cap: usize, size: usize) -> (r: bool)
-    requires len <= cap, byte_valid(cap, size),
+// Issue #16 (Vec and Box local premises): the four functions below require
+// exactly the Vec owner invariant. `limit` is not used by their conclusions;
+// it is the third word of the invariant the closure establishes.
+fn checked_index_before_access(index: usize, len: usize, cap: usize, limit: usize, size: usize) -> (r: bool)
+    requires len <= cap <= limit, byte_valid(cap, size),
     ensures r == (index < len),
 {
     if INDEX_REJECT { return false; }
     proof { memory_span(cap, size, index, 1); }
     true
+}
+
+// The release of the owner's storage by the local guard `Allocation` in
+// `Drop for Vec`: the guard holds the pointer and the layout of the owner's
+// capacity. The row is in the guard's own `drop`, not in a function of
+// `Vec<T, P, L>`, so its premise stays stated (issue #16).
+fn owner_storage_release(len: usize, cap: usize, size: usize) -> (bytes: usize)
+    requires len <= cap, byte_valid(cap, size),
+    ensures bytes as int == cap as int * size as int, bytes <= isize::MAX,
+{
+    capacity_bytes(cap, size)
 }
 
 // Derive the actual post-reservation capacity rather than assuming that an
@@ -131,8 +145,8 @@ fn insertion_before_moves(len: usize, cap: usize, limit: usize, size: usize,
     true
 }
 
-fn removal_before_moves(len: usize, cap: usize, size: usize, index: usize) -> (r: bool)
-    requires len <= cap, byte_valid(cap, size),
+fn removal_before_moves(len: usize, cap: usize, limit: usize, size: usize, index: usize) -> (r: bool)
+    requires len <= cap <= limit, byte_valid(cap, size),
     ensures r == (index < len),
 {
     // The product kernel of Vec::remove.
@@ -147,8 +161,8 @@ fn removal_before_moves(len: usize, cap: usize, size: usize, index: usize) -> (r
     true
 }
 
-fn swap_remove_before_moves(len: usize, cap: usize, size: usize, index: usize) -> (r: bool)
-    requires len <= cap, byte_valid(cap, size),
+fn swap_remove_before_moves(len: usize, cap: usize, limit: usize, size: usize, index: usize) -> (r: bool)
+    requires len <= cap <= limit, byte_valid(cap, size),
     ensures r == (index < len),
 {
     // The product kernel of Vec::swap_remove.
@@ -162,6 +176,26 @@ fn swap_remove_before_moves(len: usize, cap: usize, size: usize, index: usize) -
     true
 }
 
+// Issue #16 (Vec and Box local premises): the rows of Vec::try_resize_owned and
+// Vec::try_extend_from_within, entered with exactly the Vec owner invariant.
+// The numeric models (panic-state.verus.rs) need only `len <= cap <= limit`.
+fn owned_resize_in_owner(len: usize, cap: usize, limit: usize, size: usize, target: usize,
+                         storage_accepts: bool, fail_at: usize) -> (r: (bool, usize))
+    requires len <= cap <= limit, byte_valid(cap, size),
+    ensures r.1 <= limit, r.0 ==> r.1 == target, !r.0 ==> r.1 == len,
+{
+    owned_resize_operation(len, cap, limit, target, storage_accepts, fail_at)
+}
+
+fn clone_within_owner(len: usize, cap: usize, limit: usize, size: usize, start: usize, end: usize,
+                      storage_accepts: bool, fail_at: usize) -> (r: (bool, usize))
+    requires len <= cap <= limit, byte_valid(cap, size),
+    ensures r.1 <= limit, !r.0 ==> r.1 == len,
+            r.0 ==> start <= end <= len && r.1 as int == len as int + end as int - start as int,
+{
+    clone_within_operation(len, cap, limit, start, end, storage_accepts, fail_at)
+}
+
 fn reservation_before_bulk_write(len: usize, cap: usize, limit: usize, size: usize,
     additional: usize, allocator_accepts: bool) -> (r: bool)
     requires len <= cap <= limit, byte_valid(cap, size),
@@ -173,8 +207,8 @@ fn reservation_before_bulk_write(len: usize, cap: usize, limit: usize, size: usi
     true
 }
 
-fn spare_view_before_slice(len: usize, cap: usize, size: usize) -> (count: usize)
-    requires len <= cap, byte_valid(cap, size),
+fn spare_view_before_slice(len: usize, cap: usize, limit: usize, size: usize) -> (count: usize)
+    requires len <= cap <= limit, byte_valid(cap, size),
     ensures len as int + count as int == cap as int,
 {
     let count = owner_spare_capacity(len, cap);

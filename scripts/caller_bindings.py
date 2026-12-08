@@ -105,17 +105,17 @@ WRITES={
  ('src/vec.rs','remove'):('removal_before_moves',['self.len=next']),
  ('src/vec.rs','swap_remove'):('swap_remove_before_moves',['self.len=next']),
  ('src/vec.rs','truncate'):('shortened_owner',['self.len=next']),
- ('src/vec.rs','try_extend_copy'):('commit_reserved_owner',['self.len=Checked::new(needed)']),
- ('src/vec.rs','try_extend_cloned'):('commit_reserved_owner',['self.len=Checked::new(needed)']),
+ ('src/vec.rs','try_extend_copy'):('owner_bulk_commit',['self.len=Checked::new(needed)']),
+ ('src/vec.rs','try_extend_cloned'):('owner_bulk_commit',['self.len=Checked::new(needed)']),
  ('src/vec.rs','try_append'):('append_owner',['self.len=Checked::new(needed)','other.len=Checked::new(0)']),
  ('src/vec.rs','try_split_off'):('split_owner',['tail.len=Checked::new(len)','self.len=Checked::new(at)']),
  ('src/vec.rs','try_resize_with_init'):('initialized_operation',['guard.owner.len=next']),
  ('src/vec.rs','try_clone'):('empty_owner',['copy.len=Checked::new(0)']),
  ('src/vec/convenience.rs','push_within_capacity'):('kani:within_capacity_push_preserves_every_numeric_owner',['self.len=next']),
  ('src/vec/convenience.rs','try_set_len'):('checked_owner_length',['self.len=Checked::new(new_len)']),
- ('src/vec/convenience.rs','try_extend_from_within'):('clone_within_operation',['guard.owner.len=next']),
+ ('src/vec/convenience.rs','try_extend_from_within'):('clone_within_owner',['guard.owner.len=next']),
  ('src/vec/convenience.rs','try_extend_copy_from_within'):('internal_copy_before_append',['self.len=Checked::new(needed)']),
- ('src/vec/convenience.rs','try_resize_owned'):('owned_resize_operation',['guard.owner.len=next','guard.owner.len=next']),
+ ('src/vec/convenience.rs','try_resize_owned'):('owned_resize_in_owner',['guard.owner.len=next','guard.owner.len=next']),
  ('src/vec/convenience.rs','try_into_array'):('owner_to_array',['self.len=Checked::new(0)']),
  ('src/vec/convenience.rs','try_from_array_in'):('array_import',['result.len=Checked::new(N)']),
  ('src/vec/convenience.rs','try_write_vectored'):('vectored_owner',['total=(total+Checked::new(part.len())).map_err(|_|Error::Capacity)?','destination=unsafe{destination.add(part.len())}','self.len=Checked::new(needed)']),
@@ -742,6 +742,8 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif f in ('src/clone.rs','src/init.rs','src/init/prefix.rs'):contract='prefix_storage_connection'
         elif f in ('src/boxed.rs','src/boxed/owned.rs','src/boxed/slice.rs'):contract='boxed_to_owner'
         elif f=='src/boxed/buffer.rs':contract='buffer_finish' if fn=='finish' else 'buffer_collect'
+        # Issue #16: the release in the local guard `Allocation` of `Drop for Vec` is not in a function of Vec<T, P, L>.
+        elif f=='src/vec.rs' and fn=='drop' and compact(row['context']).startswith('Allocation'):contract='owner_storage_release'
         elif f in ('src/vec.rs','src/vec/convenience.rs'):contract='checked_index_before_access' if fn=='try_extend_cloned' and 'copy_nonoverlapping' in row['expression'] else 'initialized_operation' if fn in ('try_extend_cloned','try_clone_in') else 'spare_view_before_slice' if fn in ('spare_capacity_mut','split_at_spare_mut') else 'checked_index_before_access'
         else:raise AssertionError(('unbound unsafe caller',row))
         bindings.append(dict(site=row,contract=proof(contract),role='typed-memory-boundary'))

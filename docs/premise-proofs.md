@@ -14604,3 +14604,16 @@ scanners. No new trust item was added.
   is a full slot, and the key field is the only thing written. That the new
   key keeps the hash and equality class is the `HashSet` caller's `Eq`/`Hash`
   contract, as before.
+
+Results of step 6. All runs are on this source, one job at a time. The
+container had restarted, so Verus `0.2026.11.02.8bf68ee` was reinstalled from
+its release archive, and Rust 1.95.0 was used.
+
+| Check | Result |
+| --- | --- |
+| `hash_local.py --verus --controls` | exit 0; 157 verified; 14 of 14 model controls and 11 of 11 text controls detected; caller check passes |
+| `hash_slot_trial.py --controls` | 7 of 7 harnesses pass, 9 of 9 controls detected |
+| `verify_hash_map.py --kani --mutations` | `complete=True` |
+| `hash_rowcheck.py --controls` | 104 stated hash rows: 85 would take the basis, 19 stay; 7 of 7 controls detected |
+| `test_verify.py` | 129 tests; the one failure (this unit's own test fixture lacked the `callers` key) was fixed and the test reruns OK |
+| `verify.sh` quick | PASS |

@@ -699,4 +699,316 @@ fn clear_run(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usiz
     Ghost(seen)
 }
 
+// ---- Probing: `find`, `find_insert`, `vacant`.
+
+/// A table of all EMPTY bytes satisfies `table` (the invariant is not vacuous).
+pub proof fn empty_table_exists(b: int)
+    requires shape(b),
+    ensures table(Seq::new((b + 16) as nat, |j: int| EMPTY), b, 0, capacity_for(b - 1)),
+{
+    let c = Seq::new((b + 16) as nat, |j: int| EMPTY);
+    assert forall|i: int| 0 <= i < b implies #[trigger] c[mirror(i, b)] == c[i] by {
+        assert(0 <= mirror(i, b) < b + 16);
+    }
+    count_all_empty(c, b);
+}
+
+/// Lanes of the vacant bytes (`group::vacant`, `Vacancy`, `first_vacant`).
+fn read_vacant(c: &Vec<u8>, pos: usize) -> (bits: u16)
+    requires pos + 16 <= c@.len(),
+    ensures lanes_are(bits, c@, pos as int, |b: u8| b >= 0x80),
+{
+    let n = c.len();
+    let mut bits = 0u16;
+    let mut j = 0u16;
+    proof { assert forall|k: int| 0 <= k < 16 implies !lane(bits, k) by { lane_zero_bv(k as u16); } }
+    while j < 16
+        invariant j <= 16, pos + 16 <= n, n == c@.len(),
+            forall|k: int| 0 <= k < j ==> (lane(bits, k) <==> c@[pos + k] >= 0x80),
+            forall|k: int| j <= k < 16 ==> !lane(bits, k),
+        decreases 16 - j,
+    {
+        if c[pos + j as usize] >= 0x80 {
+            let old = bits;
+            bits = bits | (1u16 << j);
+            proof {
+                assert forall|k: int| 0 <= k < 16 implies (lane(bits, k) <==> (k == j || lane(old, k))) by {
+                    lane_set_bv(old, j, k as u16);
+                }
+            }
+        }
+        j = j + 1;
+    }
+    bits
+}
+
+proof fn mask_low_bv(x: usize, b: usize)
+    requires b & ((b - 1) as usize) == 0, 4 <= b, x < b,
+    ensures x & ((b - 1) as usize) == x,
+{
+    assert(x & ((b - 1) as usize) == x) by(bit_vector) requires b & ((b - 1) as usize) == 0, 4 <= b, x < b;
+}
+proof fn mask_high_bv(x: usize, b: usize)
+    requires b & ((b - 1) as usize) == 0, 4 <= b, b <= x, x - b < b,
+    ensures x & ((b - 1) as usize) == (x - b) as usize,
+{
+    assert(x & ((b - 1) as usize) == (x - b) as usize) by(bit_vector)
+        requires b & ((b - 1) as usize) == 0, 4 <= b, b <= x, x - b < b;
+}
+proof fn mask_bound_bv(x: usize, m: usize)
+    ensures x & m <= m,
+{
+    assert(x & m <= m) by(bit_vector);
+}
+
+/// A group read at `pos <= mask` sees, at lane `j`, the slot
+/// `(pos + j) & mask`, except the EMPTY padding of a small table.
+proof fn wrap_lane(c: Seq<u8>, b: usize, pos: usize, j: int)
+    requires layout(c, b as int), pos < b, 0 <= j < 16,
+    ensures ((pos + j) as usize) & ((b - 1) as usize) < b,
+        (b >= 16 || pos + j < b || pos + j >= 16) ==> c[pos + j] == c[(((pos + j) as usize) & ((b - 1) as usize)) as int],
+        (b < 16 && b <= pos + j < 16) ==> c[pos + j] == EMPTY,
+{
+    let x = (pos + j) as usize;
+    shape_groups(b);
+    mask_bound_bv(x, (b - 1) as usize);
+    if x < b {
+        mask_low_bv(x, b);
+    } else if b >= 16 {
+        mask_high_bv(x, b);
+        assert(mirror(x - b, b as int) == x);
+    } else if x >= 16 {
+        let y = (x - 16) as usize;
+        assert(y < b);
+        mask_low_bv(y, b);
+        assert(x & ((b - 1) as usize) == y) by(bit_vector)
+            requires (b == 4 || b == 8), x >= 16, y == x - 16, y < b;
+        assert(mirror(y as int, b as int) == x);
+    }
+}
+
+pub open spec fn tag_of(hash: u64) -> u8 { (hash >> 57u64) as u8 }
+
+/// `raw::tag`.
+fn tag(hash: u64) -> (t: u8)
+    ensures t == tag_of(hash), full(t),
+{
+    assert((hash >> 57u64) < 0x80) by(bit_vector);
+    (hash >> 57u64) as u8
+}
+
+/// The `equal` callback: any sequence of answers.
+fn pick(o: &Vec<bool>, k: usize) -> bool {
+    if k < o.len() { o[k] } else { false }
+}
+
+/// `RawTable::groups`.
+fn groups(mask: usize) -> (g: usize)
+    ensures g >= 1, g == mask / 16 + 1,
+{
+    if mask < 16 { 1 } else { mask / 16 + 1 }
+}
+
+/// `geometry::probe_next`: the next group position stays within the mask.
+fn probe_next(pos: usize, stride: usize, mask: usize) -> (out: (usize, usize))
+    requires stride <= usize::MAX - 16,
+    ensures out.0 <= mask, out.1 == stride + 16,
+{
+    let stride = stride + 16;
+    let next = pos.wrapping_add(stride) & mask;
+    proof { mask_bound_bv(pos.wrapping_add(stride), mask); }
+    (next, stride)
+}
+
+/// `RawTable::find`: a returned slot is below the buckets and holds the tag.
+fn find(c: &Vec<u8>, b: usize, len: usize, hash: u64, o: &Vec<bool>) -> (r: Option<usize>)
+    requires layout(c@, b as int),
+    ensures r matches Some(i) ==> i < b && c@[i as int] == tag_of(hash),
+{
+    if len == 0 {
+        return None;
+    }
+    let mask = b - 1;
+    let t = tag(hash);
+    let mut pos = (hash as usize) & mask;
+    proof { mask_bound_bv(hash as usize, mask); }
+    let mut stride = 0usize;
+    let mut groups = groups(mask);
+    let mut k = 0usize;
+    while groups > 0
+        invariant layout(c@, b as int), mask == b - 1, pos <= mask, full(t), t == tag_of(hash),
+            stride <= 16 * (mask / 16 + 1 - groups), groups <= mask / 16 + 1,
+        decreases groups,
+    {
+        let mut bits = read_group(c, pos, Ghost(|x: u8| x == t), t, false);
+        while bits != 0
+            invariant layout(c@, b as int), mask == b - 1, pos <= mask, full(t), t == tag_of(hash),
+                forall|j: int| 0 <= j < 16 ==> (#[trigger] lane(bits, j) ==> c@[pos + j] == t),
+            decreases pc(bits, 16),
+        {
+            let r = first(bits);
+            let index = (pos + r as usize) & mask;
+            proof {
+                wrap_lane(c@, b, pos, r as int);
+                if b < 16 && b <= pos + r && pos + r < 16 { assert(c@[pos + r] == EMPTY); }
+            }
+            if pick(o, k) {
+                return Some(index);
+            }
+            k = if k < usize::MAX { k + 1 } else { k };
+            let out = clear(bits, r);
+            proof { pc_clear(bits, out, r as int, 16); }
+            bits = out;
+        }
+        let empty = read_group(c, pos, Ghost(|x: u8| x == EMPTY), EMPTY, false);
+        if empty != 0 {
+            return None;
+        }
+        groups = groups - 1;
+        if groups != 0 {
+            let next = probe_next(pos, stride, mask);
+            pos = next.0;
+            stride = next.1;
+        }
+    }
+    None
+}
+
+pub enum InsertSlot { Occupied(usize), Vacant(usize) }
+
+/// `RawTable::find_insert`: an occupied answer holds the tag; a vacant
+/// answer is a vacant slot below the buckets.
+fn find_insert(c: &Vec<u8>, b: usize, hash: u64, o: &Vec<bool>) -> (r: Option<InsertSlot>)
+    requires layout(c@, b as int),
+    ensures match r {
+        Some(InsertSlot::Occupied(i)) => i < b && c@[i as int] == tag_of(hash),
+        Some(InsertSlot::Vacant(i)) => i < b && c@[i as int] >= 0x80,
+        None => true,
+    },
+{
+    let mask = b - 1;
+    let t = tag(hash);
+    let mut pos = (hash as usize) & mask;
+    proof { mask_bound_bv(hash as usize, mask); }
+    let mut stride = 0usize;
+    let mut vacant: Option<usize> = None;
+    let mut k = 0usize;
+    loop
+        invariant layout(c@, b as int), mask == b - 1, pos <= mask, full(t), t == tag_of(hash),
+            stride <= mask, vacant matches Some(v) ==> v < b && c@[v as int] >= 0x80,
+        decreases mask - stride,
+    {
+        let mut bits = read_group(c, pos, Ghost(|x: u8| x == t), t, false);
+        while bits != 0
+            invariant layout(c@, b as int), mask == b - 1, pos <= mask, full(t), t == tag_of(hash),
+                forall|j: int| 0 <= j < 16 ==> (#[trigger] lane(bits, j) ==> c@[pos + j] == t),
+            decreases pc(bits, 16),
+        {
+            let r = first(bits);
+            let index = (pos + r as usize) & mask;
+            proof {
+                wrap_lane(c@, b, pos, r as int);
+                if b < 16 && b <= pos + r && pos + r < 16 { assert(c@[pos + r] == EMPTY); }
+            }
+            if pick(o, k) {
+                return Some(InsertSlot::Occupied(index));
+            }
+            k = if k < usize::MAX { k + 1 } else { k };
+            let out = clear(bits, r);
+            proof { pc_clear(bits, out, r as int, 16); }
+            bits = out;
+        }
+        if vacant.is_none() {
+            let slots = read_vacant(c, pos);
+            if slots != 0 {
+                let lane_index = first(slots);
+                let index = (pos + lane_index as usize) & mask;
+                proof { wrap_lane(c@, b, pos, lane_index as int); }
+                let byte = c[index];
+                if byte & 0x80 != 0 {
+                    proof { assert(byte & 0x80 != 0 ==> byte >= 0x80) by(bit_vector); }
+                    vacant = Some(index);
+                } else {
+                    // Only a table smaller than a group reaches here: otherwise
+                    // the lane byte is the slot byte (`wrap_lane`).
+                    proof {
+                        assert(lane(slots, lane_index as int));
+                        assert(c@[pos + lane_index] >= 0x80);
+                        assert(byte & 0x80 == 0 ==> byte < 0x80) by(bit_vector);
+                        if b >= 16 { assert(c@[pos + lane_index] == c@[index as int]); }
+                        assert(b < 16);
+                    }
+                    let first_group = read_vacant(c, 0);
+                    let index = if first_group != 0 { first(first_group) as usize } else { 16 };
+                    proof { if first_group != 0 { assert(lane(first_group, index as int)); } }
+                    if index < b {
+                        proof { assert(first_group != 0); assert(c@[0 + index] >= 0x80); }
+                        vacant = Some(index);
+                    }
+                }
+            }
+        }
+        let empty = read_group(c, pos, Ghost(|x: u8| x == EMPTY), EMPTY, false);
+        if empty != 0 {
+            return match vacant { Some(v) => Some(InsertSlot::Vacant(v)), None => None };
+        }
+        let next = probe_next(pos, stride, mask);
+        pos = next.0;
+        stride = next.1;
+        if stride > mask {
+            return match vacant { Some(v) => Some(InsertSlot::Vacant(v)), None => None };
+        }
+    }
+}
+
+/// `RawTable::vacant`: a returned slot is vacant and below the buckets.
+fn vacant(c: &Vec<u8>, b: usize, hash: u64) -> (r: Option<usize>)
+    requires layout(c@, b as int),
+    ensures r matches Some(i) ==> i < b && c@[i as int] >= 0x80,
+{
+    let mask = b - 1;
+    let mut pos = (hash as usize) & mask;
+    proof { mask_bound_bv(hash as usize, mask); }
+    let mut stride = 0usize;
+    let mut groups = groups(mask);
+    while groups > 0
+        invariant layout(c@, b as int), mask == b - 1, pos <= mask,
+            stride <= 16 * (mask / 16 + 1 - groups), groups <= mask / 16 + 1,
+        decreases groups,
+    {
+        let slots = read_vacant(c, pos);
+        if slots != 0 {
+            let lane_index = first(slots);
+            let index = (pos + lane_index as usize) & mask;
+            proof { wrap_lane(c@, b, pos, lane_index as int); }
+            let byte = c[index];
+            if byte & 0x80 != 0 {
+                proof { assert(byte & 0x80 != 0 ==> byte >= 0x80) by(bit_vector); }
+                return Some(index);
+            }
+            proof {
+                assert(lane(slots, lane_index as int));
+                assert(c@[pos + lane_index] >= 0x80);
+                assert(byte & 0x80 == 0 ==> byte < 0x80) by(bit_vector);
+                if b >= 16 { assert(c@[pos + lane_index] == c@[index as int]); }
+                assert(b < 16);
+            }
+            let first_group = read_vacant(c, 0);
+            let index = if first_group != 0 { first(first_group) as usize } else { 16 };
+            proof {
+                if first_group != 0 { assert(lane(first_group, index as int)); }
+                if index < b { assert(first_group != 0); assert(c@[0 + index] >= 0x80); }
+            }
+            return if index < b { Some(index) } else { None };
+        }
+        groups = groups - 1;
+        if groups != 0 {
+            let next = probe_next(pos, stride, mask);
+            pos = next.0;
+            stride = next.1;
+        }
+    }
+    None
+}
+
 } // verus!

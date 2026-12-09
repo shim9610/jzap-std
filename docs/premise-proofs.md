@@ -14036,3 +14036,11 @@ row's caller is `commit_insert` (projected). Its theorems are
 `VacantEntry::try_insert_with` are not among the projected bodies. Every
 other contract is held back by a missing model, a missing local step, an
 unprojected caller, or the open map-word closure.
+
+**Script tests and the quick profile.**
+- `python3 scripts/test_verify.py`: 128 tests, OK.
+- `bash scripts/verify.sh` (quick) on the pinned Rust 1.95.0: pass.
+- A first quick run used the default 1.97 toolchain by mistake. Its
+  `clippy-all` failed on two `question_mark` lints in an untouched file
+  (`view/bplus/fixed.rs`). That run was not a run on the pinned toolchain
+  and is not counted.

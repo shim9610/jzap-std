@@ -1335,4 +1335,146 @@ fn insert_one(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usi
     }
 }
 
+// ---- `RawTable::rehash`.
+
+/// `RawTable::rehash`. Phase one marks every full slot pending (DELETED) and
+/// every other slot EMPTY. Phase two places each pending pair: in its group
+/// (the byte becomes the tag), into an EMPTY slot (moved, the old slot
+/// becomes EMPTY), or swapped with another pending pair (the pending count
+/// drops). Throughout, `len` counts the full and the pending slots. The end
+/// is a valid table without tombstones and `growth = capacity_for - len`. A
+/// failed `vacant` or a `hash` that unwinds leaves the loop invariant, which
+/// is the precondition of the `pending` run of `Clear::run`.
+fn rehash(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usize, hashes: &Vec<u64>, unwinds: &Vec<bool>)
+    -> (ok: bool)
+    requires table(old(c)@, buckets as int, *old(len) as int, *old(growth) as int), *old(growth) >= 0,
+    ensures table(final(c)@, buckets as int, *final(len) as int, *final(growth) as int),
+        ok ==> *final(len) == *old(len) && count(final(c)@, buckets as int, is_deleted()) == 0,
+{
+    let ghost c0 = c@;
+    proof {
+        count_bound(c@, buckets as int, is_full());
+        count_bound(c@, buckets as int, is_deleted());
+    }
+    let mut i = 0usize;
+    while i < buckets
+        invariant layout(c@, buckets as int), i <= buckets, *len == *old(len),
+            // Pending pairs are the DELETED bytes of the processed prefix; the
+            // tombstones after it are not pairs.
+            *len as int == count(c@, buckets as int, is_full()) + count(c@, i as int, is_deleted()),
+            forall|j: int| 0 <= j < i ==> (#[trigger] c@[j] == DELETED || c@[j] == EMPTY),
+            forall|j: int| i <= j < buckets ==> #[trigger] c@[j] == c0[j],
+            *len as int <= capacity_for(buckets - 1),
+        decreases buckets - i,
+    {
+        let b = c[i];
+        let v = if b & 0x80 == 0 { DELETED } else { EMPTY };
+        let ghost before = c@;
+        proof {
+            assert(b & 0x80 == 0 ==> b < 0x80) by(bit_vector);
+            assert(b & 0x80 != 0 ==> b >= 0x80) by(bit_vector);
+            set_slot_counts(c@, buckets as int, i as int, v, is_full());
+        }
+        set_control(c, buckets, i, v);
+        proof {
+            set_slot_counts(before, buckets as int, i as int, v, is_deleted());
+            count_same(before, c@, i as int, is_deleted());
+        }
+        i = i + 1;
+    }
+    let mut index = 0usize;
+    let mut q = 0usize;
+    while index < buckets
+        invariant layout(c@, buckets as int), index <= buckets, *len == *old(len),
+            *len as int == count(c@, buckets as int, is_full()) + count(c@, buckets as int, is_deleted()),
+            not_before(c@, index as int, is_deleted()), *len as int <= capacity_for(buckets - 1),
+        decreases buckets - index,
+    {
+        if c[index] != DELETED {
+            index = index + 1;
+            continue;
+        }
+        loop
+            invariant_except_break c@[index as int] == DELETED,
+            invariant layout(c@, buckets as int), index < buckets, *len == *old(len),
+                *len as int == count(c@, buckets as int, is_full()) + count(c@, buckets as int, is_deleted()),
+                not_before(c@, index as int, is_deleted()), *len as int <= capacity_for(buckets - 1),
+            ensures layout(c@, buckets as int), *len == *old(len), c@[index as int] != DELETED,
+                *len as int == count(c@, buckets as int, is_full()) + count(c@, buckets as int, is_deleted()),
+                not_before(c@, index as int, is_deleted()), *len as int <= capacity_for(buckets - 1),
+            decreases count(c@, buckets as int, is_deleted()),
+        {
+            if pick(unwinds, q) {
+                // `hash` unwinds: the guard runs `Clear::run` with `pending`.
+                let mut at = 0usize;
+                proof { count_bound(c@, buckets as int, is_full()); }
+                let _ = clear_run(c, buckets, len, growth, &mut at, true);
+                return false;
+            }
+            let value = if q < hashes.len() { hashes[q] } else { 0 };
+            q = if q < usize::MAX { q + 1 } else { q };
+            let target = vacant(c, buckets, value);
+            let target = match target {
+                Some(t) => t,
+                None => {
+                    let mut at = 0usize;
+                    proof { count_bound(c@, buckets as int, is_full()); }
+                    let _ = clear_run(c, buckets, len, growth, &mut at, true);
+                    return false;
+                }
+            };
+            let mask = buckets - 1;
+            let start = (value as usize) & mask;
+            let a = index.wrapping_add(buckets).wrapping_sub(start) & mask;
+            let bb = target.wrapping_add(buckets).wrapping_sub(start) & mask;
+            let t = tag(value);
+            if a / 16 == bb / 16 {
+                proof {
+                    set_slot_counts(c@, buckets as int, index as int, t, is_full());
+                    set_slot_counts(c@, buckets as int, index as int, t, is_deleted());
+                }
+                set_control(c, buckets, index, t);
+                break;
+            }
+            let previous = c[target];
+            proof {
+                assert(class(previous));
+                assert(previous == EMPTY || previous == DELETED);
+                assert(target != index) by {
+                    // `a` and `bb` are equal when the slots are.
+                }
+            }
+            proof {
+                set_slot_counts(c@, buckets as int, target as int, t, is_full());
+                set_slot_counts(c@, buckets as int, target as int, t, is_deleted());
+                if previous == DELETED { count_none_contra(c@, buckets as int, target as int); }
+            }
+            let ghost before = c@;
+            set_control(c, buckets, target, t);
+            proof { assert(c@[index as int] == before[index as int]); }
+            if previous == EMPTY {
+                proof {
+                    set_slot_counts(c@, buckets as int, index as int, EMPTY, is_full());
+                    set_slot_counts(c@, buckets as int, index as int, EMPTY, is_deleted());
+                }
+                set_control(c, buckets, index, EMPTY);
+                break;
+            }
+            // Swap: `index` keeps a pending pair; the pending count dropped.
+            proof {
+                assert forall|j: int| 0 <= j < index implies !is_deleted()(#[trigger] c@[j]) by {
+                    if j == target as int { assert(c@[j] == t); } else { assert(c@[j] == before[j] || j == mirror(target as int, buckets as int)); }
+                }
+            }
+        }
+        index = index + 1;
+    }
+    proof {
+        count_none(c@, buckets as int, is_deleted());
+        count_bound(c@, buckets as int, is_full());
+    }
+    *growth = (if buckets - 1 < 8 { buckets - 1 } else { buckets / 8 * 7 }) - *len;
+    true
+}
+
 } // verus!

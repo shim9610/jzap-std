@@ -954,4 +954,205 @@ pub proof fn move_words(root: Option<Tree>, h: nat, len: nat, bits: nat)
 {
 }
 
+// The height of packed construction. `bulk_push` grows a new root only when
+// its whole right border is full; it has no refusal of its own. Between
+// pushes the tree is `packed`: every child left of the border is `full`
+// (every node holds 11 pairs). A full tree of height `h` holds
+// `12^(h+1) - 1` pairs, so a new root of height `h + 1` needs
+// `2^(h+1) < 12^(h+1) <= len + 1 <= 2^bits`, that is `h + 1 < bits`.
+pub open spec fn pow12(n: nat) -> nat decreases n { if n == 0 { 1 } else { 12 * pow12((n - 1) as nat) } }
+pub open spec fn pow2(n: nat) -> nat decreases n { if n == 0 { 1 } else { 2 * pow2((n - 1) as nat) } }
+
+pub open spec fn full(t: Tree, h: nat) -> bool
+    decreases h,
+{
+    t.count == 11 && if h == 0 { t.kids.len() == 0 } else {
+        t.kids.len() == 12 && forall|i: int| 0 <= i < 12 ==> full(#[trigger] t.kids[i], (h - 1) as nat)
+    }
+}
+
+pub open spec fn packed(t: Tree, h: nat) -> bool
+    decreases h,
+{
+    t.count <= 11 && if h == 0 { t.kids.len() == 0 } else {
+        t.kids.len() == t.count + 1
+            && (forall|i: int| 0 <= i < t.count ==> full(#[trigger] t.kids[i], (h - 1) as nat))
+            && packed(t.kids[t.count as int], (h - 1) as nat)
+    }
+}
+
+proof fn kpairs_uniform(s: Seq<Tree>, h: nat, n: nat, v: nat)
+    requires n <= s.len(), forall|i: int| 0 <= i < n ==> pairs(#[trigger] s[i], h) == v,
+    ensures kpairs(s, h, n) == n * v,
+    decreases n,
+{
+    if n > 0 {
+        kpairs_uniform(s, h, (n - 1) as nat, v);
+        assert(kpairs(s, h, n) == kpairs(s, h, (n - 1) as nat) + pairs(s[n - 1], h));
+        assert(pairs(s[n - 1], h) == v);
+        let k = (n - 1) as nat;
+        assert(k * v + v == n * v) by (nonlinear_arith) requires n == k + 1;
+    } else {
+        assert(n * v == 0) by (nonlinear_arith) requires n == 0;
+    }
+}
+
+proof fn full_pairs(t: Tree, h: nat)
+    requires full(t, h),
+    ensures pairs(t, h) + 1 == pow12(h + 1),
+    decreases h,
+{
+    assert(pow12(h + 1) == 12 * pow12(h));
+    pow12_positive(h);
+    if h == 0 {
+        assert(pow12(0) == 1);
+    } else {
+        assert forall|i: int| 0 <= i < 12 implies pairs(#[trigger] t.kids[i], (h - 1) as nat) == pow12(h) - 1 by {
+            full_pairs(t.kids[i], (h - 1) as nat);
+        }
+        let v = (pow12(h) - 1) as nat;
+        kpairs_uniform(t.kids, (h - 1) as nat, 12, v);
+        assert(12 * v + 11 + 1 == 12 * pow12(h)) by (nonlinear_arith) requires v + 1 == pow12(h);
+    }
+}
+
+proof fn pow12_positive(n: nat)
+    ensures pow12(n) >= 1,
+    decreases n,
+{
+    if n > 0 { pow12_positive((n - 1) as nat); }
+}
+
+proof fn pow2_below_pow12(n: nat)
+    requires n >= 1,
+    ensures pow2(n) < pow12(n),
+    decreases n,
+{
+    assert(pow2(n) == 2 * pow2((n - 1) as nat));
+    assert(pow12(n) == 12 * pow12((n - 1) as nat));
+    if n == 1 {
+        assert(pow2(0) == 1 && pow12(0) == 1);
+    } else {
+        pow2_below_pow12((n - 1) as nat);
+    }
+}
+
+proof fn pow2_monotone(a: nat, b: nat)
+    requires a >= b,
+    ensures pow2(a) >= pow2(b),
+    decreases a,
+{
+    if a > b { pow2_monotone((a - 1) as nat, b); }
+}
+
+proof fn full_is_packed(t: Tree, h: nat)
+    requires full(t, h),
+    ensures packed(t, h), loose(t, h),
+    decreases h,
+{
+    if h > 0 {
+        assert forall|i: int| 0 <= i < t.kids.len() implies loose(#[trigger] t.kids[i], (h - 1) as nat) by {
+            full_is_packed(t.kids[i], (h - 1) as nat);
+        }
+        full_is_packed(t.kids[11], (h - 1) as nat);
+    }
+}
+
+proof fn packed_is_loose(t: Tree, h: nat)
+    requires packed(t, h),
+    ensures loose(t, h),
+    decreases h,
+{
+    if h > 0 {
+        assert forall|i: int| 0 <= i < t.kids.len() implies loose(#[trigger] t.kids[i], (h - 1) as nat) by {
+            if i < t.count { full_is_packed(t.kids[i], (h - 1) as nat); }
+            else { packed_is_loose(t.kids[i], (h - 1) as nat); }
+        }
+    }
+}
+
+proof fn pillar_is_packed(h: nat)
+    ensures packed(pillar(h), h),
+    decreases h,
+{
+    if h > 0 {
+        pillar_is_packed((h - 1) as nat);
+        assert(pillar(h).kids[0] == pillar((h - 1) as nat));
+    }
+}
+
+/// A packed tree whose border is full (`push` finds no room) is full.
+proof fn packed_without_room_is_full(t: Tree, h: nat)
+    requires packed(t, h), push(t, h) is None,
+    ensures full(t, h),
+    decreases h,
+{
+    if h > 0 {
+        packed_without_room_is_full(t.kids[t.count as int], (h - 1) as nat);
+        assert forall|i: int| 0 <= i < 12 implies full(#[trigger] t.kids[i], (h - 1) as nat) by {}
+    }
+}
+
+/// `bulk_push` keeps the tree packed.
+pub proof fn push_root_keeps_packed(t: Tree, h: nat)
+    requires packed(t, h),
+    ensures packed(push_root(t, h).0, push_root(t, h).1),
+{
+    push_keeps_packed(t, h);
+    if push(t, h) is None {
+        packed_without_room_is_full(t, h);
+        pillar_is_packed(h);
+        let u = m_insert(Tree { count: 0, kids: seq![t] }, 0, Some(pillar(h)));
+        assert(u.kids =~= seq![t, pillar(h)]);
+    }
+}
+
+proof fn push_keeps_packed(t: Tree, h: nat)
+    requires packed(t, h),
+    ensures match push(t, h) { Some(u) => packed(u, h), None => true },
+    decreases h,
+{
+    if h > 0 {
+        let b = t.kids[t.count as int];
+        push_keeps_packed(b, (h - 1) as nat);
+        match push(b, (h - 1) as nat) {
+            Some(c) => {
+                let u = Tree { count: t.count, kids: t.kids.update(t.count as int, c) };
+                assert forall|i: int| 0 <= i < u.count implies full(#[trigger] u.kids[i], (h - 1) as nat) by {
+                    assert(u.kids[i] == t.kids[i]);
+                }
+            },
+            None => {
+                if t.count < 11 {
+                    packed_without_room_is_full(b, (h - 1) as nat);
+                    pillar_is_packed((h - 1) as nat);
+                    let u = m_insert(t, t.count, Some(pillar((h - 1) as nat)));
+                    assert forall|i: int| 0 <= i < u.count implies full(#[trigger] u.kids[i], (h - 1) as nat) by {
+                        assert(u.kids[i] == t.kids[i]);
+                    }
+                    assert(u.kids[u.count as int] == pillar((h - 1) as nat));
+                }
+            },
+        }
+    }
+}
+
+/// The first pair of packed construction is a packed leaf.
+pub proof fn first_pair_is_packed()
+    ensures packed(m_insert(Tree { count: 0, kids: Seq::empty() }, 0, None), 0),
+{
+}
+
+/// The new root of `bulk_push` stays below `usize::BITS`: `len` is a word
+/// (`len < 2^bits`) and counts the pairs of the full old tree.
+pub proof fn push_root_height_below(t: Tree, h: nat, len: nat, bits: nat)
+    requires packed(t, h), len == pairs(t, h), len < pow2(bits), push(t, h) is None,
+    ensures push_root(t, h).1 < bits,
+{
+    packed_without_room_is_full(t, h);
+    full_pairs(t, h);
+    pow2_below_pow12(h + 1);
+    if h + 1 >= bits { pow2_monotone(h + 1, bits); }
+}
+
 }

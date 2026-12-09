@@ -1606,7 +1606,6 @@ NO_SPLIT_OFF = d('uncovered', 'no split_off model yet')
 CLONE_LABEL = 'identity model; clone faithfulness is projection-only'
 MOVE_LABEL = 'identity model; move faithfulness is projection-only'
 CLONE_NODE = ('src/collections/btree_map/operations.rs', '', 'clone_node')
-NO_PACKED_HEIGHT = d('uncovered', 'no height bound of packed construction yet (the new root of bulk_push has no refusal)')
 INSERT = (('src/collections/btree_map.rs', 'BTreeMap', 'try_insert_at'),
           ('src/collections/btree_map/entry.rs', 'VacantEntry', 'try_insert_with'))
 PLAN = (('src/collections/btree_map.rs', 'BTreeMap', 'plan_insert'),)
@@ -1651,7 +1650,10 @@ BTREE_SITES = {
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.root=Some(n)', 1): mt('m_insert', ['first_pair_words']),
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.len=Checked::new(1)', 1): mt('m_insert', ['first_pair_words']),
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.root=Some(parent)', 1): mt('push_root', ['push_root_words']),
-    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.height=Checked::new(target_height)', 1): NO_PACKED_HEIGHT,
+    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.height=Checked::new(target_height)', 1):
+        mt('push_root', ['push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed'],
+           note='the destination starts empty and only bulk_push writes it before fix_packed_border (pinned callers)',
+           callers=[(BULK, 'BTreeMap', 'try_from_sorted_source'), (BULK, 'BTreeMap', 'try_append')]),
     ('method', BULK, 'BTreeMap', 'bulk_push', 'right.root.take()', 1):
         mt('pillar', ['pillar_words'], note='the pillar map is left without a root and no pair'),
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.len=Checked::new(add(self.len(),1))', 1):
@@ -1701,6 +1703,7 @@ BTREE_BODIES = {
     ('src/collections/btree_map.rs', 'BTreeMap', 'try_insert_at'): '46f9305e22a6e880548c7eeed635af65386c109b13f8a38a3a22549ac1a962de',
     ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'bulk_push'): '977e7fda5c844d5e6474245dedb0ca1aef4bb580a4385a2d820a977f66ed9368',
     ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'pillar_from_pool'): 'af0d3541dbb2edf7f2b04f1aa292c7f2b451df18760c49fd10cf7c08d111d539',
+    ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'try_from_sorted_source'): 'cdbac3eedfc5579e42935122f2d5fc587fa82c82479980742dffc9b493012e5f',
     ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'try_append'): 'c9f028cf6ec6a3693df5c99158bdf2d5a93bd8f6c448439dd549551208c54665',
     ('src/collections/btree_map/entry.rs', 'VacantEntry', 'try_insert_with'): '850b560b01796f735baf746405eb1401d086c3d941ee89468f3c67c297200c57',
     ('src/collections/btree_map/iter.rs', 'BTreeMap', 'into_iter'): '9216584c9b98f13ca8052c1050baecac15c01e407871ee629689b473aa0770b4',
@@ -1721,6 +1724,9 @@ MAP_THEOREM_PINS = {
     'push_root_words': '4206e382c99297c1e39ab50cbef6f25c198fccb8742ff97fecf9ff061e2090db',
     'clone_words': '7bc8fdbefec2ad8925a5fe7b07727d8d36e1e306c7d9a3c45ecc296e794773b2',
     'move_words': '8930ef5619e5455ebf61c42e22c7fe81a3542ebba8eee4c1238580ed09b088e7',
+    'push_root_height_below': '38621fb33e6c362af0e4917da91776c1da0582b4ceeb55b0592e40b9607db285',
+    'push_root_keeps_packed': 'aa6526e123df193c7ec2a9dfcefa9f3fe9cf417a9492e0da083d962bde06a0f5',
+    'first_pair_is_packed': '987e0b1babb67b8e71559725e009c02ba35f32dac47c82851b76a4c6085ca4a2',
 }
 # Pinned signatures of `pinned-signature` sites.
 BTREE_SIGNATURES = {('src/collections/btree_map/node.rs', 'set_len'): 'pub(super)unsafefnset_len<K,V>(node:Link<K,V>,n:usize)'}

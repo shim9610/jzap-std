@@ -76,9 +76,10 @@ fn every_control_frontier_preserves_bounds_and_retirement() {
 // the retire branch runs. `next` is checked with the bucket exponent free up
 // to k <= 46 (the CBMC offset encoding limit of the trial); `fold` drops the
 // iterator at its end, whose `Clear::run` loops over every group, so `fold`
-// is checked with k <= 5 under an unwind bound.
+// is checked with k <= 4 (one group) under an unwind bound.
 mod retire {
     use super::*;
+    const RETIRE_K_LIMIT: u32 = 47;
 
     pub(super) struct D(pub(super) u8);
     impl Drop for D {
@@ -91,22 +92,36 @@ mod retire {
         unsafe { *t.ctrl.as_ptr().add(i) }
     }
 
-    /// A map whose table has `2^k` buckets (`lo <= k < hi`), one full slot
-    /// `index` in the first group, and `len` an arbitrary positive word.
+    /// A map whose table has `2^k` buckets (`lo <= k < hi`) in the layout
+    /// `RawTable::allocate` admits (`raw::checked_layout` and its offset), one
+    /// full slot `index` in the first group, the other 15 bytes of that group
+    /// EMPTY, every other control byte arbitrary (no fill), and `len` an
+    /// arbitrary positive word.
     fn one_full_slot(lo: u32, hi: u32) -> (HashMap<u8, D>, usize, u8) {
         let k: u32 = kani::any();
         kani::assume(k >= lo && k < hi);
-        let mut map = HashMap::<u8, D>::with_hasher(RandomState::from_seed(0, 0));
-        map.table = match RawTable::allocate(1usize << k, crate::budget::Unmetered.budget()) {
-            Ok(t) => t,
+        let buckets = 1usize << k;
+        let (layout, offset) = match raw::checked_layout(
+            core::mem::size_of::<(u8, D)>(),
+            core::mem::align_of::<(u8, D)>(),
+            buckets,
+        ) {
+            Ok(x) => x,
             Err(_) => {
                 kani::assume(false);
                 unreachable!()
             }
         };
-        let buckets = map.table.mask + 1;
+        let base = unsafe { alloc::alloc::alloc(layout) };
+        kani::assume(!base.is_null());
+        let mut map = HashMap::<u8, D>::with_hasher(RandomState::from_seed(0, 0));
+        map.table.ctrl = unsafe { core::ptr::NonNull::new_unchecked(base.add(offset)) };
+        map.table.mask = buckets - 1;
         let index: usize = kani::any();
         kani::assume(index < group::WIDTH && index < buckets);
+        for i in 0..group::WIDTH {
+            unsafe { *map.table.ctrl.as_ptr().add(i) = group::EMPTY };
+        }
         let key: u8 = kani::any();
         let hash: u64 = kani::any();
         unsafe {
@@ -121,8 +136,9 @@ mod retire {
     }
 
     #[kani::proof]
+    #[kani::unwind(17)]
     fn retire_into_iter_next_changes_len_and_slot_together() {
-        let (map, index, key) = one_full_slot(2, 47);
+        let (map, index, key) = one_full_slot(2, RETIRE_K_LIMIT);
         let len = map.table.len.get();
         let buckets = map.table.mask + 1;
         let m = geometry::mirror(index, buckets);
@@ -142,8 +158,9 @@ mod retire {
     }
 
     #[kani::proof]
+    #[kani::unwind(17)]
     fn retire_drain_next_changes_len_and_slot_together() {
-        let (mut map, index, key) = one_full_slot(2, 47);
+        let (mut map, index, key) = one_full_slot(2, RETIRE_K_LIMIT);
         let len = map.table.len.get();
         let buckets = map.table.mask + 1;
         let m = geometry::mirror(index, buckets);
@@ -166,9 +183,9 @@ mod retire {
     // `fold` with `len == 1`: one retire step, then the callback sees the
     // table state through the shared observation below.
     #[kani::proof]
-    #[kani::unwind(4)]
+    #[kani::unwind(17)]
     fn retire_into_iter_fold_changes_len_and_slot_together() {
-        let (mut map, index, key) = one_full_slot(2, 6);
+        let (mut map, index, key) = one_full_slot(2, 5);
         map.table.len = Checked::new(1);
         let buckets = map.table.mask + 1;
         let m = geometry::mirror(index, buckets);

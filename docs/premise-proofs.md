@@ -12401,3 +12401,182 @@ Runs on the merged tree, one at a time:
 | recount | `pinned-handle-induction+trust`: 12 → **21**; `premise-stated-not-proved`: 585 → **576** |
 
 Not run on the merged tree: the full `source_certificate.py`, Loom and Miri.
+
+#### Hash table: the local-plus-model trial (owner decision `dc06a68`), result (2026-12-09)
+
+A trial only. No row moves and no basis name is granted. The only product
+file touched is `src/collections/hash_map/proofs.rs`, which is `#[cfg(kani)]`
+(`mod proofs;` in `hash_map.rs`) and is not built into the product. Runner:
+`scripts/hash_slot_trial.py`. It runs one job at a time under an 11 GiB
+address-space cap, records elapsed time and peak child RSS, and puts logs in
+`target/verification/hash-trial/`.
+
+**Part (1): single-slot writers, actual-Rust Kani 0.68.0 / CBMC 6.11.0.**
+Module `collections::hash_map::proofs::slot_trial`, `(K, V) = (u8, u8)`,
+`buckets = 2^k`. Each harness checks four things:
+
+- the written byte and its mirror;
+- every other control byte `j` (a free index) is unchanged;
+- `Δlen = full(new) − full(old)` and `Δgrowth = empty(new) − empty(old)` (the
+  tombstone count is not a field; its change is that of the `DELETED` class of
+  the same byte);
+- for `insert_at` and `erase`, the slot's pair.
+
+| Harness | Table | Result | Time (incl. build) | Peak RSS | Covers |
+| --- | --- | --- | --- | --- | --- |
+| `trial_set_control_writes_the_byte_and_its_mirror_only` | `RawTable::allocate`, free `k` | pass | 14.0 s | 552 MiB | 4/4: k ≥ 40, k < 4, mirrored byte, unmirrored byte |
+| `trial_insert_at_counts_follow_the_slot_class` | `RawTable::allocate`, free `k`; old byte `EMPTY` or `DELETED` set by `set_control` | pass | 20.8 s | 581 MiB | 4/4: k ≥ 40, k < 4, tombstone reused, empty slot used |
+| `trial_erase_counts_follow_the_slot_class` | the `checked_layout` allocation without the `EMPTY` fill, so every control byte starts arbitrary; old byte full, set by `set_control` | pass | 45.1 s | 640 MiB | 4/4: k ≥ 40, k < 4, tombstone left, empty slot left |
+
+Assumptions of the harnesses (caller facts, not proved here): `index <
+buckets`; for `insert_at` the slot is vacant, and `growth > 0` when it is
+`EMPTY`; for `erase` the slot is full with an initialized pair, `len > 0` and
+`growth < usize::MAX`.
+
+Controls: deliberate product defects in a scratch copy of `raw.rs`. A control
+counts as detected only when Kani names a failed check; an out-of-memory
+result is not a detection.
+
+| Control | Defect | Harness | Result |
+| --- | --- | --- | --- |
+| `set-control-no-mirror` | the mirror byte is not written | `set_control` | detected |
+| `set-control-extra-byte` | one more byte written at `buckets` | `set_control` | detected |
+| `insert-at-growth-on-tombstone` | growth decremented on a reused tombstone too | `insert_at` | detected (also trips the checked subtraction of `wrapping_sub` when growth is 0) |
+| `erase-growth-on-tombstone` | growth incremented when a tombstone is left | `erase` | detected |
+| `erase-len-kept` | `len` not decremented | `erase` | detected |
+
+What was infeasible, or is not covered:
+
+- **`mask` as a full free word.** CBMC encodes a pointer as object bits plus
+  offset bits (16 + 48 by default), so a table of `2^47` or more buckets is
+  past `2^48` bytes and the offset checks fail. That is a limit of the
+  encoding, not of the product: with the default encoding k ≤ 46 passes and
+  k = 47 fails; with `--object-bits 8`, k ≤ 53 passes and the full word still
+  fails. The harnesses use `k ≤ 46` (`TRIAL_K_LIMIT`); tables of `2^47` or
+  more buckets are not covered by part (1).
+- **First `erase` attempt.** It ran on an `allocate`d table with 32 havoc
+  stores and reached 13.6 GB RSS. CBMC ran out of memory, the kernel killed
+  processes, and the session's worker restarted. Rebuilt as above
+  (arbitrary bytes from the allocation, no havoc stores), it runs in 640 MiB.
+  Kani prints `VERIFICATION:- FAILED` for an out-of-memory run too; the
+  runner now classifies that as `oom`.
+- **Iterator per-slot steps.** In `IntoIter::next`/`fold` and
+  `Drain::next`/`fold`, retiring a slot (`set_control(index, EMPTY)` and
+  `len - 1`, when `(K, V)` needs drop) is inline, and the iterators' `table`
+  field is private to `iter.rs`. From `proofs.rs` only the bytes (through a
+  saved `ctrl`) and `Scan::remaining` are observable, not `table.len`. A
+  harness that checks `Δtable.len` needs a `#[cfg(kani)]` child module inside
+  `iter.rs` (a product file, with a machine-code identity check). Not done in
+  this trial. `Scan::fill_group` also loops over groups, so with a free mask
+  the visited slot would have to sit in group 0. `Iter` and `IterMut` steps
+  write no control byte.
+
+**Part (2), draft scope of the Verus model (not built).** The model state is
+the control array `c: Seq<u8>` of length `buckets + 16`, with `buckets = 2^k`
+for every `k`. Its invariant:
+
+- `c[buckets + i] == c[i % buckets]` for `i < 16`;
+- `len == #{i < buckets | full(c[i])}`;
+- `growth == capacity_for(mask) − len − #{i < buckets | c[i] == DELETED}`.
+
+Part (1)'s writers are the model's one-slot update; that step is what the
+trial checked in Rust. Loops to model, each with its postcondition:
+
+| Product loop | Model obligation |
+| --- | --- |
+| `RawTable::find` (`raw.rs` 233/238), `find_insert` (270/276), `vacant` (320) | the triangular probe over `groups` visits every group once (`probe_next` stride); returns a full slot with the tag, or a vacant slot, or none; terminates within `groups` steps |
+| `RawTable::rehash` (397, 414, 420) | phase 1 marks every full byte pending and every other byte `EMPTY`; phase 2 reinserts each pending slot exactly once; at the end `len` is unchanged, there are no tombstones and `growth = capacity_for(mask) − len` |
+| `Clear::run` (468, 477, 487) and the owner drops through it (`Owner::drop`, `Drain::drop`) | every full slot dropped exactly once (also when a drop unwinds: `pending`/`index` frontier); then all bytes `EMPTY`, `len = 0`, `growth = capacity_for(mask)` |
+| `Scan::fill_group` / `fold_indices` (`iter.rs` 27, 57, 63) | visits each full slot of the snapshot exactly once in increasing order; `remaining` counts the unvisited full slots |
+| `ExtractIf::try_next` (`iter.rs` 457), `HashMap::try_retain` (`hash_map.rs` 147) | the scan composed with part (1)'s `erase` step |
+| `HashMap::resize` (`hash_map.rs` 334) | every full source slot moved once into the new table by `insert_at` (part (1)); source scanned once |
+| `HashMap::try_clone` (`hash_map.rs` 520), `try_clone_in` (560), `RawTable::try_clone_copy` | the copy has the same full set and tags; counts equal |
+
+**Part (3), product bodies to pin for the reviewed projection (draft list).**
+`src/collections/hash_map/raw.rs`:
+
+- `RawTable::find`, `find_insert`, `vacant`, `rehash`, `clear`,
+  `try_clone_copy`, `allocate`;
+- `Clear::run` and `Drop for Clear`, `Owner`, `Storage`, `Free`;
+- the part (1) writers `set_control`, `insert_at`, `erase`.
+
+`src/collections/hash_map/geometry.rs`: `mirror`, `probe_next`,
+`checked_sizes`.
+
+`src/collections/hash_map/iter.rs`:
+
+- `Scan::new`, `fill_group`, `take_cached`, `next`, `fold_indices`;
+- `next`/`fold` of `IntoIter` and `Drain`, `Drop for Drain` and `Restore`,
+  `ExtractIf::try_next`.
+
+`src/collections/hash_map.rs`: `try_retain`, `resize`, `try_clone`,
+`try_clone_in`, `Drop for HashMap`.
+
+Under decision 1 of the fourth set of 2026-11-30, a reviewed projection is
+not a proof, and its rows block completion unless the owner decides
+otherwise. Question 6 (`cfg(kani)` loop contracts on these product loops)
+remains the alternative for part (2) that needs no projection.
+
+#### Hash table: the storage pairing I3 (owner decision `73b0d3d`), model text, lemma and controls (2026-12-09)
+
+`tools/memory-proof/hash-map.verus.rs`, after `hash_table`:
+
+- `paired_table(t, mask, live, start, bytes, offset)`. For a live table it
+  says:
+  - the pair layout facts: `is_pow2(align)`, `align > 0`, `size % align == 0`;
+  - `table_allocation(start, bytes, align)`: `start > 0`,
+    `start % table_align(align) == 0` (`table_align` is `max(align, 16)`),
+    `start + bytes <= usize::MAX`;
+  - `ctrl == start + offset`;
+  - the controls are `mask + 17` bytes of size and alignment 1;
+  - the slots are `mask + 1` elements ending at `ctrl`.
+
+  Otherwise (empty) `ctrl` is address 1, the dangling `NonNull<u8>`. The
+  allocator item and the pair-layout facts are trusted, as in
+  `paired_storage`. The predicate is specific to this pairing.
+- `paired_table_valid` (the lemma) derives `hash_table(t, mask)` (`raw_valid`
+  of the slot array and of the `mask + 17` control bytes) from
+  `paired_table(t, mask, true, ...)` and the layout facts that `checked_sizes`
+  ensures (`offset >= size * buckets`, `bytes == offset + buckets + 16`,
+  `bytes <= isize::MAX`, `offset % table_align == 0`), as `paired_raw`
+  derives `raw_valid`. The zero-sized pair is a real allocation (`size = 0`,
+  slots at `ctrl`). Helper lemmas:
+  - `small_pow2_divides_16`: a power of two below 16 divides 16;
+  - `one_is_pow2`;
+  - `multiple_of_multiple`.
+- `hash_paired_table_caller` calls the product `geometry::checked_sizes`. It
+  turns its `offset & (align - 1) == 0` into `offset % align == 0` by bit
+  vector, and proves that every live table paired with the result is a
+  `hash_table`.
+
+Result: the composed model (storage kernel + model + product crate, Verus
+0.2026.11.02, `RUSTUP_TOOLCHAIN=1.95.0`) gives 490 verified, 0 errors.
+
+Controls (`scripts/verify_hash_map.py`, `SOLVER_CONTROLS`, run by
+`--mutations`), each detected with one error inside `paired_table_valid`:
+
+| Control | Change | Refusal |
+| --- | --- | --- |
+| `paired_table_offset_changed` | `ctrl == start + offset + 16` | `hash_table` not established |
+| `paired_table_layout_changed` | `table_allocation(start, offset, ...)` (the allocation without the control span) | `hash_table` not established |
+| `paired_table_dangling_live` | a live table may have `ctrl == 1` | a lemma precondition fails |
+
+Not done, as the decision requires: establishing the pairing at every writer
+of `ctrl` (the three literals, the whole-table moves and swaps). No row moves
+on the pairing alone, and no row is bound to it.
+
+Checks for the trial and the pairing (`src` change since `24cfbb4`: only the
+`#[cfg(kani)]` module `src/collections/hash_map/proofs.rs`):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/hash_slot_trial.py`, each harness alone, then `--controls` | 3/3 pass, 5/5 controls detected (tables above) |
+| composed hash model with the pairing (storage kernel + model + product crate) | 490 verified, 0 errors; 3/3 pairing controls detected |
+| `python3 -m unittest test_verify` (1.95.0) | 118 OK |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS (an earlier run failed `format` on the new harness lines; fixed with `rustfmt`) |
+
+Not run: the full `verify_hash_map.py --mutations` (all of its controls),
+`source_certificate.py`, Miri, the link profiles. The trial's Kani harnesses
+are not in `verify_hash_map.HARNESSES`. That script's existing Kani run uses
+`--object-bits 12`; under it the trial's size limit would move to about
+`k <= 50`, which was not run.

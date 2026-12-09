@@ -834,7 +834,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(tokens, {htr.TOKEN})
         self.assertTrue(all(c['refused'] for c in result['controls']), result['controls'])
         self.assertEqual({c['control'] for c in result['controls']},
-                         {'library-call', 'safety-without-sentence', 'body-changed', 'applied-to-other-function',
+                         {'library-call', 'fn-value-turbofish', 'fn-value-plain', 'safety-without-sentence', 'body-changed', 'applied-to-other-function',
                           'applied-to-other-file', 'applied-to-other-contract'})
         site = dict(file=htr.FILE, context='HashMap < K , V , S , P >', function='get_disjoint_unchecked_mut')
         c = 'hash_physical_duplicates'

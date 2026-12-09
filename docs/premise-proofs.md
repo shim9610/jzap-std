@@ -14696,8 +14696,11 @@ test checks that the key is in neither table.
 - the `# Safety` section of the one `pub unsafe fn` states "Every found value
   must occupy a distinct physical slot.";
 - the whole body (comments and whitespace removed) has its pinned SHA-256;
-- no `get_disjoint_unchecked_mut(` call appears in `src/` outside the
-  definition (test items and comments removed; proof files are scanned too).
+- the identifier `get_disjoint_unchecked_mut` appears in `src/` only in its
+  single definition, whatever follows it (a call, or the function used as a
+  value). Test items and comments are removed; proof files are scanned too.
+  This was tightened after the coordinator's review of `d9c32cb`: a use of
+  the function as a value was not refused before.
 
 `run` returns the token only when `check` passes and every control is
 refused. `premise_status.disposition` calls `hash_trust_row` after
@@ -14707,10 +14710,13 @@ refused. `premise_status.disposition` calls `hash_trust_row` after
 
 Controls, all refused:
 - a library call (in `try_shrink_to_fit`);
+- the function used as a value, with a turbofish
+  (`Self::get_disjoint_unchecked_mut::<K, 0>`) and without one (an
+  `unsafe fn` binding);
 - a `# Safety` section without the sentence;
 - a changed body (`slot(0)`);
 - the basis applied to another function, file or contract.
 
 Results: the 2 rows become `trust-boundary`, so 17 hash rows stay stated
 (13 auto-trait, 4 fold). `test_verify` 130 OK; `verify.sh` quick PASS. No
-product change.
+product change. After the fix: 8 of 8 controls refused, `test_verify` 130 OK.

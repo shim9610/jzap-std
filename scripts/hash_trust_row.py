@@ -14,10 +14,11 @@ taken on trust is only the distinct-slot premise. `check` refuses unless:
 
 1. the `# Safety` section of the one `pub unsafe fn` states SENTENCE;
 2. its whole body (comments and whitespace removed) has the pinned hash;
-3. the product text has no library call of the function: no
-   `get_disjoint_unchecked_mut(` outside its definition in `src/`, with test
-   items and comments removed. Proof files under `src/` are scanned too, which
-   is conservative.
+3. the product text has no library use of the function: the identifier
+   `get_disjoint_unchecked_mut` occurs in `src/` only in its definition,
+   whatever follows it (a call or the function as a value), with test items
+   and comments removed. Proof files under `src/` are scanned too, which is
+   conservative.
 
 `run` returns the token TOKEN only when `check` passes on the source and
 every control is refused. `basis` gives `trust-boundary` only to the listed
@@ -43,7 +44,8 @@ SENTENCE = 'Every found value must occupy a distinct physical slot.'
 SIGNATURE = 'pub unsafe fn get_disjoint_unchecked_mut<'
 BODY_SHA256 = 'e168f88a34117ec88ee70e378a21c0616881b0c72c2600f96f62b80eb94d37c6'
 TOKEN = 'hash-trust-row:' + FILE + '|get_disjoint_unchecked_mut'
-CALL = re.compile(r'\bget_disjoint_unchecked_mut\s*(::\s*<[^>]*>\s*)?\(')
+# Any use of the identifier (a call, or the function as a value), whatever follows it.
+CALL = re.compile(r'\bget_disjoint_unchecked_mut\b')
 
 
 def body_hash(root=ROOT):
@@ -57,14 +59,17 @@ def body_hash(root=ROOT):
 
 def library_calls(root=ROOT):
     import hash_local
-    found = []
+    found, definitions = [], 0
     for path in sorted((Path(root) / 'src').rglob('*.rs')):
         text = hash_local.without_tests(hash_local.strip_comments(path.read_text()))
         for m in CALL.finditer(text):
-            # The definition itself: `fn get_disjoint_unchecked_mut<`.
-            if text[max(0, m.start() - 3):m.start()] == 'fn ':
+            # The single definition: `fn get_disjoint_unchecked_mut` in FILE.
+            if re.search(r'\bfn\s+$', text[max(0, m.start() - 8):m.start()]) and path.relative_to(root) == Path(FILE) \
+                    and definitions == 0:
+                definitions += 1
                 continue
             found.append(str(path.relative_to(root)))
+    assert definitions == 1, ('definition of the public unsafe fn missing', definitions)
     return found
 
 
@@ -95,6 +100,12 @@ CONTROLS = [
     ('library-call', FILE, '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n',
      '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n'
      '        let _ = unsafe { self.get_disjoint_unchecked_mut::<K, 0>([]) };\n'),
+    ('fn-value-turbofish', FILE, '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n',
+     '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n'
+     '        let _f = Self::get_disjoint_unchecked_mut::<K, 0>;\n'),
+    ('fn-value-plain', FILE, '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n',
+     '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n'
+     '        let _f: unsafe fn(&mut Self, [&K; 0]) -> _ = Self::get_disjoint_unchecked_mut;\n'),
     ('safety-without-sentence', FILE, '    /// Every found value must occupy a distinct physical slot.\n',
      '    /// Found values are returned as mutable references.\n'),
     ('body-changed', FILE, '            // SAFETY: caller promises distinct results; map borrow keeps them live.\n'

@@ -12629,3 +12629,15 @@ started again from the beginning.
 The trial moves no row. Not run on the merged tree: `source_certificate.py`,
 Miri, the link profiles, and the Kani mutation controls of
 `verify_hash_map.py` (pending the fix above).
+
+Correction after the coordinator's merge (`4e7942c`): `verify_hash_map.py
+--kani` selected harnesses by the prefix `collections::hash_map::proofs::`,
+so it also ran the three `slot_trial` harnesses. It reported 10 verified
+while it asserts 7, and exited 1. It now runs exactly the seven harnesses of
+`HARNESSES` with `--exact`; the count assertion is unchanged. The trial
+harnesses run only through `hash_slot_trial.py`.
+
+`JZAP_VERUS=... RUSTUP_TOOLCHAIN=1.95.0 python3 scripts/verify_hash_map.py
+--kani --mutations`: exit 0 in 1175 s, `complete=True`. Kani ran 7/7
+harnesses with 0 failures. The summary lists 61 controls, each asserted
+detected by the script; they include the three pairing controls.

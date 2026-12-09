@@ -135,7 +135,9 @@ def main():
  kernel=storage_kernel.kernel();composed=out/'model.composed.rs';composed.write_text(kernel+model.read_text())
  model_check(composed,'phase-model')
  if a.kani:
-  r,log=run('kani',['cargo','kani','--lib','--harness','collections::hash_map::proofs::','--harness','collections::hash_map::iter::scan_proofs::','-Z','unstable-options','--cbmc-args','--object-bits','12'])
+  # Exactly the seven listed harnesses: the owner trial's slot_trial module in
+  # proofs.rs is run by scripts/hash_slot_trial.py only (issue #16, unit 5).
+  r,log=run('kani',['cargo','kani','--lib','--exact',*[x for h in HARNESSES for x in ('--harness',h)],'-Z','unstable-options','--cbmc-args','--object-bits','12'])
   assert r.returncode==0 and 'Complete - 7 successfully verified harnesses, 0 failures, 7 total.' in log,log[-5000:]
  controls=[]
  if a.mutations:

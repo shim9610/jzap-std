@@ -252,6 +252,21 @@ def controls(local_receipt, samples_receipt, map_words):
     mapping = copy.deepcopy(btree_rowmap.MAP)
     mapping[target]['status'] = 'needs-map-word'
     refused('map-word-row-with-an-open-closure', mapping=mapping, map_words=dict(closed=False))
+    # A new product caller of the target's kernel outside the projected bodies (condition 6).
+    import shutil
+    import tempfile
+    kernel = KERNELS[btree_rowmap.MAP[target]['kernels'][0]][0]
+    work = Path(tempfile.mkdtemp(prefix='btree-rowcheck-', dir=ROOT / 'target/verification'))
+    shutil.copytree(ROOT / 'src', work / 'src')
+    path = work / 'src/collections/btree_map.rs'
+    text = path.read_text()
+    anchor = '        self.height = Checked::new(0);\n        if let Some(root) = root {'
+    assert text.count(anchor) == 1, 'control anchor'
+    path.write_text(text.replace(anchor, anchor + '\n            if false { let _ = node::' + kernel + '(root); }'))
+    try:
+        refused('unprojected-caller-of-the-kernel', root=work)
+    finally:
+        shutil.rmtree(work)
     return results
 
 

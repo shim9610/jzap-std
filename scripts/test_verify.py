@@ -3635,4 +3635,17 @@ class BTreeMapWordTests(unittest.TestCase):
                 owner_closure.map_word_report(ROOT, ROOT / 'target/verification/test-map-words')
 
 
+class BTreeRowCheckTests(unittest.TestCase):
+    """Issue #16 unit 3: the per-row checker moves no row and grants nothing without a counting receipt."""
+    def test_without_a_receipt_no_row_would_move(self):
+        import btree_rowcheck
+        result = btree_rowcheck.evaluate(local_receipt=None, samples_receipt=None, map_words=dict(closed=False))
+        self.assertEqual(result['moved'], 0)
+        self.assertEqual(result['would_move']['rows'], 0)
+        self.assertIn('no receipt', result['contracts']['btree_actual_split']['reasons'])
+        sampled = result['contracts']['btree_actual_merge']
+        self.assertEqual(sampled['candidate_basis'], btree_rowcheck.SAMPLED)
+        self.assertTrue(any(label.startswith('sampled; campaign ') for label in sampled['labels']))
+
+
 if __name__=='__main__':unittest.main()

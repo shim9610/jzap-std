@@ -12074,3 +12074,189 @@ Checks after the review fixes (product source unchanged since `b6760af`):
 
 Not run: `scripts/source_certificate.py` (the run that moves the eight rows),
 Kani, Verus, Miri, the link profiles.
+
+#### Owner decisions of 2026-12-09: a `cfg(kani)` function contract on `node.rs`, and the remaining Rc typed transfers
+
+The owner's answer, in the owner's words: "1번2번 승인" (items 1 and 2
+approved).
+
+1. **B-tree, the `edges` function contract (approved).** The
+   cfg(kani)-annotation rule of the owner approval of 2026-11-26 (issue #16,
+   item 2) covers loop invariants. It is extended to one function contract on
+   a product file: the contract of `node::edges` in `src/collections/btree/node.rs`.
+   That contract is three `cfg_attr(kani, ..)` attributes, two `cfg(kani)`
+   helpers and a `cfg(kani)` proof module holding its `proof_for_contract`
+   harness. Conditions:
+   - No visibility change, and no change to any item outside `cfg(kani)`.
+   - The machine-code identity check (`bytecheck.sh` against `72c1872`) must
+     pass after the commit. A product build must be unchanged.
+   - The `proof_for_contract` harness must verify on its own before
+     `stub_verified(node::edges)` is used in a sample.
+   - The merge samples that use it stay samples under the draft basis
+     `model-projection@sampled-kani`. This decision does not confirm that
+     basis's rule text, which is still open.
+   The extension covers this one contract. Another function contract on a
+   product file is a new question.
+
+2. **Rc/Arc, the 8 typed-transfer and Rc macro rows (approved).** The rows
+   are `downcast`, the two `assume_init`, `try_into_array`, `try_default`,
+   `rc_unsize`, `rc_weak_unsize` and `pin_rc_unsize` twice. They may take
+   `pinned-handle-induction+trust`, as the 12 rows of group (a) did under
+   `699434f`, `07fe4e4` and `cffb6b5`. Conditions:
+   - Each row's credit transfer across the type change must be covered by a
+     listed harness or pin of the composition: the conversion harnesses of
+     `credit_converting_constructors_start_with_one_strong_credit` and the
+     question-B pins of the casts.
+   - A row that is not covered stays stated and is reported.
+   - The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
+     twice) are not in this decision: the Arc counter rows stay stated.
+
+#### Owner decision of 2026-12-09: the B-tree rule text (second version)
+
+The owner's answer, in the owner's words: "이름은 알아서 적당히 정해야할 사항
+5개는 권장대로 하면 될거같믄데" (choose suitable names; the five items as
+recommended). Recorded as follows, against the second draft version on
+`claude/i16-btree` at `80aa26b`:
+
+- **Names.** The draft names are kept. `local-induction@projection` is for
+  rows whose kernels are all covered exhaustively by Kani.
+  `model-projection@sampled-kani` is for rows whose function calls an
+  internal-children merge or steal. Neither name is merged into the other or
+  into any existing basis.
+- **Item 1 (conditions).** As drafted: condition 1 admits the pinned
+  exhaustive case split with its missing-case control, and every harness has
+  at least one satisfied cover. Condition 8 (samples) holds for
+  `model-projection@sampled-kani` only, and samples never count toward
+  condition 1. Condition 3 also pins the case predicate.
+- **Item 2 (completion).** Rows of both bases are reported under their own
+  names and counts and do not block completion. In the certificate summary,
+  each `model-projection@sampled-kani` row is flagged "sampled" and printed
+  with the campaign status (`not run`, `partial n of 3,388`, or
+  `complete on <digest>`). The campaign itself runs only on a separate
+  explicit owner go-ahead.
+- **Item 3 (instantiation).** `K = V = ()` suffices for these rows. The
+  existing `u8` kernel harnesses cover the moves of sized pairs. The
+  instantiation is printed with each row.
+- **Item 4 (level loops).** Each level loop is covered by three parts, each
+  listed with the row: the kernels its body calls, the existing Verus
+  maintained caller of one iteration with its whole-body pin, and the
+  caller's premises at every iteration as a model theorem. The loop body is
+  on the projection side.
+- **Item 5 (map words).** An owner closure of `BTreeMap` over `root`,
+  `height` and `len`, built in the existing closure mechanism.
+- **Item 7 (distinct children).** "The children `0..=count` of an internal
+  node are pairwise distinct" joins the node-local condition. It is an
+  executable predicate in the statement file, asserted by every harness, with
+  no product change.
+
+Still required before any row moves, as the draft states:
+- the mapping of each of the 221 rows to its kernels, maintained callers and
+  model theorem;
+- items 5 and 7 built and verified;
+- the checker extended to grant the basis per row, with its controls.
+
+No row has moved.
+
+#### Owner decision of 2026-12-09: the storage pairing of a hash table (unit 5, question 2)
+
+The owner's answer, in the owner's words: "승인" (approved).
+
+Rule B pairs an owner's pointer with `layout::array::<T>(cap)`, or with the
+dangling pointer when `cap == 0` or `T` is zero-sized. It is extended by the
+pairing I3 of a hash table:
+
+- For a nonempty table, `ctrl - offset` is the start of one live allocation of
+  exactly `checked_layout(size_of::<(K, V)>(), align_of::<(K, V)>(), buckets)`.
+  Here `offset` is the second result of that call and `buckets = mask + 1`.
+- For an empty table, `ctrl` is dangling and never read.
+
+Conditions:
+
+- I3 gets its own model text (a `paired_table` predicate) and a lemma. The
+  lemma derives `hash_table(t, mask)` (`raw_valid` of the slot array and of
+  the `mask + 17` control bytes) from the allocator item, as `paired_storage`
+  derives `raw_valid`.
+- The extension covers this pairing only, with the zero-sized pair case
+  included as a real allocation. It is not a general rule for other layouts.
+- Controls: a changed offset, a changed layout and a dangling `ctrl` of a
+  nonempty table must each be refused.
+- The pairing has to be established at every writer of `ctrl` (the three
+  literals, the whole-table moves and swaps). Until an approved closure does
+  that, no row moves on the pairing alone.
+
+Questions 1 (fixed bucket counts) and 6 (the every-word shape closure) are
+still open.
+
+#### Correction: item 2 of the B-tree rule text is under owner re-review (2026-12-09)
+
+The coordinator put item 2 to the owner as the session's proposal ("rows of
+both bases do not block completion, as with the other named bases"). That
+framing omitted a recorded owner decision: the fourth set of 2026-11-30,
+decision 1. It says that a row which relies on anything built here that is
+not proved (such as a projection) blocks completion, and that there is no
+separate non-blocking class for it. Both B-tree bases rely on a reviewed
+projection (condition 4), and `model-projection@sampled-kani` also relies on
+samples.
+
+Until the owner decides again with this fact stated:
+- item 2 of the subsection above has no effect;
+- the rows of both bases block completion;
+- the certificate implements no non-blocking effect for them.
+The names and items 1, 3, 4, 5 and 7 stand.
+
+#### Owner decision of 2026-12-09: B-tree item 2, a temporary non-blocking exception
+
+The owner was told the omitted fact: the fourth set of 2026-11-30, decision 1,
+makes a row that relies on an unproved projection block completion. The
+owner's answer, in the owner's words: "비트리는 일단 안막고 투영으로 유지해봐
+추후엔 막겠지만 지금 내쪽 리뷰가 한계점임 다른거 부터 잘 보는게 맞아보임"
+(for now, don't block the B-tree rows and keep them on the projection; they
+will block later, but my review is at its limit right now, and it seems right
+to look at the other units properly first).
+
+Recorded as follows:
+
+- **Scope.** Rows of `local-induction@projection` and
+  `model-projection@sampled-kani` do not block completion for now. This is a
+  temporary exception to decision 1 of the fourth set, for these two B-tree
+  bases only. Decision 1 stands for every other basis.
+- **Certificate labels.** The certificate prints every such row with
+  "temporary non-blocking exception (owner, 2026-12-09); relies on a reviewed
+  projection". A `model-projection@sampled-kani` row also gets "sampled" and
+  the campaign status.
+- **Summary.** The certificate summary prints the number of rows under the
+  exception separately. They are not folded into any proved count.
+- **End of the exception.** The owner has said these rows will block
+  completion later. The exception ends when the owner says so, and the
+  coordinator raises it again when the other units are settled.
+
+This supersedes the correction subsection above. Item 2 now has the effect
+stated here.
+
+#### Owner decision of 2026-12-09: hash table, a trial of the local-plus-model direction (replaces question 1)
+
+The owner proposed a direction: prove small cases with Kani, then extend them
+to every size with Verus. The coordinator explained what each part would be:
+
+| Part | Tool | Status of the evidence |
+| --- | --- | --- |
+| (1) Writers that change one slot and its mirror (`insert_at`, `erase`, `set_control`, the per-slot steps of the iterators) | actual-Rust Kani with `mask` a free word | a solver proof, if it is feasible: the change of `len`, `growth` and the tombstone count is determined by the old and new byte of the one slot, so the whole control array is not needed. Not yet tried |
+| (2) Loops over the whole table (`rehash`, `resize`, `Clear::run`, `try_clone`, the probe and scan loops) | a Verus model of the control array at every size | a model proof |
+| (3) Connection of (2) to the product loops | reviewed projection with pinned source text, as in the B-tree bases | not a proof; under decision 1 of the fourth set of 2026-11-30 such rows block completion unless the owner decides otherwise |
+
+Product-source Verus is not available for `RawTable`, because it holds a
+`NonNull`. Question 6 (`cfg(kani)` loop contracts on the product loops) stays
+as the alternative for part (2) that needs no projection.
+
+The owner's answer, in the owner's words: "한번 테스트해보자이방향으로"
+(let's test it in this direction). Question 1 (fixed bucket counts) is not
+taken. The hash unit is asked for a trial only:
+
+1. Try part (1) with `mask` a free word on the real product functions. Use
+   the existing approved bases and mechanisms only: no product change, and
+   harnesses only under `cfg(kani)`. Report time, memory, covers and
+   controls.
+2. Draft the scope of the Verus model for part (2) and the list of pinned
+   product bodies for part (3). Don't build the full model.
+3. Report and stop. No row moves, and no new basis name is granted, until the
+   owner decides on the trial result.

@@ -50,7 +50,7 @@ OUT = ROOT / 'target/verification/btree-local'
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
     FACTS: '972b5addbeeb049233024dcdac1577a85238922a06a9aeb20aa45eb5eeffdb79',
-    HARNESSES: '2835ab155f748f1a7b6774c0f0a163848072304afadeed61572f613da3040200',
+    HARNESSES: '9fc7c8cc1a2a3cd91ca7f710009dbe5ba1fa5949f3b3783115a4e6f711451a8a',
     MODEL: '02016195895b2314ed8145914f9892a19c19af8e2c4ff22435ae6d691ba7426f',
 }
 
@@ -142,6 +142,12 @@ SAMPLES = {
     'sample_steal_right_internal_full_into_empty': (2, 0, 0, 11),
     'sample_steal_right_internal_last_pair': (2, 10, 10, 1),
 }
+# Samples that replace `node::edges` by its verified contract (owner decision of
+# 2026-12-09, item 1). Its `proof_for_contract` harness must verify first, on
+# its own; then these samples run with the default solver.
+CONTRACT_HARNESS = 'collections::btree_map::node::contract_proofs::edges_meets_its_contract'
+CONTRACT_SAMPLES = {'sample_merge_internal_first_separator_empty_left', 'sample_merge_internal_last_separator_empty_right',
+                    'sample_merge_internal_deletion_underflow'}
 STEP = {0: 'merge_step(height,{1},{2},{3})', 1: 'steal_step(height,true,{1},{2},{3})', 2: 'steal_step(height,false,{1},{2},{3})'}
 # The case range: the compacted body of `case_admitted` in the statement file,
 # and its Python reading, which scripts/btree_campaign.py enumerates.
@@ -234,7 +240,11 @@ def check(root=ROOT, pins=None, statements=None):
     assert (root / FACTS).resolve() == (root / MODEL).parent.joinpath('../../' + FACTS).resolve()
     facts = strip(texts[FACTS])
     harnesses = texts[HARNESSES]
-    assert 'kani::any_where' not in harnesses and 'kani::stub' not in harnesses, 'harness file narrows or stubs'
+    # The only stub admitted is the verified contract of `edges` on the merge
+    # samples (owner decision of 2026-12-09, item 1); any other refuses.
+    assert 'kani::any_where' not in harnesses, 'harness file narrows its inputs'
+    assert harnesses.count('kani::stub') == harnesses.count('#[kani::stub_verified(node::edges)]') == len(CONTRACT_SAMPLES), \
+        'harness file stubs something other than the verified edges contract of the merge samples'
     seen = 0
     for helper, expected in HELPER_ASSUMES.items():
         body = strip(item(harnesses, 'fn ' + helper + '('))
@@ -281,6 +291,9 @@ def check(root=ROOT, pins=None, statements=None):
         body = strip(item(harnesses, 'fn ' + name + '('))
         expected = 'letheight:usize=kani::any();kani::assume(height>0);' + STEP[kind].format(kind, index, left, right) + ';'
         assert body.endswith('(){' + expected + '}'), ('sample body changed', name, body)
+        head = strip(harnesses[:harnesses.index('fn ' + name + '(')])[-80:]
+        stubbed = head.endswith('#[kani::stub_verified(node::edges)]')
+        assert stubbed == (name in CONTRACT_SAMPLES), ('sample contract stub changed', name)
         seen += 1
     assert strip(item(texts[FACTS], 'pub fn case_admitted(')).endswith('{' + CASE_RANGE + '}'), 'case range changed'
     assert CAMPAIGN in strip(harnesses), 'campaign harness changed'
@@ -363,6 +376,17 @@ def text_controls(root=ROOT):
         edit(work / 'src/collections/btree_map.rs', 'let mid = node::splitpoint(cur.index());', 'let mid = node::splitpoint(cur.height());')
         return PINS, STATEMENTS
     refused('projected-body-changed', projected_changed)
+    def other_stub(work):
+        edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
+             '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
+        return repin(work), STATEMENTS
+    refused('sample-stubs-another-function', other_stub)
+
+    def stub_on_a_steal(work):
+        edit(work / HARNESSES, '#[kani::unwind(14)]\nfn sample_steal_left_internal_last_pair',
+             '#[kani::unwind(14)]\n#[kani::stub_verified(node::edges)]\nfn sample_steal_left_internal_last_pair')
+        return repin(work), STATEMENTS
+    refused('contract-stub-on-an-unlisted-sample', stub_on_a_steal)
     assert all(row['refused'] for row in results), results
     return results
 
@@ -410,12 +434,27 @@ def run_open(out=OUT):
 
 
 def run_samples(out=OUT):
-    """Each sample alone, with Kissat. A pass is evidence for that fixed case only."""
+    """The contract proof first, alone; then each sample alone. A pass is evidence for that fixed case only."""
     out.mkdir(parents=True, exist_ok=True)
     rows = []
+    command = ['cargo', 'kani', '--lib', '--exact', '--harness', CONTRACT_HARNESS, '-Z', 'unstable-options',
+               '-Z', 'function-contracts', '--cbmc-args', '--object-bits', '10']
+    code, log, seconds, peak = measured(command, out / 'edges-contract.kani.log')
+    contract = (code == 0 and 'VERIFICATION:- SUCCESSFUL' in log
+                and 'Complete - 1 successfully verified harnesses, 0 failures, 1 total.' in log)
+    rows.append(dict(sample='edges-contract', case=None, passed=bool(contract), seconds=seconds, peak_child_rss_mb=peak,
+                     covers=[], outcome='pass' if contract else 'fail'))
     for name, case in SAMPLES.items():
         command = kani_command(ROOT / 'Cargo.toml', name)
-        command[command.index('--cbmc-args'):command.index('--cbmc-args')] = ['--solver', 'kissat']
+        at = command.index('--cbmc-args')
+        if name in CONTRACT_SAMPLES:
+            if not contract:
+                rows.append(dict(sample=name, case=case, passed=False, seconds=0, peak_child_rss_mb=0, covers=[],
+                                 outcome='not run: the contract proof did not verify'))
+                continue
+            command[at:at] = ['-Z', 'function-contracts', '-Z', 'stubbing']
+        else:
+            command[at:at] = ['--solver', 'kissat']
         code, log, seconds, peak = measured(command, out / (name + '.kani.log'))
         covers = re.findall(r'(\d+) of (\d+) cover properties satisfied', log)
         passed = (code == 0 and 'VERIFICATION:- SUCCESSFUL' in log

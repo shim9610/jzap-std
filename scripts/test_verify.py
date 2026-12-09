@@ -3281,7 +3281,7 @@ class BTreeLocalTests(unittest.TestCase):
         self.assertEqual([row['name'] for row in controls],
                          ['statement-file-changed', 'harness-assertion-dropped', 'harness-assumption-added',
                           'model-hypothesis-widened', 'model-reads-another-statement-file', 'product-kernel-changed',
-                          'projected-body-changed'])
+                          'projected-body-changed', 'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
     def test_a_statement_without_its_refinement_lemma_is_refused(self):

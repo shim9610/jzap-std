@@ -20,9 +20,12 @@ def is_btree(file):
     return file in FILES or file in SET_FILES
 # Reviewed packed-prefix construction and native-word borrowed edges. Node
 # partitions/owning cursors stay unchanged; actual Kani and memory runs are separate.
+# node.rs reviewed again on 2026-12-09 (issue #16 unit 3, owner decision of
+# 2026-12-09 item 1): only cfg(kani) items and cfg_attr(kani, ..) attributes
+# were added (the contract of `edges`); the unsafe-site inventory is unchanged.
 # LookupStep accepts borrowed unsized keys and values. Its variants and the
 # existing sized view traversal are unchanged.
-REVIEWED_PHASES={'src/collections/btree_map.rs': 'b88589aebef34ff145101f5bf17111a35a4c862e524b7d311257a4128fd2300b', 'src/collections/btree_map/node.rs': '00931c36969b32acbd4aedcd3b449230880fd09bd9b851ef7e5b0f0e782f2f55', 'src/collections/btree_map/iter.rs': 'f14e9d2e55d88be46385f1b5bf37794bb7a1ba238f17ed23cd3ff478646e06b3', 'src/collections/btree_map/entry.rs': '209eba61d9c18c9f07d61b9b85eb7e725294c8f0cc172cf0955b699e2493d1be', 'src/collections/btree_map/operations.rs': 'c13a4094b92833cb3a1787d80b4a92229e6136171d72f3ceba7dbd64cf6f5405', 'src/collections/btree_map/bulk.rs': '57e315a6b3f83065171f6f7fd10c51b1caf417de5971207f5a866e4f76a55669', 'src/collections/btree_map/view.rs': '03fb715588e36271f3b5e9ce3ce0afe6a53bbbfbd604ee82c072f9b57316f981'}
+REVIEWED_PHASES={'src/collections/btree_map.rs': 'b88589aebef34ff145101f5bf17111a35a4c862e524b7d311257a4128fd2300b', 'src/collections/btree_map/node.rs': '82f17e240cb47e8da4a0522d3ed044c7ee962500ca8c27800f7966fc91979285', 'src/collections/btree_map/iter.rs': 'f14e9d2e55d88be46385f1b5bf37794bb7a1ba238f17ed23cd3ff478646e06b3', 'src/collections/btree_map/entry.rs': '209eba61d9c18c9f07d61b9b85eb7e725294c8f0cc172cf0955b699e2493d1be', 'src/collections/btree_map/operations.rs': 'c13a4094b92833cb3a1787d80b4a92229e6136171d72f3ceba7dbd64cf6f5405', 'src/collections/btree_map/bulk.rs': '57e315a6b3f83065171f6f7fd10c51b1caf417de5971207f5a866e4f76a55669', 'src/collections/btree_map/view.rs': '03fb715588e36271f3b5e9ce3ce0afe6a53bbbfbd604ee82c072f9b57316f981'}
 def kernel_envelopes(root):
     source=(root/'src/collections/btree_map/node.rs').read_text()
     compact=lambda s:re.sub(r'\s+','',re.sub(r'//[^\n]*','',s))

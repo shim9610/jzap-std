@@ -491,11 +491,16 @@ fn steal_step(height: usize, from_left: bool, index: usize, left_count: usize, r
 // unit 3 item 2): fixed boundary cases of the real kernels at a free height
 // above zero. They are samples, not a proof over the case range; the
 // exhaustive campaign is `scripts/btree_campaign.py`.
+// The merge samples replace `node::edges` by its contract, verified against the
+// real body by `node::contract_proofs::edges_meets_its_contract` (owner
+// decision of 2026-12-09, item 1); with the real copy they run out of memory
+// on a 15 GB machine.
 
 /// Merge at the first separator, the left child empty and the right child at
 /// the largest occupancy that fits.
 #[kani::proof]
 #[kani::unwind(14)]
+#[kani::stub_verified(node::edges)]
 fn sample_merge_internal_first_separator_empty_left() {
     let height: usize = kani::any();
     kani::assume(height > 0);
@@ -505,6 +510,7 @@ fn sample_merge_internal_first_separator_empty_left() {
 /// Merge at the last separator, the mirror image.
 #[kani::proof]
 #[kani::unwind(14)]
+#[kani::stub_verified(node::edges)]
 fn sample_merge_internal_last_separator_empty_right() {
     let height: usize = kani::any();
     kani::assume(height > 0);
@@ -515,6 +521,7 @@ fn sample_merge_internal_last_separator_empty_right() {
 /// deletion produces (4 + 5 + 1 = 10 pairs).
 #[kani::proof]
 #[kani::unwind(14)]
+#[kani::stub_verified(node::edges)]
 fn sample_merge_internal_deletion_underflow() {
     let height: usize = kani::any();
     kani::assume(height > 0);

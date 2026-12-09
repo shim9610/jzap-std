@@ -12375,3 +12375,51 @@ Under decision 1 of the fourth set of 2026-11-30, a reviewed projection is
 not a proof, and its rows block completion unless the owner decides
 otherwise. Question 6 (`cfg(kani)` loop contracts on these product loops)
 remains the alternative for part (2) that needs no projection.
+
+#### Hash table: the storage pairing I3 (owner decision `73b0d3d`), model text, lemma and controls (2026-12-09)
+
+`tools/memory-proof/hash-map.verus.rs`, after `hash_table`:
+
+- `paired_table(t, mask, live, start, bytes, offset)`. For a live table it
+  says:
+  - the pair layout facts: `is_pow2(align)`, `align > 0`, `size % align == 0`;
+  - `table_allocation(start, bytes, align)`: `start > 0`,
+    `start % table_align(align) == 0` (`table_align` is `max(align, 16)`),
+    `start + bytes <= usize::MAX`;
+  - `ctrl == start + offset`;
+  - the controls are `mask + 17` bytes of size and alignment 1;
+  - the slots are `mask + 1` elements ending at `ctrl`.
+
+  Otherwise (empty) `ctrl` is address 1, the dangling `NonNull<u8>`. The
+  allocator item and the pair-layout facts are trusted, as in
+  `paired_storage`. The predicate is specific to this pairing.
+- `paired_table_valid` (the lemma) derives `hash_table(t, mask)` (`raw_valid`
+  of the slot array and of the `mask + 17` control bytes) from
+  `paired_table(t, mask, true, ...)` and the layout facts that `checked_sizes`
+  ensures (`offset >= size * buckets`, `bytes == offset + buckets + 16`,
+  `bytes <= isize::MAX`, `offset % table_align == 0`), as `paired_raw`
+  derives `raw_valid`. The zero-sized pair is a real allocation (`size = 0`,
+  slots at `ctrl`). Helper lemmas:
+  - `small_pow2_divides_16`: a power of two below 16 divides 16;
+  - `one_is_pow2`;
+  - `multiple_of_multiple`.
+- `hash_paired_table_caller` calls the product `geometry::checked_sizes`. It
+  turns its `offset & (align - 1) == 0` into `offset % align == 0` by bit
+  vector, and proves that every live table paired with the result is a
+  `hash_table`.
+
+Result: the composed model (storage kernel + model + product crate, Verus
+0.2026.11.02, `RUSTUP_TOOLCHAIN=1.95.0`) gives 490 verified, 0 errors.
+
+Controls (`scripts/verify_hash_map.py`, `SOLVER_CONTROLS`, run by
+`--mutations`), each detected with one error inside `paired_table_valid`:
+
+| Control | Change | Refusal |
+| --- | --- | --- |
+| `paired_table_offset_changed` | `ctrl == start + offset + 16` | `hash_table` not established |
+| `paired_table_layout_changed` | `table_allocation(start, offset, ...)` (the allocation without the control span) | `hash_table` not established |
+| `paired_table_dangling_live` | a live table may have `ctrl == 1` | a lemma precondition fails |
+
+Not done, as the decision requires: establishing the pairing at every writer
+of `ctrl` (the three literals, the whole-table moves and swaps). No row moves
+on the pairing alone, and no row is bound to it.

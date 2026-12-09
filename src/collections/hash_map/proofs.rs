@@ -300,7 +300,11 @@ mod slot_trial {
         let (len, growth, before) = (t.len.get(), t.growth.get(), byte(&t, j));
         unsafe { t.set_control(index, value) };
         assert!(m < buckets + group::WIDTH);
-        assert!(if index >= group::WIDTH { m == index } else { m >= group::WIDTH });
+        assert!(if index >= group::WIDTH {
+            m == index
+        } else {
+            m >= group::WIDTH
+        });
         assert_eq!(byte(&t, index), value);
         assert_eq!(byte(&t, m), value);
         if j != index && j != m {
@@ -334,7 +338,10 @@ mod slot_trial {
         assert_eq!(new, raw::tag(hash));
         assert_eq!(byte(&t, m), new);
         assert_eq!(t.len.get() as i128 - len as i128, full(new) - full(old));
-        assert_eq!(t.growth.get() as i128 - growth as i128, empty(new) - empty(old));
+        assert_eq!(
+            t.growth.get() as i128 - growth as i128,
+            empty(new) - empty(old)
+        );
         if j != index && j != m {
             assert_eq!(byte(&t, j), before);
         }
@@ -369,7 +376,10 @@ mod slot_trial {
         assert!(new == group::EMPTY || new == group::DELETED);
         assert_eq!(byte(&t, m), new);
         assert_eq!(t.len.get() as i128 - len as i128, full(new) - full(old));
-        assert_eq!(t.growth.get() as i128 - growth as i128, empty(new) - empty(old));
+        assert_eq!(
+            t.growth.get() as i128 - growth as i128,
+            empty(new) - empty(old)
+        );
         if j != index && j != m {
             assert_eq!(byte(&t, j), before);
         }

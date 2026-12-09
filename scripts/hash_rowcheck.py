@@ -58,20 +58,18 @@ T = 'trial_'
 RT = 'retire_'
 # contract -> dict(model=[...], kani={function: [harnesses]} or [], stays=reason or None)
 CONTRACTS = {
-    'hash_allocate_caller': dict(model=['hash_allocate_pairing_caller'], kani=[],
-                                 stays='the bucket count comes from raw::buckets_for, which is neither pinned nor modelled'),
-    'hash_allocation_caller': dict(model=['hash_allocate_pairing_caller', 'paired_table_valid'], kani=[]),
+    'hash_allocate_caller': dict(model=['hash_allocate_pairing_caller', 'buckets_for', 'allocated_shape'], kani=[]),
+    'hash_allocation_caller': dict(model=['hash_allocate_pairing_caller', 'paired_table_valid', 'allocated_shape'], kani=[]),
     'hash_auto_trait_owner': dict(model=[], kani=[],
                                   stays='auto-trait rows need the owner condition (O); the hash types have no owner closure'),
     'hash_clear_run_caller': dict(model=['clear_run', 'set_control'], kani=[]),
     'hash_clone_caller': dict(model=['try_clone'], kani=[]),
-    'hash_erase_caller': dict(model=['erase_keeps_table', 'try_retain', 'extract_if_next'],
+    'hash_erase_caller': dict(model=['erase_keeps_table', 'try_retain', 'extract_if_next', 'lookup'],
                               kani=['trial_erase_counts_follow_the_slot_class']),
     'hash_find_insert_caller': dict(model=['find_insert'], kani=[]),
-    'hash_insert_at_caller': dict(model=['insert_keeps_table', 'insert_one'],
+    'hash_insert_at_caller': dict(model=['insert_keeps_table', 'insert_one', 'prepare_insert_at', 'insert_vacant_at'],
                                   kani=['trial_insert_at_counts_follow_the_slot_class']),
-    'hash_physical_duplicates': dict(model=[], kani=[],
-                                     stays='the duplicate-index check of get_disjoint_mut is not modelled'),
+    'hash_physical_duplicates': dict(model=['disjoint_check', 'lookup'], kani=[]),
     'hash_probe_caller': dict(model=['read_group', 'read_vacant', 'first', 'find', 'vacant', 'wrap_lane'], kani=[]),
     'hash_rehash_pending': dict(model=['rehash'], kani=[]),
     'hash_reset_caller': dict(model=['clear_run'], kani=[]),
@@ -84,11 +82,14 @@ CONTRACTS = {
         ('Clear', 'run'): ['trial_set_control_writes_the_byte_and_its_mirror_only'],
     }),
     'hash_scan_caller': dict(model=['fill_group', 'scan_next', 'fold_indices'], kani=[]),
-    'hash_set_control_caller': dict(model=['set_control', 'set_slot_counts'],
+    'hash_set_control_caller': dict(model=['set_control', 'set_slot_counts', 'prepare_insert_at'],
                                     kani=['trial_set_control_writes_the_byte_and_its_mirror_only']),
-    'hash_slot_caller': dict(model=['scan_next', 'find', 'find_insert', 'try_retain', 'extract_if_next'], kani=[]),
+    'hash_slot_caller': dict(model=['scan_next', 'find', 'find_insert', 'try_retain', 'extract_if_next', 'lookup',
+                                    'occupied', 'iter_next', 'iter_fold', 'insert_vacant_at'], kani=[]),
+    # replace_key writes the key field only (no control byte, len or growth);
+    # its index is the occupied answer of find_insert.
     'kani:collections::hash_map::proofs::hash_set_replace_preserves_slot_class_length_and_credit':
-        dict(model=[], kani=[], stays='replace_key keeps the control bytes; it is not modelled or pinned'),
+        dict(model=['occupied'], kani=[]),
 }
 # Kani bounds of the harnesses, printed with each row.
 BOUNDS = {
@@ -109,12 +110,22 @@ def pinned_functions():
     return out
 
 
+# Rows that stay whatever the receipts: their premise is a promise of the
+# caller of a public unsafe fn, which this basis does not cover.
+FUNCTION_STAYS = {
+    ('src/collections/hash_map.rs', 'HashMap', 'get_disjoint_unchecked_mut'):
+        'the distinct-slot premise is the safety promise of the caller of the public unsafe get_disjoint_unchecked_mut',
+}
 # Owners of pinned bodies whose anchor is not an impl header.
 OWNERS = {
     ('src/collections/hash_map.rs', 'try_retain'): 'HashMap',
     ('src/collections/hash_map.rs', 'resize'): 'HashMap',
     ('src/collections/hash_map.rs', 'try_clone'): 'HashMap',
     ('src/collections/hash_map.rs', 'try_clone_in'): 'HashMap',
+    **{('src/collections/hash_map.rs', f): 'HashMap' for f in (
+        'find', 'get', 'get_key_value', 'get_mut', 'remove_entry', 'try_get_disjoint_mut', 'get_disjoint_unchecked_mut',
+        'try_replace_key', 'try_reserve', 'try_shrink_to', 'try_with_capacity_and_hasher_in', 'prepare_insert',
+        'prepare_insert_at', 'insert_vacant', 'insert_vacant_at', 'try_insert', 'entry')},
     ('src/collections/hash_map/iter.rs', 'try_next'): 'ExtractIf',
 }
 
@@ -140,6 +151,8 @@ def receipts(root=ROOT):
 def receipt_reasons(r):
     reasons, passed = [], set()
     local, trial, hm = r['local'], r['trial'], r['hash_map']
+    if not local or 'callers' not in local:
+        reasons.append('the hash_local.py receipt has no caller check (step 6)')
     if not local or not local.get('verus', {}).get('success'):
         reasons.append('no passing hash_local.py --verus receipt')
     if not local or not local.get('model_controls') or not all(c['detected'] for c in local['model_controls']):
@@ -164,6 +177,7 @@ def evaluate(root=ROOT, rows=None, rcpt=None, contracts=None, pinned=None, limit
     try:
         hash_local.check_projection(root)
         hash_local.check_writers(root)
+        hash_local.check_callers(root)
     except AssertionError as e:
         common.append('projection or writer check fails on the current source: ' + str(e.args[0][0] if e.args else e))
     pinned = pinned_functions() if pinned is None else pinned
@@ -184,6 +198,8 @@ def evaluate(root=ROOT, rows=None, rcpt=None, contracts=None, pinned=None, limit
         reasons = list(common)
         if (file, owner, function) in limited:
             reasons.append(limited[(file, owner, function)])
+        if (file, owner, function) in FUNCTION_STAYS:
+            reasons.append(FUNCTION_STAYS[(file, owner, function)])
         entry = contracts.get(contract)
         harnesses = []
         if entry is None:
@@ -249,6 +265,11 @@ def controls(rcpt):
     bad['hash_map']['status'] = 'fail'
     r = evaluate(rcpt=bad)
     rows.append(dict(name='i3-receipt-failed', detected=count(r) == 0 and len(moving) > 0))
+    # 6b. A hash_local receipt without the step-6 caller check.
+    bad = copy.deepcopy(rcpt)
+    bad['local'].pop('callers', None)
+    r = evaluate(rcpt=bad)
+    rows.append(dict(name='caller-check-missing', detected=count(r) == 0 and len(moving) > 0))
     # 6. The limit of d2be10c dropped: the fold rows would then move.
     r = evaluate(rcpt=rcpt, limited={})
     rows.append(dict(name='fold-limit-dropped', detected=count(r) > len(moving)))

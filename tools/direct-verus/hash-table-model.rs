@@ -1231,7 +1231,8 @@ fn try_clone(src: &Vec<u8>, buckets: usize, len: usize, growth: usize) -> (out: 
 /// is never written).
 fn resize(src: &Vec<u8>, buckets: usize, len: usize, nb: usize, hashes: &Vec<u64>) -> (out: Option<(Vec<u8>, usize, usize)>)
     requires layout(src@, buckets as int), len as int == count(src@, buckets as int, is_full()), shape(nb as int),
-    ensures out matches Some(t) ==> table(t.0@, nb as int, t.1 as int, t.2 as int) && t.1 == len,
+    ensures out matches Some(t) ==> table(t.0@, nb as int, t.1 as int, t.2 as int) && t.1 == len
+        && t.2 as int == capacity_for(nb - 1) - len,
 {
     let n = nb + 16;
     let mut dst: Vec<u8> = Vec::new();
@@ -1583,5 +1584,365 @@ fn retire_fold(c: &mut Vec<u8>, buckets: usize, len: &mut usize) -> (visits: Gho
     }
     Ghost(seen)
 }
+
+
+// ---- Step 6 (coordinator request after `652578e`): the callers of the
+// accessors `slot`, `control`, `erase`, `insert_at`, `replace_key`,
+// `allocation` and of `RawTable::allocate`. Each function below is the image
+// of pinned product bodies (`scripts/hash_local.py`, `PROJECTION`); its
+// `ensures` is the `requires` of the contract its rows are bound to.
+
+/// A full slot below the buckets is counted: `len >= 1`.
+proof fn full_counted(c: Seq<u8>, n: int, t: int)
+    requires 0 <= t < n <= c.len(), full(c[t]),
+    ensures count(c, n, is_full()) >= 1,
+    decreases n,
+{
+    if n - 1 > t { full_counted(c, n - 1, t); }
+}
+
+/// `capacity_for(buckets - 1) <= buckets - 1` for a live shape.
+proof fn capacity_below_mask(b: int)
+    requires shape(b),
+    ensures 0 <= capacity_for(b - 1) <= b - 1,
+{
+    if b - 1 >= 8 {
+        assert((b - 1 + 1) / 8 * 7 <= b - 1) by(nonlinear_arith) requires b >= 9;
+    }
+}
+
+/// `HashMap::find` (`is_empty` first, then `RawTable::find`) and the lookups
+/// that use its index: `get`, `get_key_value`, `get_mut`, `remove_entry`,
+/// `HashMap::entry` (the index of an `OccupiedEntry`). A found index is a full
+/// slot below the buckets (`hash_slot_caller`); the table then has `len >= 1`
+/// and `len + growth <= mask` (`hash_erase_caller`).
+fn lookup(c: &Vec<u8>, b: usize, len: usize, growth: usize, hash: u64, o: &Vec<bool>) -> (r: Option<usize>)
+    requires table(c@, b as int, len as int, growth as int),
+    ensures r matches Some(i) ==> i < b && full(c@[i as int]) && len >= 1 && len + growth <= b - 1,
+{
+    if len == 0 {
+        return None;
+    }
+    let r = find(c, b, len, hash, o);
+    proof {
+        assert(((hash >> 57u64) as u8) < 0x80) by(bit_vector);
+        if let Some(i) = r {
+            full_counted(c@, b as int, i as int);
+            capacity_below_mask(b as int);
+        }
+    }
+    r
+}
+
+/// `HashMap::try_insert` and `try_replace_key`, the occupied answer of
+/// `find_insert`: a full slot below the buckets (`slot`, `replace_key`).
+fn occupied(c: &Vec<u8>, b: usize, hash: u64, o: &Vec<bool>) -> (r: Option<InsertSlot>)
+    requires layout(c@, b as int),
+    ensures match r {
+        Some(InsertSlot::Occupied(i)) => i < b && full(c@[i as int]),
+        Some(InsertSlot::Vacant(i)) => i < b && vacant_byte(c@[i as int]),
+        None => true,
+    },
+{
+    let r = find_insert(c, b, hash, o);
+    proof { assert(((hash >> 57u64) as u8) < 0x80) by(bit_vector); }
+    r
+}
+
+/// `Iter::next`/`IterMut::next`: the index of `Scan::next` is a full slot
+/// below the buckets; the pointer `ctrl - (index + 1)` is the slot of `slot`.
+fn iter_next(c: &Vec<u8>, buckets: usize, s: &mut ScanState, Ghost(lo): Ghost<int>) -> (r: Option<usize>)
+    requires layout(c@, buckets as int), frontier(c@, buckets as int, *old(s), lo),
+    ensures r matches Some(i) ==> i < buckets && full(c@[i as int]) && frontier(c@, buckets as int, *final(s), i + 1),
+{
+    scan_next(c, buckets, s, Ghost(lo))
+}
+
+/// `Iter::fold`/`IterMut::fold`: the indices of `Scan::fold_indices`, read
+/// only (no control byte is written), each a full slot below the buckets,
+/// strictly increasing (distinct, for the `IterMut` field borrows).
+fn iter_fold(c: &Vec<u8>, buckets: usize, s: &mut ScanState) -> (visits: Ghost<Seq<int>>)
+    requires layout(c@, buckets as int), frontier(c@, buckets as int, *old(s), 0),
+    ensures increasing(visits@),
+        forall|k: int| 0 <= k < visits@.len() ==> 0 <= #[trigger] visits@[k] < buckets && full(c@[visits@[k]]),
+{
+    fold_indices(c, buckets, s)
+}
+
+/// The duplicate-index loop of `try_get_disjoint_mut`: on success no found
+/// physical index occurs twice (`hash_physical_duplicates`).
+pub open spec fn distinct_found(v: Seq<Option<usize>>) -> bool {
+    forall|a: int, b: int| 0 <= a < b < v.len() && (#[trigger] v[a]).is_some() ==> v[a] != #[trigger] v[b]
+}
+fn disjoint_check(indices: &Vec<Option<usize>>) -> (ok: bool)
+    ensures ok ==> distinct_found(indices@),
+{
+    let mut k = 0usize;
+    while k < indices.len()
+        invariant k <= indices@.len(),
+            forall|a: int, b: int| 0 <= a < k && a < b < indices@.len() && (#[trigger] indices@[a]).is_some()
+                ==> indices@[a] != #[trigger] indices@[b],
+        decreases indices@.len() - k,
+    {
+        let index = indices[k];
+        if index.is_some() {
+            let mut t = k + 1;
+            while t < indices.len()
+                invariant k < t <= indices@.len(), index == indices@[k as int], index.is_some(),
+                    forall|b: int| k < b < t ==> indices@[k as int] != #[trigger] indices@[b],
+                decreases indices@.len() - t,
+            {
+                if indices[t] == index {
+                    return false;
+                }
+                t = t + 1;
+            }
+        }
+        k = k + 1;
+    }
+    true
+}
+
+/// `raw::buckets_for`. `checked_mul`, `/` and `checked_next_power_of_two` are
+/// core arithmetic; the last is the doubling loop here. A result is zero (for
+/// zero) or a power of two of at least four (`hash_allocate_caller`) whose
+/// capacity covers the request.
+pub open spec fn pow2(b: usize) -> bool { b >= 1 && b & ((b - 1) as usize) == 0 }
+proof fn double_pow2_bv(p: usize)
+    requires p >= 1, p <= usize::MAX / 2, p & ((p - 1) as usize) == 0,
+    ensures (p * 2) as usize & ((p * 2 - 1) as usize) == 0,
+{
+    let q = (p * 2) as usize;
+    assert(q > p);
+    assert(q == (p + p) as usize);
+    assert(q & ((q - 1) as usize) == 0) by(bit_vector)
+        requires p >= 1, q == (p + p) as usize, q > p, p & ((p - 1) as usize) == 0;
+}
+proof fn pow2_eighths(b: usize)
+    requires pow2(b), b >= 16,
+    ensures b % 8 == 0,
+{
+    assert(b % 8 == 0) by(bit_vector) requires b >= 16, b & ((b - 1) as usize) == 0;
+}
+fn buckets_for(capacity: usize) -> (r: Option<usize>)
+    ensures r matches Some(b) ==> (b == 0 && capacity == 0) || (b >= 4 && pow2(b) && capacity_for(b - 1) >= capacity),
+{
+    if capacity == 0 {
+        return Some(0);
+    }
+    if capacity < 4 {
+        proof { assert(4usize & 3usize == 0) by(bit_vector); }
+        return Some(4);
+    }
+    if capacity < 8 {
+        proof { assert(8usize & 7usize == 0) by(bit_vector); }
+        return Some(8);
+    }
+    if capacity > usize::MAX / 8 {
+        return None;
+    }
+    let scaled = capacity * 8 / 7;
+    let mut p = 1usize;
+    proof { assert(1usize & 0usize == 0) by(bit_vector); }
+    while p < scaled
+        invariant p >= 1, p & ((p - 1) as usize) == 0, scaled == capacity * 8 / 7,
+        decreases usize::MAX - p,
+    {
+        if p > usize::MAX / 2 {
+            return None;
+        }
+        proof { double_pow2_bv(p); }
+        p = p * 2;
+    }
+    proof {
+        assert(scaled >= 9) by(nonlinear_arith) requires capacity >= 8, scaled == capacity * 8 / 7;
+        if p < 16 {
+            assert(p == 1 || p == 2 || p == 4 || p == 8) by(bit_vector) requires p >= 1, p < 16, p & ((p - 1) as usize) == 0;
+        }
+        pow2_eighths(p);
+        let m = p / 8;
+        // `7 * scaled > 8 * capacity - 8`, and `p >= scaled`; `p = 8m`.
+        assert(7 * (scaled as int) > 8 * (capacity as int) - 8) by(nonlinear_arith)
+            requires scaled == capacity * 8 / 7;
+        assert(7 * (m as int) >= capacity) by(nonlinear_arith)
+            requires p as int == 8 * (m as int), p >= scaled, 7 * (scaled as int) > 8 * (capacity as int) - 8;
+        assert(capacity_for(p - 1) == (m as int) * 7) by(nonlinear_arith)
+            requires p as int == 8 * (m as int), p >= 16;
+    }
+    Some(p)
+}
+
+/// `HashMap::try_reserve(1)` on a full-credit table, as `prepare_insert_at`
+/// calls it (`growth == 0`). The empty table (`b == 0`, no bytes) is a state
+/// of its own. A rehash keeps the buckets; a resize allocates
+/// `buckets_for(max(len + 1, full + 1))` buckets. A bucket count above
+/// `usize::MAX / 2` fails in `checked_sizes` (`hash_allocate_caller` ensures
+/// `controls == buckets + 16 <= isize::MAX`), modelled as failure. On success
+/// the table has growth credit (`growth >= 1`).
+pub open spec fn live(c: Seq<u8>, b: int, len: int, growth: int) -> bool {
+    (b == 0 && c.len() == 0 && len == 0 && growth == 0) || table(c, b, len, growth)
+}
+fn reserve_one(c: &mut Vec<u8>, b: &mut usize, len: &mut usize, growth: &mut usize, hashes: &Vec<u64>,
+    unwinds: &Vec<bool>) -> (ok: bool)
+    requires live(old(c)@, *old(b) as int, *old(len) as int, *old(growth) as int),
+    ensures live(final(c)@, *final(b) as int, *final(len) as int, *final(growth) as int),
+        ok ==> *final(b) >= 4 && *final(growth) >= 1,
+{
+    if *growth >= 1 {
+        return true;
+    }
+    if *len == usize::MAX {
+        return false;
+    }
+    let required = *len + 1;
+    let full = if *b == 0 { 0 } else if *b - 1 < 8 { *b - 1 } else { *b / 8 * 7 };
+    proof {
+        if *b != 0 {
+            capacity_below_mask(*b as int);
+            count_bound(c@, *b as int, is_full());
+            count_bound(c@, *b as int, is_deleted());
+        }
+    }
+    if *b != 0 && required <= full / 2 {
+        let ok = rehash(c, *b, len, growth, hashes, unwinds);
+        if !ok {
+            return false;
+        }
+        proof { count_bound(c@, *b as int, is_full()); }
+        assert(*growth >= 1);
+        return true;
+    }
+    if full == usize::MAX {
+        return false;
+    }
+    let want = if required > full + 1 { required } else { full + 1 };
+    let nb = match buckets_for(want) {
+        Some(nb) => nb,
+        None => { return false; }
+    };
+    if nb > usize::MAX / 2 {
+        return false;
+    }
+    proof {
+        assert(nb != 0);
+        assert(shape(nb as int));
+        // The early return of `resize` (same bucket count) is not taken.
+        if *b != 0 { assert(capacity_for(*b - 1) == full as int); }
+        assert(nb != *b);
+    }
+    // `resize` returns early when the bucket count is unchanged; the new
+    // capacity exceeds `full`, so it is not.
+    let source = if *b == 0 {
+        proof { assert(4usize & 3usize == 0) by(bit_vector); empty_table_exists(4); }
+        let mut e: Vec<u8> = Vec::new();
+        let mut k = 0usize;
+        while k < 20
+            invariant k <= 20, e@.len() == k, forall|j: int| 0 <= j < k ==> #[trigger] e@[j] == EMPTY,
+            decreases 20 - k,
+        {
+            e.push(EMPTY);
+            k = k + 1;
+        }
+        proof {
+            assert(e@ =~= Seq::new(20nat, |j: int| EMPTY));
+            count_all_empty(e@, 4);
+        }
+        (e, 4usize)
+    } else {
+        (c.clone(), *b)
+    };
+    let (src, sb) = source;
+    proof { assert(src@.len() == sb + 16); }
+    match resize(&src, sb, *len, nb, hashes) {
+        None => false,
+        Some((t, l, g)) => {
+            proof { assert(g as int == capacity_for(nb - 1) - l); assert(g >= 1); }
+            *c = t;
+            *b = nb;
+            *len = l;
+            *growth = g;
+            true
+        }
+    }
+}
+
+/// `HashMap::prepare_insert_at` (and `prepare_insert`, no candidate): the
+/// candidate of `find_insert` or the slot of `vacant` is used when there is
+/// growth credit or the byte is a tombstone; otherwise `try_reserve(1)` and
+/// `vacant` on the new table. The result meets `hash_insert_at_caller` (an
+/// EMPTY byte has credit, a DELETED byte is counted) and is the index read
+/// by `control` (`hash_set_control_caller`). Followed by `insert_at` it is
+/// the index of the `OccupiedEntry` of `try_insert_entry` and of the value
+/// borrow of `VacantEntry::initialize`: a full slot below the buckets.
+fn prepare_insert_at(c: &mut Vec<u8>, b: &mut usize, len: &mut usize, growth: &mut usize, hash: u64,
+    candidate: Option<usize>, hashes: &Vec<u64>, unwinds: &Vec<bool>) -> (r: Option<usize>)
+    requires live(old(c)@, *old(b) as int, *old(len) as int, *old(growth) as int),
+        candidate matches Some(i) ==> *old(b) >= 4 && i < *old(b) && vacant_byte(old(c)@[i as int]),
+    ensures live(final(c)@, *final(b) as int, *final(len) as int, *final(growth) as int),
+        r matches Some(i) ==> *final(b) >= 4 && i < *final(b)
+            && (final(c)@[i as int] == EMPTY || final(c)@[i as int] == DELETED)
+            && (final(c)@[i as int] == EMPTY ==> *final(growth) > 0)
+            && (final(c)@[i as int] == DELETED ==> count(final(c)@, *final(b) as int, is_deleted()) > 0),
+{
+    let first = match candidate {
+        Some(i) => Some(i),
+        None => if *b == 0 { None } else { vacant(c, *b, hash) },
+    };
+    if let Some(index) = first {
+        proof { assert(class(c@[index as int])); }
+        if *growth > 0 || c[index] == DELETED {
+            proof { if c@[index as int] == DELETED { count_none_contra(c@, *b as int, index as int); } }
+            return Some(index);
+        }
+    }
+    if !reserve_one(c, b, len, growth, hashes, unwinds) {
+        return None;
+    }
+    let r = vacant(c, *b, hash);
+    proof {
+        if let Some(i) = r {
+            assert(class(c@[i as int]));
+            if c@[i as int] == DELETED { count_none_contra(c@, *b as int, i as int); }
+        }
+    }
+    r
+}
+
+/// `insert_at` at the index of `prepare_insert_at`: the slot is full after.
+fn insert_vacant_at(c: &mut Vec<u8>, b: &mut usize, len: &mut usize, growth: &mut usize, hash: u64,
+    candidate: Option<usize>, hashes: &Vec<u64>, unwinds: &Vec<bool>) -> (r: Option<usize>)
+    requires live(old(c)@, *old(b) as int, *old(len) as int, *old(growth) as int),
+        candidate matches Some(i) ==> *old(b) >= 4 && i < *old(b) && vacant_byte(old(c)@[i as int]),
+    ensures live(final(c)@, *final(b) as int, *final(len) as int, *final(growth) as int),
+        r matches Some(i) ==> i < *final(b) && full(final(c)@[i as int]),
+{
+    let r = prepare_insert_at(c, b, len, growth, hash, candidate, hashes, unwinds);
+    match r {
+        None => None,
+        Some(i) => {
+            let byte = c[i];
+            let t = tag(hash);
+            proof {
+                insert_keeps_table(c@, *b as int, *len as int, *growth as int, i as int, t);
+                count_bound(c@, *b as int, is_full());
+                capacity_below_mask(*b as int);
+                count_bound(c@, *b as int, is_deleted());
+            }
+            set_control(c, *b, i, t);
+            *len = *len + 1;
+            if byte == EMPTY { *growth = *growth - 1; }
+            Some(i)
+        }
+    }
+}
+
+/// `RawTable::allocation` and the drops of `Owner` and `Storage` (which call
+/// it only when `mask != 0`): a live allocated table has a live shape
+/// (`hash_allocation_caller`); the pairing of its pointer with the admitted
+/// allocation is I3 (`paired_table_valid`, tools/memory-proof/hash-map.verus.rs).
+proof fn allocated_shape(c: Seq<u8>, b: int, len: int, growth: int)
+    requires live(c, b, len, growth), b != 0,
+    ensures shape(b), b - 1 >= 3,
+{}
 
 } // verus!

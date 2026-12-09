@@ -14537,3 +14537,83 @@ The 53 rows that stay, by first reason:
 
 Not run on the merged tree: the full `source_certificate.py`, Miri, the link
 profiles.
+
+#### Hash table, step 6: the callers of the accessors (coordinator request after `652578e`), unverified draft
+
+No product file changed. The changes are the model, the pins and the
+scanners. No new trust item was added.
+
+- **Model** (`tools/direct-verus/hash-table-model.rs`, `--no-cheating`, 157
+  verified). Each new function is the image of pinned product bodies, and its
+  `ensures` is the `requires` of the contract its rows are bound to:
+  - `lookup` (`HashMap::find` and its users): a found index is a full slot
+    below the buckets, with `len >= 1` and `len + growth <= mask`.
+  - `occupied` (`find_insert` as used by `try_insert` and `try_replace_key`).
+  - `iter_next` and `iter_fold` (`Iter`/`IterMut`, read only).
+  - `disjoint_check` (the duplicate loop of `try_get_disjoint_mut`).
+  - `buckets_for` (zero, or a power of two of at least four whose capacity
+    covers the request; the doubling loop models
+    `checked_next_power_of_two`).
+  - `reserve_one` (`try_reserve(1)` from a table with no credit). A rehash or
+    a resize leaves `growth >= 1`, and the early return of `resize` is not
+    taken. A bucket count above `usize::MAX / 2` is modelled as failure,
+    because `checked_sizes` refuses it (`hash_allocate_caller` ensures
+    `controls == buckets + 16 <= isize::MAX`).
+  - `prepare_insert_at` (meets `hash_insert_at_caller`) and
+    `insert_vacant_at` (the slot is full after).
+  - `allocated_shape` (a live allocated table has a live shape).
+  - The `resize` `ensures` also gained `growth == capacity_for - len`, which
+    its body already returned.
+- **Pins** (`scripts/hash_local.py`, `PROJECTION`): 39 more bodies, 73 in
+  all.
+  - `hash_map.rs`: `find`, `get`, `get_key_value`, `get_mut`, `remove_entry`,
+    `try_get_disjoint_mut`, `get_disjoint_unchecked_mut`, `try_replace_key`,
+    `try_reserve`, `try_shrink_to`, `try_with_capacity_and_hasher_in`,
+    `prepare_insert(_at)`, `insert_vacant(_at)`, `try_insert`, `entry`, and
+    `Drop for HashMap`.
+  - The `OccupiedEntry` methods, plus `VacantEntry::try_insert_entry` and
+    `initialize`.
+  - `Iter`/`IterMut` `next`/`fold`, and `Drop for IntoIter`.
+  - `buckets_for`, `allocation`, `slot`, `replace_key`, `control`, and the
+    drops of `Free`, `Owner` and `Storage`.
+- **Caller scanner** (`check_callers`). In the product text, with tests and
+  comments removed, every call of these lies inside a pinned body:
+  - the accessors `slot`, `control`, `erase`, `insert_at`, `replace_key`,
+    `allocation`;
+  - `RawTable::allocate`, `resize`, `prepare_insert(_at)`,
+    `insert_vacant(_at)`;
+  - the direct slot pointer `cast::<(K,V)>().sub(`;
+  - the literals `Free{`, `Owner{`, `Storage{`, `OccupiedEntry{`.
+
+  `OccupiedEntry::index` has no writer.
+- **Controls**:
+  - model controls (Verus error): `prepare-without-credit-check`,
+    `buckets-for-half-round`, `disjoint-skip-last`, `reserve-keeps-full-table`;
+  - text controls (refused): `slot-call-outside`, `get-without-find`,
+    `entry-index-written`, `model-lookup-renamed`;
+  - row-checker control: `caller-check-missing`.
+- **Existing controls moved**: the step-4 text controls `ctrl-field-write`
+  and `extra-table-move` now insert into `try_shrink_to_fit`, because
+  `try_shrink_to` is now pinned. They are still refused for their own reasons.
+- **Rows that stay**:
+  - the 13 auto-trait rows;
+  - the 4 fold rows (owner decision `d2be10c`);
+  - the 2 `get_disjoint_unchecked_mut` rows, whose distinct-slot premise is
+    the promise of the caller of a public unsafe fn. That is not covered here.
+- **Note on `replace_key`**: the rows take the memory facts only. The index
+  is a full slot, and the key field is the only thing written. That the new
+  key keeps the hash and equality class is the `HashSet` caller's `Eq`/`Hash`
+  contract, as before.
+
+Results of step 6. All runs are on this source, one job at a time. The
+container had restarted, so Verus `0.2026.11.02.8bf68ee` was reinstalled from
+its release archive, and Rust 1.95.0 was used.
+
+| Check | Result |
+| --- | --- |
+| `hash_local.py --verus --controls` | exit 0; 157 verified; 14 of 14 model controls and 11 of 11 text controls detected; caller check passes |
+| `hash_slot_trial.py --controls` | 7 of 7 harnesses pass, 9 of 9 controls detected |
+| `verify_hash_map.py --kani --mutations` | `complete=True` |
+| `hash_rowcheck.py --controls` | 104 stated hash rows: 85 would take the basis, 19 stay; 7 of 7 controls detected |
+| `test_verify.py` | 129 tests; the one failure (this unit's own test fixture lacked the `callers` key) was fixed and the test reruns OK |
+| `verify.sh` quick | PASS |

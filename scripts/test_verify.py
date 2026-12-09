@@ -807,7 +807,8 @@ class ReplayTests(unittest.TestCase):
                 and b['site'].get('context', '').split('<')[0].strip() in ('IntoIter', 'Drain')
                 and b['site']['file'] == 'src/collections/hash_map/iter.rs']
         self.assertTrue(fold)
-        rcpt = dict(local=dict(verus=dict(success=True), model_controls=[dict(detected=True)], text_controls=[dict(refused=True)]),
+        rcpt = dict(local=dict(verus=dict(success=True), model_controls=[dict(detected=True)], text_controls=[dict(refused=True)],
+                              callers={}),
                     trial=dict(harnesses=[dict(harness=h, status='pass') for e in hr.CONTRACTS.values()
                                           for hs in (e['kani'].values() if isinstance(e['kani'], dict) else [e['kani']]) for h in hs],
                                controls=[dict(detected=True)]),

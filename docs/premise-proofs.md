@@ -12580,3 +12580,34 @@ Not run: the full `verify_hash_map.py --mutations` (all of its controls),
 are not in `verify_hash_map.HARNESSES`. That script's existing Kani run uses
 `--object-bits 12`; under it the trial's size limit would move to about
 `k <= 50`, which was not run.
+
+#### Correction of the record: the machine-code identity condition of the `edges` contract (2026-12-09)
+
+Item 1 of "Owner decisions of 2026-12-09" needs two corrections.
+
+- **The path.** The text says `src/collections/btree/node.rs`. The file is
+  `src/collections/btree_map/node.rs`.
+- **The check.** The text says "`bytecheck.sh` against `72c1872`". That script
+  is the coordinator's local wrapper of the rule F check and is not in the
+  repository. Commit `72c1872` is on origin. The wrapper builds only five
+  executables (`deque`, `jzap-throughput-analysis`, `string`, `binary_heap`,
+  `scratch_slice`). None of them contains B-tree code, so the wrapper alone
+  could not show that a `node.rs` change leaves the machine code unchanged.
+
+The condition is the rule F identity check: `tools/perf-audit/codegen_diff.py`
+with v0 mangling on release builds, base against new. For a change to a
+B-tree file, the check must include the `btree` and `btree_set` executables.
+
+The B-tree unit ran exactly this check on `ec449a0` against `35bb20d`, the
+head just before the contract:
+
+- All seven executables (the five above plus `btree` and `btree_set`) are
+  byte-identical, and so is a rebuild of the base against itself.
+- `codegen_diff` reports 691/834/706/645/573/749/833 functions the same and
+  0 different.
+- A control, `#[inline(never)]` on `edges` outside `cfg(kani)`, is reported
+  (37 different in `btree`, 79 in `btree_set`).
+
+The check meets the condition as corrected. Earlier coordinator byte checks
+used only the five-executable wrapper. They covered changes outside the
+B-tree code only, and that is what they are cited for.

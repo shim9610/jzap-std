@@ -172,6 +172,11 @@ fn handle_assume_init_keeps_the_payload_place() {
     assert!(
         slice.len() == 2 && slice.as_slice()[0] == values[0] && slice.as_slice()[1] == values[1]
     );
+    // try_default of a slice: an empty uninit slice through the slice assume_init.
+    let empty = <Rc<[u64]> as crate::TryDefault>::try_default()
+        .ok()
+        .unwrap();
+    assert!(empty.len() == 0 && Rc::strong_count(&empty) == 1 && Rc::weak_count(&empty) == 0);
     kani::cover!(true, "both assume_init read back");
 }
 

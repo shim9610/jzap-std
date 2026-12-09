@@ -170,7 +170,7 @@ PIN_ITEMS = {
     'handle_make_mut_moves_the_payload_bytes': 'c4e0b03f1a6307c629bb0fcf29553aac7191e647261aaabbdccf7e8c2871e352',
     'handle_init_slice_writes_every_element': '58f32d99b5e27761b287105600afe7d6445d90a928b1764b44393d5f6500aff4',
     'handle_slice_casts_keep_the_payload_place': '684a1da477c935b8c89853e63e27fe023e55158eab7524d209c2b84abb40c81f',
-    'handle_assume_init_keeps_the_payload_place': '4f7075b42914cd6463a8db6c7a26b861ed372b6f41bd0fe41f78def788ea47a7',
+    'handle_assume_init_keeps_the_payload_place': '78481acb0d498f64862b162b94dbd264cce7b042a1708af27eb248e6277c9e71',
     'handle_unsizing_and_raw_casts_keep_the_payload_place': '17ceee0004146827d5f9a3a617571236da88dffefb1f348af40fe21ae38926c5',
 }
 I_SIZED = 'T = u64 and a 64-aligned type; Rc, Unmetered'
@@ -207,6 +207,64 @@ ROWS = {
         r('shared_payload_extent', 'Strong::<[MaybeUninit<T>],C,P>::assume_init(owner)', '[u64] of every length 0 to 2; Rc, Unmetered',
           [MODULE + H['INIT_SLICE']])],
 }
+CR = 'shared::proofs::credit::'
+# Owner decision of 2026-12-09, item 2 (`10142d6`): the 8 typed-transfer and Rc macro rows.
+# Each names the question-B pin of the cast it performs (FROM_RAW), the handle harness that
+# reads the payload through the new handle, and the credit harness that runs the conversion.
+TRANSFER = {
+    (C, 'Strong<[T],C,P>', 'try_into_array'): r('shared_payload_extent', 'Strong::from_raw(ptr)', '[u64] of length 1 and 2, N = 2; Rc, Unmetered',
+        [MODULE + 'handle_slice_casts_keep_the_payload_place', CR + 'credit_converting_constructors_start_with_one_strong_credit']),
+    (C, 'Strong<[T],C>', 'try_default'): r('shared_payload_extent', 'Strong::<[MaybeUninit<T>],C>::assume_init(empty)', '[u64] of length 0; Rc, Unmetered',
+        [MODULE + 'handle_assume_init_keeps_the_payload_place']),
+    (T, '', 'downcast'): r('shared_typed_transfer', 'Strong::from_raw(ptr)', 'u64 as dyn Any; Rc, Unmetered',
+        [MODULE + 'handle_unsizing_and_raw_casts_keep_the_payload_place', CR + 'credit_unsizing_and_downcast_keep_the_credit']),
+    (U, '', 'rc_unsize'): r('shared_header_caller', '$crate::rc::Rc::from_raw(core::ptr::NonNull::new_unchecked(__coerced))', 'u64 as dyn Any; Rc, Unmetered',
+        [MODULE + 'handle_unsizing_and_raw_casts_keep_the_payload_place', CR + 'credit_unsizing_and_downcast_keep_the_credit']),
+    (U, '', 'rc_weak_unsize'): r('shared_typed_transfer', '$crate::rc::Weak::from_raw(__coerced)', 'u64 as dyn Any; Rc, Unmetered',
+        [MODULE + 'handle_unsizing_and_raw_casts_keep_the_payload_place', CR + 'credit_unsizing_and_downcast_keep_the_credit']),
+    (V, 'Strong<MaybeUninit<T>,C,P>', 'assume_init'): r('shared_typed_transfer', 'Strong::from_raw(ptr)', 'u64; Rc, Unmetered',
+        [MODULE + 'handle_assume_init_keeps_the_payload_place', CR + 'credit_sized_constructors_start_with_one_strong_credit']),
+    (V, 'Strong<[MaybeUninit<T>],C,P>', 'assume_init'): r('shared_typed_transfer', 'Strong::from_raw(ptr)', '[u64] of length 0 and 2; Rc, Unmetered',
+        [MODULE + 'handle_assume_init_keeps_the_payload_place', CR + 'credit_slice_constructors_start_with_one_strong_credit']),
+}
+# pin_rc_unsize: its two blocks are one entry each.
+PIN_BLOCKS = ('$crate::shared::Pinned::into_inner_unchecked(__pinned)', '$crate::rc::Rc::into_pin_unchecked($crate::rc_unsize!(__owner=>$target))')
+TRANSFER_PINS = {  # row function -> the FROM_RAW key of the cast it performs
+    'try_into_array': (C, 'try_into_array'), 'try_default': (V, 'assume_init[]'), 'downcast': (T, 'downcast'),
+    'rc_unsize': (U, 'rc_unsize'), 'rc_weak_unsize': (U, 'rc_weak_unsize'), 'pin_rc_unsize': (U, 'pin_rc_unsize'),
+    ('assume_init', 'Strong<MaybeUninit<T>,C,P>'): (V, 'assume_init'), ('assume_init', 'Strong<[MaybeUninit<T>],C,P>'): (V, 'assume_init[]'),
+}
+# The call each harness must contain for each row function (whitespace removed).
+TRANSFER_RUNS = {
+    'try_into_array': 'Rc::<[u64]>::try_into_array::<2>(', 'try_default': '<Rc<[u64]>ascrate::TryDefault>::try_default()',
+    'downcast': 'Rc::<dyncore::any::Any>::downcast::<u64>(', 'rc_unsize': 'crate::rc_unsize!(', 'rc_weak_unsize': 'crate::rc_weak_unsize!(',
+    'pin_rc_unsize': 'crate::pin_rc_unsize!(', 'assume_init': '::assume_init(',
+}
+ROWS.update({key: [entry] for key, entry in TRANSFER.items()})
+ROWS[(U, '', 'pin_rc_unsize')] = [
+    r('shared_payload_extent', block, 'u64 as dyn Any, pinned; Rc, Unmetered',
+      [MODULE + 'handle_unsizing_and_raw_casts_keep_the_payload_place', CR + 'credit_unsizing_and_downcast_keep_the_credit'], block='{' + block + '}')
+    for block in PIN_BLOCKS]
+
+
+def check_transfers(root):
+    """Item 2 of 2026-12-09: each transfer row's cast is a question-B pin, and every harness it
+    names runs its function (the credit harness and the handle harness)."""
+    handle = check_proofs(root)
+    credit = cc.items((Path(root) / cc.PROOFS).read_text())
+    for (file, context, function), entries in ROWS.items():
+        if function not in TRANSFER_RUNS:
+            continue
+        pin = TRANSFER_PINS.get((function, context)) or TRANSFER_PINS.get(function)
+        assert pin in FROM_RAW, ('transfer row without a question-B pin', function)
+        for entry in entries:
+            for name in entry['harnesses']:
+                short = name.rsplit('::', 1)[1]
+                body = handle.get(short) or credit.get(short)
+                assert body and TRANSFER_RUNS[function] in body, ('transfer harness does not run its function', function, short)
+    return sorted({k[2] for k in ROWS if k[2] in TRANSFER_RUNS})
+
+
 # try_make_mut holds two `&mut *data(this.ptr)` blocks (the unique return and the final one).
 MAKE_MUT_BLOCKS = 2
 
@@ -338,10 +396,11 @@ def check_rows(root, bindings=None):
     proofs = set(check_proofs(root))
     credit = set(cc.items((Path(root) / cc.PROOFS).read_text()))
     allocation = set(ac.HARNESSES)
+    check_transfers(root)
     for where, entries in ROWS.items():
         for entry in entries:
             count = hits.get((where, entry['contract'], entry['callee']), 0)
-            expected = MAKE_MUT_BLOCKS if entry['block'] else 1
+            expected = MAKE_MUT_BLOCKS if entry['block'] and where[2] == 'try_make_mut' else 1
             assert count == expected, ('handle row entry is not its bound rows', where, entry['contract'], count)
             for name in entry['harnesses']:
                 short = name.rsplit('::', 1)[1]
@@ -393,6 +452,24 @@ def check_cast_pin(root):
     finally:
         FROM_RAW.clear()
         FROM_RAW.update(saved)
+
+
+def check_transfer_change(root, what):
+    """Controls: a transfer row whose harness does not run its function, or whose cast has no pin."""
+    key = (C, 'Strong<[T],C>', 'try_default')
+    saved_rows, saved_pins = dict(ROWS), dict(TRANSFER_PINS)
+    try:
+        if what == 'harness':
+            entry = dict(ROWS[key][0], harnesses=[MODULE + 'handle_get_mut_writes_the_payload_place'])
+            ROWS[key] = [entry]
+        else:
+            TRANSFER_PINS['try_default'] = (V, 'not-a-pin')
+        return check_transfers(root)
+    finally:
+        ROWS.clear()
+        ROWS.update(saved_rows)
+        TRANSFER_PINS.clear()
+        TRANSFER_PINS.update(saved_pins)
 
 
 TEXT_CONTROLS = (
@@ -472,6 +549,8 @@ def controls(root=ROOT):
             ('from-raw-elsewhere', lambda: check_sources(root, {**SOURCES, ('handle', S, 'Strong<T,C,P>', 'try_clone', 'Strong{ptr:this.ptr}'): 'from-raw'}),
              'from_raw source elsewhere'),
             ('cast-without-its-pin', lambda: check_cast_pin(root), 'pinned from_raw cast changed'),
+            ('transfer-harness-not-running-its-function', lambda: check_transfer_change(root, 'harness'), 'transfer harness does not run its function'),
+            ('transfer-row-without-a-pin', lambda: check_transfer_change(root, 'pin'), 'transfer row without a question-B pin'),
             ('inline-outside-the-three', lambda: check_sources(root, {**SOURCES, ('handle', S, 'Strong<T,C,P>', 'try_clone', 'Strong{ptr:this.ptr}'): 'inline'}),
              'inline source outside the three accepted sites')):
         try:

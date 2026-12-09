@@ -395,12 +395,15 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(hc.check_inline(ROOT)), 3)
         self.assertEqual(len(hc.check_from_raw(ROOT)), 10)
         self.assertTrue(hc.check_initialization(ROOT) and hc.B_DECIDED)
-        self.assertEqual(hc.check_rows(ROOT, bindings), 12)
+        self.assertEqual(hc.check_rows(ROOT, bindings), 21)
+        self.assertEqual(len(hc.check_transfers(ROOT)), 7)
         self.assertEqual((len(hc.HARNESSES), len(hc.KANI_CONTROLS)), (7, 12))
         full = set(hc.needed())
         self.assertEqual(hc.status(full)['state'], 'ready')
         rows = [(b['site'], b['contract']) for b in bindings if hc.row(b['contract'], b['site'])]
-        self.assertEqual(len(rows), 12)
+        self.assertEqual(len(rows), 21)
+        # The Arc macro rows are not in the decision of 2026-12-09.
+        self.assertFalse([s for s, c in rows if s['function'] in ('arc_unsize', 'arc_weak_unsize', 'pin_arc_unsize')])
         verified = full | {c for _, c in rows}
         for site, contract in rows:
             self.assertEqual(ps.disposition(contract, verified, None, site), ps.HANDLE_TRUST)
@@ -408,7 +411,7 @@ class ReplayTests(unittest.TestCase):
                             'kani-control:' + hc.KANI_CONTROLS[4][0]):
                 self.assertEqual(ps.disposition(contract, verified - {missing}, None, site), ps.STATED_NOT_PROVED)
         self.assertIn(ps.HANDLE_TRUST, ps.NAMED_BASES)
-        self.assertEqual(len(hc.controls(ROOT)), len(hc.TEXT_CONTROLS) + 4)
+        self.assertEqual(len(hc.controls(ROOT)), len(hc.TEXT_CONTROLS) + 6)
 
     def test_trust_boundary_contract_is_exactly_one_fixed_item(self):
         # Issue #16, unit 9: the String::from_raw_parts block is bound to its own

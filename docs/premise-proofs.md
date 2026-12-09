@@ -761,7 +761,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Stopped at the design (below, "Unit 3: B-tree"): the premises are one invariant of a heap tree (node headers behind `NonNull`, recursive shape), which no approved basis reaches. Direction chosen by the owner on 2026-12-08 (local Kani steps, a Verus tree model, a pinned projection): first milestone done for leaf insert with split propagation; the rule text is a draft awaiting the owner. 221 rows stay stated; no contract moved |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Stopped at the design on 2026-12-08 ("Unit 5: hash table" at the end of this document). One row closed without a new rule: the literal of `RawTable::empty`, rebound to the new contract `hash_empty_owner` (`no-premise`). The table invariant is over the control bytes on the heap, not over words alone; no approved basis establishes it for every mask, and the storage pairing of a table is not the pairing of rule B. 110 rows stayed stated and six decisions were put to the owner. Owner decisions of 2026-12-08 applied since: the 7 entropy rows are `trust-boundary` under the new item for the entropy source calls, and the 2 NEON rows are `trust-boundary` under the compiler and `core` item; the 12 `Send`/`Sync` rows and the `into_iter` row are rebound to `hash_auto_trait_owner` and stay stated, with a draft rule (auto-trait shadow) awaiting confirmation. 101 rows of the unit are stated. No file under `src/` changed |
-| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 31 `instantiated-kani+local`; 82 rows moved in all, 45 unit rows stay stated. Third step (composition of the credit and allocation closures, owner decisions `699434f`, `07fe4e4`, `cffb6b5`): 12 rows `pinned-handle-induction+trust`; 94 rows moved in all, 33 unit rows stay stated |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 31 `instantiated-kani+local`; 82 rows moved in all, 45 unit rows stay stated. Third step (composition of the credit and allocation closures, owner decisions `699434f`, `07fe4e4`, `cffb6b5`): 12 rows `pinned-handle-induction+trust`; then the 9 typed-transfer and Rc macro rows (owner decision of 2026-12-09, `10142d6`); 103 rows moved in all, 24 unit rows stay stated |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -11348,6 +11348,282 @@ Scope and conditions:
 - Rows still close only with (E), (O) and (W) together. Hash rows need (O),
   which waits on the hash table's own decisions; types that already have an
   owner closure or ownership induction may close first.
+### Auto-trait rows: the draft rule and the hash probe (owner decision of 2026-12-08, item 1)
+
+Authority: "Owner decisions of 2026-12-08: `Send`/`Sync` direction and the
+B-tree internal-children forms", item 1 (coordinator branch, `6860804`).
+Status: (E) built and checked for the six hash types; (W) stopped (below);
+not extended to the other 30 impl lines, because the method does not hold yet.
+No row moved. No file under `src/` changed (`git diff 336ef86 -- src` is
+empty).
+
+#### Draft rule text (awaiting owner confirmation)
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` of a
+> type has this basis only when all three of the following hold for the type,
+> each established by its checker on the pinned source, and each checker's
+> deliberate-defect controls are detected.
+>
+> (E) *Equivalence.* `scripts/auto_trait_shadow.py` generates a shadow of
+> every struct of the domain from the census, field by field, replacing only
+> the fields of the pinned table `REPLACE` (each with its reading: owner,
+> shared borrow, exclusive borrow, index or marker, and a reason); a raw
+> pointer field without a reading, and a reading without its field, refuse.
+> For every impl, a generic assertion with exactly the impl's generics and
+> `where` clause compiles (a compiler proof for every type argument), and for
+> each `Send`/`Sync` bound of the impl the assertion without it fails to
+> compile, unless the bound is listed in `CONSERVATIVE` with its reason, when
+> it must compile. The borrow readings rest on pinned constructor signatures
+> (`CONSTRUCTORS`), and a field read through one sub-field only on an access
+> pin (`ACCESS`).
+>
+> (O) *Ownership.* The type's owner closure or ownership induction already in
+> this document is cited on the row, with its instantiations; a type without
+> one does not get the basis.
+>
+> (W) *No shared write.* A checker shows that no function reached from a
+> `&self` method writes through a raw pointer of the type (raw writes, copy
+> destinations, drops and frees, `&mut` made through a dereference,
+> interior-mutability calls), with deliberate-defect controls.
+>
+> Types whose `&self` methods write through the pointer on purpose (the
+> atomic counters of `Strong` and `Weak` over `AtomicCount`) do not fit (W)
+> and stay stated. Trusted and stated with every row: the compiler item of
+> the fixed trust list (auto-trait derivation and the `Send`/`Sync` impls of
+> `Box`, references and `PhantomData`).
+
+#### (E) for the hash types: built, passes
+
+`scripts/auto_trait_shadow.py` (domain `hash`: `hash_map.rs`,
+`hash_map/iter.rs`, `hash_map/raw.rs`). The generated shadow is written to
+`target/verification/auto-trait-shadow/hash/positive.rs`, compiled with
+`rustc` 1.95.0 against the library built as an rlib.
+
+| Table | Entries |
+| --- | --- |
+| `REPLACE` | `RawTable.ctrl` -> `Box<[(K, V)]>` (owner); `Iter.scan` -> `&'a RawTableShadow<K, V>` (shared); `IterMut.scan` -> `&'a mut RawTableShadow<K, V>` (exclusive); `IterMut.marker` -> `PhantomData<&'a mut (K, V)>` (marker; the product marker `(&'a K, &'a mut V)` would need `K: Sync`, the impl has `K: Send` as std's `IterMut`); `IntoIter.scan`, `Drain.scan`, `ExtractIf.scan` -> `usize` (index into the owned or borrowed table); `Drain.map`, `ExtractIf.map` -> `&'a mut RawTableShadow<K, V>` (exclusive, with the access pin) |
+| `CONSTRUCTORS` | `Iter::new(table: &'a RawTable<K, V>)`, `IterMut::new(table: &'a mut RawTable<K, V>)`, `Drain::new(map: &'a mut HashMap<K, V, S, P>)`, `ExtractIf::new(map: &'a mut HashMap<K, V, S, P>, predicate: F)` |
+| `ACCESS` | `Drain.map` and `ExtractIf.map` are reached only as `.map.table` (every root in the census of the domain) |
+| `CONSERVATIVE` | the `P: Send` and `P: Sync` bounds of `Drain` and `ExtractIf` (4): the shadow does not need them; the product keeps them |
+
+Shadow structs that no longer name a type parameter (`S` and `P` of `Drain`
+and `ExtractIf`) carry `PhantomData<fn() -> (S, P,)>`, which is `Send` and
+`Sync` for every argument.
+
+| Check (2026-12-08) | Result | Time |
+| --- | --- | ---: |
+| positive assertions, 12 impls | compile | 8 s with the library build |
+| negative variants, one per needed `Send`/`Sync` bound | 32 of 32 fail to compile | |
+| conservative variants | 4 of 4 compile | |
+| controls (`--controls`) | 7 of 7 detected: a raw pointer field added to `Iter` (refused); `V: Send` removed from the `HashMap` impl (positive fails); the `Iter` reading changed to exclusive (positive fails); `self.map.hasher` read in `Drain::drop` (access pin refuses); `IterMut::new` taking a shared borrow (constructor pin refuses); a reading without its field (refused); a needed bound listed as conservative (its variant fails) | 21 s |
+| `test_verify.py`, new test `test_auto_trait_shadow_generation_refuses_unread_pointers_and_stale_readings` | OK | under 1 s |
+
+What (E) does not establish: that each raw pointer is used only as its
+reading says ((O)), and that no shared method writes through it ((W)).
+
+#### (O) for the hash types: no owner closure
+
+The hash table has no owner closure or ownership induction in this document
+(unit 5 questions 1 and 2 are undecided). Under the draft rule the 12 hash
+rows cannot close, whatever (E) and (W) give.
+
+#### (W): stopped
+
+The owner asked for "the same kind of pinned writer-set scanner as the
+existing ones". A syntactic census was built for it
+(`tools/panic-audit/src/bin/shared_access.rs`: per function the receiver,
+parameters, output type, calls with their receiver chains, bindings, returns
+and every write with the roots of its destination) and a forward taint check
+over it (`scripts/shared_writes.py`: taint from every `&self` method,
+field-sensitive roots, return summaries, freshness of constructors, type
+inference from struct fields and outputs). Neither is wired into any check;
+both are exploratory and committed as such (`ffc5a20`).
+
+It does not hold. On the whole crate, and then limited to the hash files,
+the check reports findings that are not real; on the hash files, after the
+refinements, 6 violation candidates and 100 boundary entries remain. Every
+one traced so far comes from a method call whose receiver type the text
+cannot infer (a closure parameter, an iterator adapter, a `Formatter`
+builder chain, a call through a generic bound), so the call is resolved by
+name to every crate method of that name: for example `Iter::fold` resolved
+to `Drain::fold`, which reaches `RawTable::set_control`. Each further
+heuristic (cutting generic or external receivers, typing external results,
+module scoping) would be a new approximation that the rule would have to
+trust; together they are not "the same kind of" scanner as the existing
+writer-set scanners, which pin a closed set of sites rather than resolve
+calls.
+
+A precise check needs the types and the resolved callees, which the
+compiler has. Options, for the owner:
+
+1. a (W) checker over the compiler's MIR (the pinned nightly toolchain that
+   Kani already uses, `-Zunpretty=mir`): every call is resolved, every local
+   has its type, and taint follows only pointer- and reference-typed values;
+   still a pinned text scanner, of the compiler's output instead of the
+   source;
+2. the syntactic check with the approximations named above made explicit
+   rule text, and a pinned, reviewed list of the sites it cannot resolve;
+3. another form the owner prefers.
+
+#### Not done
+
+The other 30 impl lines (`boxed.rs`, `boxed/slice.rs`, `btree_map*`,
+`deque.rs`, `shared.rs`, `string/edit.rs`, `vec.rs`) were not shadowed and
+their rows were not touched: the coordinator's instruction extends the
+method only if it holds for the hash types.
+
+### Auto-trait rows: (W) on MIR, and (E) and (W) for the owners with (O) (2026-12-08)
+
+Authority: "Auto-trait rows: owner decision on the form of (W)" (coordinator
+branch, `baad73c`, option a). Status: (E) and (W) are built and pass for the
+six hash types and for the four types that already have (O); the rule text
+below is a draft for the owner. No row moved. This step changed no file
+under `src/`: `git diff baad73c -- src` is empty (the `src/` changes since
+`336ef86` are other units' proof files merged from the coordinator branch).
+
+#### Rule text (draft, awaiting owner confirmation)
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` of a
+> type has this basis only when (E), (O) and (W) hold for the type, each
+> established by its checker on the pinned source and toolchain, and every
+> deliberate-defect control of each checker is detected.
+>
+> (E) *Equivalence* (`scripts/auto_trait_shadow.py`, a domain per group of
+> types). The shadow of every struct of the domain is generated from the
+> census field by field; only the fields of the domain's pinned table
+> `replace` are replaced, each with a reading (owner, shared borrow,
+> exclusive borrow, index or marker) and a reason. A raw pointer field
+> without a reading, and a reading without its field, refuse. For every impl,
+> a generic assertion with exactly the impl's generics and `where` clause
+> compiles (the compiler decides it for every type argument); for each
+> `Send`/`Sync` bound, the assertion without it fails to compile unless the
+> bound is listed as conservative with a reason, when it must compile.
+> Borrow readings rest on pinned constructor signatures, and a field read
+> through one sub-field only on an access pin.
+>
+> (O) *Ownership.* The row cites the type's owner closure
+> (`scripts/owner_closure.py`) or ownership induction
+> (`scripts/charge_closure.py`), with its instantiations. A type without one
+> does not get the basis.
+>
+> (W) *No shared write* (`scripts/shared_writes_mir.py`). On the MIR text of
+> the unchanged product source, produced by the pinned nightly toolchain with
+> the recorded flags, no function reached from a method whose `self` is `&T`
+> writes through a value derived from a raw pointer field of `T`. Taint kinds:
+> ROOT (a reference to the shared object or to a sub-struct of it that holds a
+> raw pointer; its other fields are not sources), PTR (a pointer or reference
+> into the pointed-to memory), HOLDER (a local value holding copies, such as
+> an iterator or closure), INT (an address laundered through a transmute or a
+> provenance cast; back to PTR when cast or transmuted to a pointer). A write
+> is a store through a dereference of PTR or ROOT, a `&mut` made through one,
+> a `copy_nonoverlapping` destination, a `drop` in place, or a call of the
+> pinned table `CORE_WRITES` (raw writes, copies, drops, frees, `Cell`,
+> atomics) on such a value. Calls are followed by their resolved callee
+> (crate functions, closures with type-parameter substitution, trait impls by
+> self type, trait and receiver form, every crate impl of a sealed crate
+> trait, and the receiver-compatible trait methods of a crate type that core
+> calls back). A call of a crate trait that users can implement, or of a core
+> impl on a type parameter or a slice of one, with a tainted argument is
+> recorded as `parameter-code`: the value is the type parameter's own, and
+> its writes are bounded by the impl's bound on that parameter ((E)). Any
+> other call that receives a tainted value (an external function outside the
+> pinned tables `CORE_WRITES`, `CORE_READS` and `CORE_PASS`, a function
+> pointer, a trait object, or a path that does not resolve) is `unresolved`
+> and fails the check.
+>
+> Types whose `&self` methods write through the pointer on purpose (the
+> counters of `Strong` and `Weak`) fail (W) and stay stated. Trusted and
+> stated with every row: the compiler item of the fixed trust list (auto-trait
+> derivation; the MIR the pinned compiler prints for the source; the
+> documented behaviour of the `core` and `alloc` functions of the three
+> tables).
+
+#### Results
+
+| Type | Impl lines | (E) | (W) entries / contexts | (W) | `parameter-code` | (O) |
+| --- | --- | --- | --- | --- | ---: | --- |
+| `HashMap` | `hash_map.rs:51`, `52` | pass | 18 / 53 | pass | 11 | none |
+| hash `Iter` | `hash_map/iter.rs:191`, `192` | pass | 6 / 6 | pass | 0 | none |
+| hash `IterMut` | `193`, `194` | pass | 6 / 6 | pass | 0 | none |
+| hash `IntoIter` | `259`, `260` | pass | 6 / 6 | pass | 0 | none |
+| hash `Drain` | `432`, `433` | pass | 6 / 6 | pass | 0 | none |
+| hash `ExtractIf` | `478`, `482` | pass | 2 / 2 | pass | 0 | none |
+| `Vec` | `vec.rs:93`, `94` | pass | 29 / 50 | pass | 15 | owner closure (`owner_closure.py`, `Vec`), charge closure (`Vec`) |
+| `VecDeque` | `deque.rs:36`, `40` | pass | 36 / 58 | pass | 12 | owner closure (`VecDeque`), charge closure (`VecDeque`) |
+| `Box` | `boxed.rs:229`, `232` | pass | 39 / 51 | pass | 6 | charge closure (`Box`) |
+| boxed slice `IntoIter` | `boxed/slice.rs:275`, `277` | pass | 4 / 4 | pass | 0 | charge closure (`IntoIter`) |
+| `Strong` over `AtomicCount` | `shared.rs:572`, `578` | not built | 32 / 63 | **fail**: `fetch_add`, `fetch_sub`, `compare_exchange` on the counters, `Cell::set` of `LocalCount` (the method is generic in the counter), `core::ptr::addr_eq` unresolved | 19 | (stays stated) |
+| `Weak` over `AtomicCount` | `shared.rs:584`, `590` | not built | 9 / 21 | **fail**: `compare_exchange`, `Cell::set`, `addr_eq` | 0 | (stays stated) |
+
+The `parameter-code` entries are, for the collections, the user's `Eq`,
+`Hash`, `Borrow`, `Debug`, `TryClone` and `TryCloneIn` of `K`, `V` and `T`,
+and the user's closures (`fold`, `partition_point`, `binary_search_by`),
+each given a reference into the storage. The failure of `Strong` and `Weak`
+on product code that does write through `&self` is the expected outcome and a
+check of the checker on real code.
+
+If the owner confirms the rule, the 8 impl lines of `Vec`, `VecDeque`, `Box`
+and the boxed slice `IntoIter` meet (E), (O) and (W). The 12 hash lines meet
+(E) and (W) but not (O). Those rows are bound by other units' binding
+scripts; they were not rebound here.
+
+#### Controls
+
+(W), each in a scratch copy of the product, its MIR rebuilt, the type
+expected to fail (9 of 9 detected):
+
+| Control | Defect | Detected as |
+| --- | --- | --- |
+| `hash-direct-write` | `HashMap::len` writes through `self.table.ctrl` | violation in `len` |
+| `hash-helper-write` | `HashMap::capacity` passes `self.table.ctrl` to a helper that writes | violation in the helper `poke` |
+| `hash-unresolved-call` | `HashMap::is_empty` passes the pointer to `core::ptr::addr_eq` (not in the tables) | unresolved |
+| `hash-integer-round-trip` | `HashMap::len` transmutes the pointer to `usize`, casts it back and writes | violation in `len` |
+| `iter-direct-write` | hash `Iter::size_hint` writes through `self.scan.ctrl` | violation |
+| `vec-direct-write` | `Vec::capacity` writes through `self.ptr` | violation |
+| `vec-closure-write` | `Vec::is_empty` writes through `self.ptr` inside a closure it calls | violation in the closure |
+| `deque-helper-drop` | `VecDeque::len` passes `self.ptr` to a helper that drops in place | violation in the helper |
+| `box-direct-write` | `Box::deref` writes through `self.ptr` | violation |
+
+(E): hash domain 7 of 7 (above), owner domain 3 of 3: a raw pointer field
+added to `VecDeque` (refused), `T: Sync` removed from the `Vec` `Sync` impl
+(positive fails), the `Vec` reading changed to a shared borrow (positive
+fails). Owner domain: 8 positive assertions compile; 20 of 20 negative
+variants fail to compile; no conservative bound.
+
+#### What the checks do not establish
+
+- (W) reads the MIR of the host target (`x86_64-unknown-linux-gnu`) with the
+  default features; code under other `cfg`s (the aarch64 NEON group kernels,
+  the Windows, Apple and BSD entropy sources) is not in this MIR. Their
+  `&self` paths are the same group loads and calls; they were not checked.
+- The analysis is flow-insensitive within a function (a local is tainted if
+  any assignment taints it) and keys function contexts by the tainted
+  parameters; it over-approximates and has passed only after the refinements
+  recorded above.
+- `parameter-code` is not a pass of the type parameter's code; it is where
+  the rule relies on the impl's bounds.
+- A value read out of the memory by `ptr::read` and dropped is a copy; its
+  ownership is (O), not (W).
+
+The exploratory source-text tools (`tools/panic-audit/src/bin/shared_access.rs`,
+`scripts/shared_writes.py`) are superseded by the MIR check and are not wired
+into any check.
+
+#### Checks (2026-12-08, this tree, one at a time)
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/shared_writes_mir.py --controls` (fresh MIR; `rustc 1.100.0-nightly (8925ea358 2026-08-20)`, toolchain `nightly-2026-08-21`, flags `-Zunpretty=mir -Ztrim-diagnostic-paths=no`; 3,268 functions) | 10 types pass; 9 of 9 controls detected | 1 min 6 s |
+| the same MIR, `--types shared::Strong shared::Weak` | both fail (counter writes, `addr_eq`), as expected | under 10 s |
+| `python3 scripts/auto_trait_shadow.py --domain hash --controls` | pass; 12 positive, 32 of 32 negative, 4 of 4 conservative; 7 of 7 controls | 15 s |
+| `python3 scripts/auto_trait_shadow.py --domain owned --controls` | pass; 8 positive, 20 of 20 negative; 3 of 3 controls | 9 s |
+| `python3 scripts/test_verify.py` | 115 tests OK (new: `test_shared_writes_mir_finds_a_shared_write_through_the_pointer`) | 6 min 35 s |
+| `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy all features and core) | 7 min 8 s |
+| `bash scripts/verify.sh --check docs` | PASS (run before this table was added) | under 1 min |
+
+Not run: `scripts/source_certificate.py` (no row changed), Miri, the link
+profiles.
+
 
 ### Composition of the credit and allocation closures (owner decisions of 2026-12-08)
 
@@ -11554,6 +11830,91 @@ before any row moves:
 Rows of types without (O) (the hash types today) do not take the basis. The
 `Strong`/`Weak` rows stay stated.
 
+#### Auto-trait rows: the two conditions of the owner's acceptance, implemented (2026-12-09)
+
+Branch `claude/i16-hash`. Checker `scripts/shared_writes_mir.py`. No product
+file changes by this step (`git diff 7fbd2dc -- src` is empty; `7fbd2dc` is the merge of the coordinator head). No row moved: condition
+2 flags one current site, reported below before any row moves.
+
+**Condition 1 (targets).** `TARGETS` lists the host `x86_64-unknown-linux-gnu`
+and `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`,
+`aarch64-apple-darwin`. Each target's MIR is built with `--target` on the
+pinned nightly. A target that is not run (`--targets` leaves it out) or that
+produces no MIR is printed as `UNVERIFIED`, together with every checked type.
+All four targets were installed and produced MIR in this run.
+
+**Condition 2 (`drop` of a value read out of the memory).** A value is
+*read out* when it comes from memory reached through the pointer (taint kind
+`PTR`), or from a whole-object read of the shared object (`ROOT`), on a path
+from `&self`. Three forms count:
+
+- a call in the pinned table `READ_OUT` (`ptr::read`, `read_unaligned`,
+  `read_volatile` in all three spellings, `MaybeUninit::assume_init_read`,
+  `ManuallyDrop::take`, `mem::transmute_copy`);
+- a `copy` or `move` of a dereference of a `PTR` local (the inlined form of a
+  read);
+- a `COPY_INTO` call (`copy`, `copy_nonoverlapping`, `copy_to*`) from a
+  tainted source into a local.
+
+A *consuming use* of such a value is a violation. That is a `move` or `copy`
+operand of it (optimized MIR prints a last use as `copy`), a `drop` of it, or
+returning it in `_0`. It is a violation only when the value's type may own a
+resource (`may_drop`). Types that may not own one: primitives, references, raw
+pointers, `NonNull`, `NonZero`, `MaybeUninit`, `ManuallyDrop`, `PhantomData`,
+`Layout`, and crate types that are `Copy` (derived or implemented, scanned
+from the source). Type parameters and unknown types count as owning.
+`core::mem::drop` and `core::mem::forget` are consuming uses like any other
+call.
+
+Controls for condition 2, detected: `vec-read-drop` (a `ptr::read` of an
+element passed to `mem::drop` in `Vec::len`) and `deque-read-scope-drop` (a
+`ptr::read` bound in `VecDeque::is_empty` and dropped at scope end). Control
+detection is now relative to the unchanged source. A control counts as
+detected only when it adds a violation or unresolved call that the unchanged
+source does not have, compared without positions and local numbers. All 11
+controls were detected. The unit test
+`test_shared_writes_mir_condition_two_flags_consumed_read_out_values` covers
+the forms above and the non-violations: a `Copy` element, a copy of a field
+of the shared object itself, and an unconsumed read.
+
+**Site flagged (reported before rows move).** `boxed.rs:152`, in
+`TryClone for Box<T, P>::try_clone(&self)`, does
+`ptr.as_ptr().write(self.ptr.as_ptr().read())` under `T::copy_witness()`. A
+`T` read out of the shared allocation is moved into the new allocation. The
+rule flags this on all four targets, so `Box` fails (W).
+
+Not flagged by the rule's wording, and reported with it: `Vec::try_clone`
+(`vec.rs:574`-`583`) and `VecDeque::try_clone` (`deque/traits.rs:92`) make
+the same bitwise duplication under the copy witness. They do it with
+`copy_nonoverlapping` straight into the new allocation, so no value is read
+out into a local and consumed on the `&self` path.
+
+| Type | x86_64 Linux | aarch64 Linux | x86_64 Windows MSVC | aarch64 Apple |
+| --- | --- | --- | --- | --- |
+| `Vec` | PASS | PASS | PASS | PASS |
+| `VecDeque` | PASS | PASS | PASS | PASS |
+| boxed slice `IntoIter` | PASS | PASS | PASS | PASS |
+| `Box` | FAIL (condition 2, `boxed.rs:152`) | FAIL (same) | FAIL (same) | FAIL (same) |
+| `HashMap` | PASS | FAIL: 11 unresolved NEON intrinsics (`core::arch::aarch64`) | PASS | FAIL: same as aarch64 Linux |
+| hash iterators (5 types) | PASS | PASS | PASS | PASS |
+
+The hash types have no (O), so they do not take the basis whatever the (W)
+result.
+
+Checks run for this step (source at the merge `7fbd2dc`, checker at this
+commit):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/shared_writes_mir.py --controls` (4 targets, 11 controls) | ran; table above; 11/11 controls detected |
+| `python3 scripts/auto_trait_shadow.py --domain owned --controls` | PASS (8 positive, 20 negative, 3 controls) |
+| `python3 -m unittest test_verify` (in `scripts/`) | 117 OK |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS |
+| `bash scripts/verify.sh` (quick) on the shell's default `stable` 1.97 | FAIL in `clippy-all` (`question_mark` in `btree_map/view/bplus/fixed.rs`, unchanged file): not the pinned toolchain, recorded, not counted |
+
+Not run: `scripts/source_certificate.py` (no row changed), Kani, Verus, Miri,
+the link profiles.
+
 #### Auto-trait rows: the copy-witness exemption of condition 2 accepted by the owner (2026-12-09)
 
 The hash unit implemented both conditions (branch `claude/i16-hash` at
@@ -11629,6 +11990,596 @@ approved).
    - A row that is not covered stays stated and is reported.
    - The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
      twice) are not in this decision: the Arc counter rows stay stated.
+
+#### Owner decision of 2026-12-09: the B-tree rule text (second version)
+
+The owner's answer, in the owner's words: "이름은 알아서 적당히 정해야할 사항
+5개는 권장대로 하면 될거같믄데" (choose suitable names; the five items as
+recommended). Recorded as follows, against the second draft version on
+`claude/i16-btree` at `80aa26b`:
+
+- **Names.** The draft names are kept. `local-induction@projection` is for
+  rows whose kernels are all covered exhaustively by Kani.
+  `model-projection@sampled-kani` is for rows whose function calls an
+  internal-children merge or steal. Neither name is merged into the other or
+  into any existing basis.
+- **Item 1 (conditions).** As drafted: condition 1 admits the pinned
+  exhaustive case split with its missing-case control, and every harness has
+  at least one satisfied cover. Condition 8 (samples) holds for
+  `model-projection@sampled-kani` only, and samples never count toward
+  condition 1. Condition 3 also pins the case predicate.
+- **Item 2 (completion).** Rows of both bases are reported under their own
+  names and counts and do not block completion. In the certificate summary,
+  each `model-projection@sampled-kani` row is flagged "sampled" and printed
+  with the campaign status (`not run`, `partial n of 3,388`, or
+  `complete on <digest>`). The campaign itself runs only on a separate
+  explicit owner go-ahead.
+- **Item 3 (instantiation).** `K = V = ()` suffices for these rows. The
+  existing `u8` kernel harnesses cover the moves of sized pairs. The
+  instantiation is printed with each row.
+- **Item 4 (level loops).** Each level loop is covered by three parts, each
+  listed with the row: the kernels its body calls, the existing Verus
+  maintained caller of one iteration with its whole-body pin, and the
+  caller's premises at every iteration as a model theorem. The loop body is
+  on the projection side.
+- **Item 5 (map words).** An owner closure of `BTreeMap` over `root`,
+  `height` and `len`, built in the existing closure mechanism.
+- **Item 7 (distinct children).** "The children `0..=count` of an internal
+  node are pairwise distinct" joins the node-local condition. It is an
+  executable predicate in the statement file, asserted by every harness, with
+  no product change.
+
+Still required before any row moves, as the draft states:
+- the mapping of each of the 221 rows to its kernels, maintained callers and
+  model theorem;
+- items 5 and 7 built and verified;
+- the checker extended to grant the basis per row, with its controls.
+
+No row has moved.
+
+#### Owner decision of 2026-12-09: the storage pairing of a hash table (unit 5, question 2)
+
+The owner's answer, in the owner's words: "승인" (approved).
+
+Rule B pairs an owner's pointer with `layout::array::<T>(cap)`, or with the
+dangling pointer when `cap == 0` or `T` is zero-sized. It is extended by the
+pairing I3 of a hash table:
+
+- For a nonempty table, `ctrl - offset` is the start of one live allocation of
+  exactly `checked_layout(size_of::<(K, V)>(), align_of::<(K, V)>(), buckets)`.
+  Here `offset` is the second result of that call and `buckets = mask + 1`.
+- For an empty table, `ctrl` is dangling and never read.
+
+Conditions:
+
+- I3 gets its own model text (a `paired_table` predicate) and a lemma. The
+  lemma derives `hash_table(t, mask)` (`raw_valid` of the slot array and of
+  the `mask + 17` control bytes) from the allocator item, as `paired_storage`
+  derives `raw_valid`.
+- The extension covers this pairing only, with the zero-sized pair case
+  included as a real allocation. It is not a general rule for other layouts.
+- Controls: a changed offset, a changed layout and a dangling `ctrl` of a
+  nonempty table must each be refused.
+- The pairing has to be established at every writer of `ctrl` (the three
+  literals, the whole-table moves and swaps). Until an approved closure does
+  that, no row moves on the pairing alone.
+
+Questions 1 (fixed bucket counts) and 6 (the every-word shape closure) are
+still open.
+
+#### Correction: item 2 of the B-tree rule text is under owner re-review (2026-12-09)
+
+The coordinator put item 2 to the owner as the session's proposal ("rows of
+both bases do not block completion, as with the other named bases"). That
+framing omitted a recorded owner decision: the fourth set of 2026-11-30,
+decision 1. It says that a row which relies on anything built here that is
+not proved (such as a projection) blocks completion, and that there is no
+separate non-blocking class for it. Both B-tree bases rely on a reviewed
+projection (condition 4), and `model-projection@sampled-kani` also relies on
+samples.
+
+Until the owner decides again with this fact stated:
+- item 2 of the subsection above has no effect;
+- the rows of both bases block completion;
+- the certificate implements no non-blocking effect for them.
+The names and items 1, 3, 4, 5 and 7 stand.
+
+#### Owner decision of 2026-12-09: B-tree item 2, a temporary non-blocking exception
+
+The owner was told the omitted fact: the fourth set of 2026-11-30, decision 1,
+makes a row that relies on an unproved projection block completion. The
+owner's answer, in the owner's words: "비트리는 일단 안막고 투영으로 유지해봐
+추후엔 막겠지만 지금 내쪽 리뷰가 한계점임 다른거 부터 잘 보는게 맞아보임"
+(for now, don't block the B-tree rows and keep them on the projection; they
+will block later, but my review is at its limit right now, and it seems right
+to look at the other units properly first).
+
+Recorded as follows:
+
+- **Scope.** Rows of `local-induction@projection` and
+  `model-projection@sampled-kani` do not block completion for now. This is a
+  temporary exception to decision 1 of the fourth set, for these two B-tree
+  bases only. Decision 1 stands for every other basis.
+- **Certificate labels.** The certificate prints every such row with
+  "temporary non-blocking exception (owner, 2026-12-09); relies on a reviewed
+  projection". A `model-projection@sampled-kani` row also gets "sampled" and
+  the campaign status.
+- **Summary.** The certificate summary prints the number of rows under the
+  exception separately. They are not folded into any proved count.
+- **End of the exception.** The owner has said these rows will block
+  completion later. The exception ends when the owner says so, and the
+  coordinator raises it again when the other units are settled.
+
+This supersedes the correction subsection above. Item 2 now has the effect
+stated here.
+
+#### Owner decision of 2026-12-09: hash table, a trial of the local-plus-model direction (replaces question 1)
+
+The owner proposed a direction: prove small cases with Kani, then extend them
+to every size with Verus. The coordinator explained what each part would be:
+
+| Part | Tool | Status of the evidence |
+| --- | --- | --- |
+| (1) Writers that change one slot and its mirror (`insert_at`, `erase`, `set_control`, the per-slot steps of the iterators) | actual-Rust Kani with `mask` a free word | a solver proof, if it is feasible: the change of `len`, `growth` and the tombstone count is determined by the old and new byte of the one slot, so the whole control array is not needed. Not yet tried |
+| (2) Loops over the whole table (`rehash`, `resize`, `Clear::run`, `try_clone`, the probe and scan loops) | a Verus model of the control array at every size | a model proof |
+| (3) Connection of (2) to the product loops | reviewed projection with pinned source text, as in the B-tree bases | not a proof; under decision 1 of the fourth set of 2026-11-30 such rows block completion unless the owner decides otherwise |
+
+Product-source Verus is not available for `RawTable`, because it holds a
+`NonNull`. Question 6 (`cfg(kani)` loop contracts on the product loops) stays
+as the alternative for part (2) that needs no projection.
+
+The owner's answer, in the owner's words: "한번 테스트해보자이방향으로"
+(let's test it in this direction). Question 1 (fixed bucket counts) is not
+taken. The hash unit is asked for a trial only:
+
+1. Try part (1) with `mask` a free word on the real product functions. Use
+   the existing approved bases and mechanisms only: no product change, and
+   harnesses only under `cfg(kani)`. Report time, memory, covers and
+   controls.
+2. Draft the scope of the Verus model for part (2) and the list of pinned
+   product bodies for part (3). Don't build the full model.
+3. Report and stop. No row moves, and no new basis name is granted, until the
+   owner decides on the trial result.
+
+#### Auto-trait rows: the copy-witness exemption implemented and the eight rows wired (2026-12-09)
+
+Branch `claude/i16-hash`, after merging `7492d77` as `b6760af`. This step
+changes no product file (`git diff b6760af -- src` is empty).
+
+**Exemption (owner decision `7492d77`).** `scripts/shared_writes_mir.py`
+now parses basic blocks, their successors and `switchInt` terminators.
+`witness_guards` finds each `<X as TryClone>::copy_witness()` call and the
+block entered only on `Some`. Two guard shapes are recognised: `is_some(&w)`
+switched with arms `0` and `otherwise`, and `discriminant(w)` with arm `1`.
+`dominators` computes the dominator sets from `bb0`. A consumed read-out
+value is reported as `exempt`, not a violation, only when all of the
+following hold:
+
+1. the use is the value argument (index 1) of a raw write
+   (`ptr::write`, `write_unaligned`, in the three spellings);
+2. the write's destination is not tainted, so it is not reached from the
+   shared object;
+3. the value's type is the witness type `X`;
+4. the guarded block dominates both the read and the write.
+
+Any other consumption of the same value is still a violation, a drop
+included.
+
+Every exempted site is printed with the row. Today there is one:
+`boxed::<impl at src/boxed.rs:118>::try_clone`, guard `bb3`, on all four
+targets. `Vec::try_clone` and `VecDeque::try_clone` duplicate with
+`copy_nonoverlapping` into the new allocation. They are not flagged, so they
+are not exempted either.
+
+Controls for the exemption's edge, both detected:
+
+- `box-unguarded-read-write`: the same read and write into exclusive storage
+  (`MaybeUninit::as_mut_ptr`) in `Box::deref`, without a witness guard;
+- `box-guarded-read-drop`: a value read inside the guard of `Box::try_clone`
+  and dropped.
+
+The unit test covers a guarded write (exempt), an unguarded write, a write
+through the shared pointer, a witness of another type, and a read in the
+`None` arm (all violations). All 13 (W) controls were detected.
+
+**The eight rows.** `scripts/auto_trait_basis.py` lists them in `ROWS`,
+pinned by file and impl text (whitespace removed) and checked present at
+their lines: `vec.rs:93`, `94`, `deque.rs:36`, `40`, `boxed.rs:229`, `232`,
+`boxed/slice.rs:275`, `277`. A row takes the disposition `auto-trait-shadow`
+(added to `premise_status.DISPOSITIONS` and `NAMED_BASES`, hook
+`auto_trait_basis`, called after `handle_basis`) only while all of the
+following hold:
+
+- (E) domain `owned` passes, every row's bounds are among its negatives, and
+  its controls are detected (`auto-trait-shadow:E:owned`);
+- (W) passes for the row's type on the host MIR, and no other target that
+  ran failed for it;
+- every (W) control is detected (`auto-trait-shadow:W:controls`);
+- the charge closure is checked (`charge-closure:checked`) and lists the type;
+- for `Vec` and `VecDeque`, the certificate's owner closure report has the
+  owner closed.
+
+The basis is selected by site, like `handle_closure.basis`, so the rows'
+contracts were not rebound. `source_certificate.py` runs
+`auto_trait_basis.run`, adds its tokens, records the report under
+`auto_trait`, and prints every row with each of the four targets (pass, FAIL
+or unverified), its exempted sites and the stated limits.
+
+Standalone run of `python3 scripts/auto_trait_basis.py`:
+
+| Row | (E) | x86_64 Linux | aarch64 Linux | x86_64 Windows MSVC | aarch64 Apple | Exempted sites |
+| --- | --- | --- | --- | --- | --- | --- |
+| `vec.rs:93`, `94` | pass | pass | pass | pass | pass | none |
+| `deque.rs:36`, `40` | pass | pass | pass | pass | pass | none |
+| `boxed.rs:229`, `232` | pass | pass | pass | pass | pass | `Box::try_clone` (`boxed.rs:118` impl), guard `bb3` |
+| `boxed/slice.rs:275`, `277` | pass | pass | pass | pass | pass | none |
+
+Rows moved: none yet in a certificate run. The eight rows move from
+`premise-stated-not-proved` to `auto-trait-shadow` when
+`source_certificate.py` runs with the closures checked. That run was not done
+here; the coordinator verifies it on merge.
+
+#### Auto-trait rows: the coordinator's review of `a324865` (2026-12-09)
+
+The coordinator's review of `scripts/shared_writes_mir.py` (by reading, not
+by running) named two gaps in condition 2. Three controls were added for them
+before any certificate run. Run on the code as it was, two were missed and one
+was detected only as an unresolved call, not through condition 2:
+
+| Control | Defect | Before the fix | After the fix |
+| --- | --- | --- | --- |
+| `vec-maybeuninit-assume-init` | read as `MaybeUninit<T>`, `assume_init()`, dropped | detected only as unresolved `assume_init` | detected (consumes a read-out value) |
+| `vec-manuallydrop-into-inner` | read as `ManuallyDrop<T>`, `into_inner()`, dropped | missed | detected |
+| `vec-copy-name-collision` | a non-`Copy` `vec::Cursor` (with `Drop`) named like the `Copy` `btree_map::iter::Cursor`, read and dropped | missed | detected |
+
+Fixes, with nothing else weakened:
+
+1. A value is also read out when a `move` or `copy` of a read-out value, or a
+   call given a read-out value by value, produces it. This covers
+   `assume_init`, `into_inner`, casts, fields and aggregates. It applies only
+   when the source operand carries ownership bits (`latent`): a type that may
+   own a resource, or a `MaybeUninit`, `ManuallyDrop`, `Option`, tuple or
+   array of one. Propagation from every value was tried first and flagged
+   results of calls on references and `Copy` values (for example the `Result`
+   of `try_clone_into_in` called with a read-out `&T`), so it was narrowed to
+   ownership-carrying sources.
+2. The type of a consumed operand is the outermost projection's type
+   (`((_4.1: ManuallyDrop<T>).0: T)` is a `T`).
+3. `Copy` types are matched by full MIR path, formed from the file's module
+   path (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). The hand list of bare
+   names is removed. A type in an inline module is not listed, so it counts as
+   owning.
+
+Checks after the review fixes (product source unchanged since `b6760af`):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/auto_trait_basis.py` | exit 0; (E) pass (20 negatives, 3/3 controls); (W) all four targets ran, `Vec`, `VecDeque`, `Box`, boxed slice `IntoIter` pass on each, one exempt site (`Box::try_clone`) per target; 16/16 (W) controls detected |
+| `python3 -m unittest test_verify` (1.95.0) | 118 OK (one expected-count dict gained the `auto-trait-shadow` key) |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS |
+
+Not run: `scripts/source_certificate.py` (the run that moves the eight rows),
+Kani, Verus, Miri, the link profiles.
+
+#### Coordinator verification of the auto-trait-shadow merge (claude/i16-hash `80f75b7`, merged as `3a26556`)
+
+All runs were done one at a time on the merged tree, with Rust 1.95.0 and the
+MIR of nightly-2026-08-21.
+
+| Check | Result |
+| --- | --- |
+| `scripts/auto_trait_basis.py`, first run | exit 0. The three cross targets printed as **unverified** (no MIR), because their `core` was not installed for the nightly here. The checker reported this correctly and did not count those targets as passing |
+| `rustup target add` for the nightly (aarch64-linux, windows-msvc, aarch64-apple), then `auto_trait_basis.py` again | exit 0. (W) passes on all **4** targets for all 8 pinned impl rows. One exempt site is printed, `Box::try_clone` (copy witness, guard `bb3`), and no other |
+| `scripts/shared_writes_mir.py --controls` | exit 0, **16 of 16** controls detected. These include the three controls of the coordinator review: `vec-maybeuninit-assume-init`, `vec-manuallydrop-into-inner` and `vec-copy-name-collision`. Each is detected through condition 2 |
+| `scripts/test_verify.py` | 118 tests OK |
+| machine-code identity (`bytecheck.sh` against `72c1872`) | same in every profile, 0 different |
+| recount with the auto-trait tokens (the certificate's inputs, run outside `source_certificate.py`) | `auto-trait-shadow`: **2**; `premise-stated-not-proved`: 587 → **585** |
+
+**Why 2 rows and not 8.** `auto_trait_basis.ROWS` pins 8 `unsafe impl` sites.
+In the premise-row inventory of the certificate (1,197 rows), only the two
+`VecDeque` impls (`src/deque.rs:36`, `40`) are premise rows. The six impls of
+`Vec` (`src/vec.rs:93`, `94`), `Box` (`src/boxed.rs:229`, `232`) and the boxed
+slice `IntoIter` (`src/boxed/slice.rs:275`, `277`) are not in the inventory
+under any disposition, so the basis moves no count for them. The unit's
+report ("wire the 8 rows") referred to the 8 pinned impl sites, not to 8
+premise rows.
+
+Not run on the merged tree: the full `source_certificate.py`, Kani, Verus,
+Miri and Loom. The hash rows of `hash_auto_trait_owner` (12) stay stated:
+they have no (O).
+
+### The typed-transfer and Rc macro rows (owner decision of 2026-12-09, item 2)
+
+Record: "Owner decisions of 2026-12-09", item 2, on `claude/busy-turing-9o50cg`
+(`10142d6`). The rows may take `pinned-handle-induction+trust` when each row's
+credit transfer across the type change is covered by a listed harness or pin
+of the composition. The decision names `downcast`, the two `assume_init`,
+`try_into_array`, `try_default`, `rc_unsize`, `rc_weak_unsize` and
+`pin_rc_unsize` twice: 9 rows. (My report before the decision called them 8;
+that was a miscount.) No product file changed.
+
+**Coverage, per row** (`handle_closure.TRANSFER`, checked by
+`check_transfers`): the cast the row performs is a question-B pin
+(`TRANSFER_PINS` into `FROM_RAW`), and every harness listed with the row
+contains the call of the row's function (`TRANSFER_RUNS`).
+
+| Row function | Question-B pin of its cast | Handle harness (payload through the new handle) | Credit harness (the words across the transfer) |
+| --- | --- | --- | --- |
+| `try_into_array` | `try_into_array` | `handle_slice_casts_keep_the_payload_place` | `credit_converting_constructors_start_with_one_strong_credit` |
+| `try_default` (`Strong<[T], C>`) | the slice `assume_init` | `handle_assume_init_keeps_the_payload_place` | none: the handle harness asserts `strong_count == 1` and `weak_count == 0` of the result |
+| `downcast` | `downcast` | `handle_unsizing_and_raw_casts_keep_the_payload_place` | `credit_unsizing_and_downcast_keep_the_credit` |
+| `rc_unsize` | `rc_unsize` | the same | the same |
+| `rc_weak_unsize` | `rc_weak_unsize` | the same | the same |
+| `pin_rc_unsize` (2 rows) | `pin_rc_unsize` (its cast is `rc_unsize`'s) | the same | the same |
+| `assume_init` (`Strong<MaybeUninit<T>>`) | `assume_init` | `handle_assume_init_keeps_the_payload_place` | `credit_sized_constructors_start_with_one_strong_credit` |
+| `assume_init` (`Strong<[MaybeUninit<T>]>`) | the slice `assume_init` | the same | `credit_slice_constructors_start_with_one_strong_credit` |
+
+`try_default` was run by no harness before this step. One call was added to
+`handle_assume_init_keeps_the_payload_place` (`cfg(kani)` only):
+`<Rc<[u64]> as TryDefault>::try_default()`, with its length and its two counts
+asserted. No credit harness runs it; its credit words are the two count
+assertions in the handle harness, and its cast is the pinned slice
+`assume_init` cast. Every row is covered; no row of the list stays stated.
+
+The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize` twice)
+are not in the decision and stay stated; the unit test checks that no Arc
+macro row has the basis.
+
+**Rows moved** (9; every old disposition premise-stated-not-proved):
+
+| Contract | Site | Function | New disposition | Instantiation |
+| --- | --- | --- | --- | --- |
+| `shared_payload_extent` | `src/shared/convert.rs:114` | `try_into_array` | `pinned-handle-induction+trust` | [u64] of length 1 and 2, N = 2; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/convert.rs:242` | `try_default` | `pinned-handle-induction+trust` | [u64] of length 0; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/traits.rs:93` | `downcast` | `pinned-handle-induction+trust` | u64 as dyn Any; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/unsize.rs:9` | `rc_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/unsize.rs:36` | `rc_weak_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/unsize.rs:60` | `pin_rc_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any, pinned; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/unsize.rs:61` | `pin_rc_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any, pinned; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/value.rs:160` | `assume_init` | `pinned-handle-induction+trust` | u64; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/value.rs:318` | `assume_init` | `pinned-handle-induction+trust` | [u64] of length 0 and 2; Rc, Unmetered |
+
+**Controls added** (`handle_closure.py --controls`, 14 now): a transfer row
+whose harness does not run its function (`try_default` given the `get_mut`
+harness) and a transfer row whose cast has no question-B pin are refused. The
+12 Kani product-defect controls of the composition already include one per
+cast these rows perform.
+
+**Checks** (this tree, one at a time; a first full run was lost to a
+container restart and was rerun from the start):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/handle_closure.py --controls --kani --kani-controls` | 21 rows; 7 of 7 harnesses, 9 covers; 14 controls refused; 12 Kani controls detected | 2 min 13 s |
+| `python3 scripts/verify_shared.py --kani --mutations` | PASS, exit 0: 187 bindings; Kani 52 of 52, 2 of 2 budget, 6 of 6 reduced-count; credit 15, allocation 10 and 1, handle 7 again by exact name; Kani controls 8, 9 and 12 detected; 34 Verus and compiled controls detected | 21 min 21 s |
+| `python3 scripts/test_verify.py` | 114 tests OK | 6 min |
+| `bash scripts/verify.sh` (quick) | PASS | 6 min 24 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | |
+| machine code, 8 executables, `336ef86` against this tree | 691/834/706/645/573/844/723/705 function bodies, 0 different; this tree rebuilt in the base directory byte-identical for all eight | |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri, `owner_closure.py
+--controls`, `verify_deque.py`.
+
+**Unit counts now** (shared bindings under `src/shared.rs` and
+`src/shared/`): solver-and-source-connected 21, `trust-boundary` 10,
+`pinned-credit-induction+trust` 26, `instantiated-kani` 1,
+`instantiated-kani+local` 31, `pinned-handle-induction+trust` 21,
+premise-stated-not-proved 24; total 134. 103 rows moved against `336ef86`
+(97 under `src/shared*`, 6 under `src/budget*`).
+
+**Rows left stated (24):** the 14 `AtomicCount` bodies (owner decision on
+question 3); the 7 `shared_source_retirement` rows (no approved rule for the
+layout size at retirement); the 4 Arc macro rows. (14 + 7 + 4 = 25 includes
+`AtomicCount::retire`, which is both an `AtomicCount` body and a retirement
+row: 24 rows.)
+
+#### Coordinator verification of the typed-transfer merge (claude/i16-shared `f897d62`, merged as `c4c9daf`)
+
+**Correction of the decision record.** Item 2 of "Owner decisions of
+2026-12-09" says "the 8 typed-transfer and Rc macro rows". Its own list names
+9 sites: `downcast`, `assume_init` twice, `try_into_array`, `try_default`,
+`rc_unsize`, `rc_weak_unsize`, and `pin_rc_unsize` twice. The decision covers
+these 9.
+
+**`try_default`.** Before this step, no harness ran this function. The unit
+added one call to the handle harness `handle_assume_init_keeps_the_payload_place`.
+That harness is `cfg(kani)` only, and the call asserts `len 0`,
+`strong_count 1` and `weak_count 0`. No credit-closure harness runs it. The
+row's cast is covered by the question-B pin of the slice `assume_init`. The
+decision's condition is "a listed harness or pin", and that holds. The row is
+recorded as covered by the handle harness and the pin, not by a credit
+harness.
+
+Runs on the merged tree, one at a time:
+
+| Check | Result |
+| --- | --- |
+| `scripts/handle_closure.py --controls --kani --kani-controls` | exit 0: 21 rows, 7 of 7 harnesses (9 covers), 14 of 14 text controls refused, 12 of 12 Kani controls detected. Its standalone `status` prints `blocked`, because it lists the tokens of the other closures that only the certificate run supplies; this is not a failure |
+| `scripts/verify_shared.py --kani --mutations` | exit 0: 187 bindings, `Kani=True`, controls detected |
+| `scripts/test_verify.py` | 118 tests OK |
+| machine-code identity (`bytecheck.sh` against `72c1872`) | same in every profile, 0 different |
+| recount | `pinned-handle-induction+trust`: 12 → **21**; `premise-stated-not-proved`: 585 → **576** |
+
+Not run on the merged tree: the full `source_certificate.py`, Loom and Miri.
+
+#### Hash table: the local-plus-model trial (owner decision `dc06a68`), result (2026-12-09)
+
+A trial only. No row moves and no basis name is granted. The only product
+file touched is `src/collections/hash_map/proofs.rs`, which is `#[cfg(kani)]`
+(`mod proofs;` in `hash_map.rs`) and is not built into the product. Runner:
+`scripts/hash_slot_trial.py`. It runs one job at a time under an 11 GiB
+address-space cap, records elapsed time and peak child RSS, and puts logs in
+`target/verification/hash-trial/`.
+
+**Part (1): single-slot writers, actual-Rust Kani 0.68.0 / CBMC 6.11.0.**
+Module `collections::hash_map::proofs::slot_trial`, `(K, V) = (u8, u8)`,
+`buckets = 2^k`. Each harness checks four things:
+
+- the written byte and its mirror;
+- every other control byte `j` (a free index) is unchanged;
+- `Δlen = full(new) − full(old)` and `Δgrowth = empty(new) − empty(old)` (the
+  tombstone count is not a field; its change is that of the `DELETED` class of
+  the same byte);
+- for `insert_at` and `erase`, the slot's pair.
+
+| Harness | Table | Result | Time (incl. build) | Peak RSS | Covers |
+| --- | --- | --- | --- | --- | --- |
+| `trial_set_control_writes_the_byte_and_its_mirror_only` | `RawTable::allocate`, free `k` | pass | 14.0 s | 552 MiB | 4/4: k ≥ 40, k < 4, mirrored byte, unmirrored byte |
+| `trial_insert_at_counts_follow_the_slot_class` | `RawTable::allocate`, free `k`; old byte `EMPTY` or `DELETED` set by `set_control` | pass | 20.8 s | 581 MiB | 4/4: k ≥ 40, k < 4, tombstone reused, empty slot used |
+| `trial_erase_counts_follow_the_slot_class` | the `checked_layout` allocation without the `EMPTY` fill, so every control byte starts arbitrary; old byte full, set by `set_control` | pass | 45.1 s | 640 MiB | 4/4: k ≥ 40, k < 4, tombstone left, empty slot left |
+
+Assumptions of the harnesses (caller facts, not proved here): `index <
+buckets`; for `insert_at` the slot is vacant, and `growth > 0` when it is
+`EMPTY`; for `erase` the slot is full with an initialized pair, `len > 0` and
+`growth < usize::MAX`.
+
+Controls: deliberate product defects in a scratch copy of `raw.rs`. A control
+counts as detected only when Kani names a failed check; an out-of-memory
+result is not a detection.
+
+| Control | Defect | Harness | Result |
+| --- | --- | --- | --- |
+| `set-control-no-mirror` | the mirror byte is not written | `set_control` | detected |
+| `set-control-extra-byte` | one more byte written at `buckets` | `set_control` | detected |
+| `insert-at-growth-on-tombstone` | growth decremented on a reused tombstone too | `insert_at` | detected (also trips the checked subtraction of `wrapping_sub` when growth is 0) |
+| `erase-growth-on-tombstone` | growth incremented when a tombstone is left | `erase` | detected |
+| `erase-len-kept` | `len` not decremented | `erase` | detected |
+
+What was infeasible, or is not covered:
+
+- **`mask` as a full free word.** CBMC encodes a pointer as object bits plus
+  offset bits (16 + 48 by default), so a table of `2^47` or more buckets is
+  past `2^48` bytes and the offset checks fail. That is a limit of the
+  encoding, not of the product: with the default encoding k ≤ 46 passes and
+  k = 47 fails; with `--object-bits 8`, k ≤ 53 passes and the full word still
+  fails. The harnesses use `k ≤ 46` (`TRIAL_K_LIMIT`); tables of `2^47` or
+  more buckets are not covered by part (1).
+- **First `erase` attempt.** It ran on an `allocate`d table with 32 havoc
+  stores and reached 13.6 GB RSS. CBMC ran out of memory, the kernel killed
+  processes, and the session's worker restarted. Rebuilt as above
+  (arbitrary bytes from the allocation, no havoc stores), it runs in 640 MiB.
+  Kani prints `VERIFICATION:- FAILED` for an out-of-memory run too; the
+  runner now classifies that as `oom`.
+- **Iterator per-slot steps.** In `IntoIter::next`/`fold` and
+  `Drain::next`/`fold`, retiring a slot (`set_control(index, EMPTY)` and
+  `len - 1`, when `(K, V)` needs drop) is inline, and the iterators' `table`
+  field is private to `iter.rs`. From `proofs.rs` only the bytes (through a
+  saved `ctrl`) and `Scan::remaining` are observable, not `table.len`. A
+  harness that checks `Δtable.len` needs a `#[cfg(kani)]` child module inside
+  `iter.rs` (a product file, with a machine-code identity check). Not done in
+  this trial. `Scan::fill_group` also loops over groups, so with a free mask
+  the visited slot would have to sit in group 0. `Iter` and `IterMut` steps
+  write no control byte.
+
+**Part (2), draft scope of the Verus model (not built).** The model state is
+the control array `c: Seq<u8>` of length `buckets + 16`, with `buckets = 2^k`
+for every `k`. Its invariant:
+
+- `c[buckets + i] == c[i % buckets]` for `i < 16`;
+- `len == #{i < buckets | full(c[i])}`;
+- `growth == capacity_for(mask) − len − #{i < buckets | c[i] == DELETED}`.
+
+Part (1)'s writers are the model's one-slot update; that step is what the
+trial checked in Rust. Loops to model, each with its postcondition:
+
+| Product loop | Model obligation |
+| --- | --- |
+| `RawTable::find` (`raw.rs` 233/238), `find_insert` (270/276), `vacant` (320) | the triangular probe over `groups` visits every group once (`probe_next` stride); returns a full slot with the tag, or a vacant slot, or none; terminates within `groups` steps |
+| `RawTable::rehash` (397, 414, 420) | phase 1 marks every full byte pending and every other byte `EMPTY`; phase 2 reinserts each pending slot exactly once; at the end `len` is unchanged, there are no tombstones and `growth = capacity_for(mask) − len` |
+| `Clear::run` (468, 477, 487) and the owner drops through it (`Owner::drop`, `Drain::drop`) | every full slot dropped exactly once (also when a drop unwinds: `pending`/`index` frontier); then all bytes `EMPTY`, `len = 0`, `growth = capacity_for(mask)` |
+| `Scan::fill_group` / `fold_indices` (`iter.rs` 27, 57, 63) | visits each full slot of the snapshot exactly once in increasing order; `remaining` counts the unvisited full slots |
+| `ExtractIf::try_next` (`iter.rs` 457), `HashMap::try_retain` (`hash_map.rs` 147) | the scan composed with part (1)'s `erase` step |
+| `HashMap::resize` (`hash_map.rs` 334) | every full source slot moved once into the new table by `insert_at` (part (1)); source scanned once |
+| `HashMap::try_clone` (`hash_map.rs` 520), `try_clone_in` (560), `RawTable::try_clone_copy` | the copy has the same full set and tags; counts equal |
+
+**Part (3), product bodies to pin for the reviewed projection (draft list).**
+`src/collections/hash_map/raw.rs`:
+
+- `RawTable::find`, `find_insert`, `vacant`, `rehash`, `clear`,
+  `try_clone_copy`, `allocate`;
+- `Clear::run` and `Drop for Clear`, `Owner`, `Storage`, `Free`;
+- the part (1) writers `set_control`, `insert_at`, `erase`.
+
+`src/collections/hash_map/geometry.rs`: `mirror`, `probe_next`,
+`checked_sizes`.
+
+`src/collections/hash_map/iter.rs`:
+
+- `Scan::new`, `fill_group`, `take_cached`, `next`, `fold_indices`;
+- `next`/`fold` of `IntoIter` and `Drain`, `Drop for Drain` and `Restore`,
+  `ExtractIf::try_next`.
+
+`src/collections/hash_map.rs`: `try_retain`, `resize`, `try_clone`,
+`try_clone_in`, `Drop for HashMap`.
+
+Under decision 1 of the fourth set of 2026-11-30, a reviewed projection is
+not a proof, and its rows block completion unless the owner decides
+otherwise. Question 6 (`cfg(kani)` loop contracts on these product loops)
+remains the alternative for part (2) that needs no projection.
+
+#### Hash table: the storage pairing I3 (owner decision `73b0d3d`), model text, lemma and controls (2026-12-09)
+
+`tools/memory-proof/hash-map.verus.rs`, after `hash_table`:
+
+- `paired_table(t, mask, live, start, bytes, offset)`. For a live table it
+  says:
+  - the pair layout facts: `is_pow2(align)`, `align > 0`, `size % align == 0`;
+  - `table_allocation(start, bytes, align)`: `start > 0`,
+    `start % table_align(align) == 0` (`table_align` is `max(align, 16)`),
+    `start + bytes <= usize::MAX`;
+  - `ctrl == start + offset`;
+  - the controls are `mask + 17` bytes of size and alignment 1;
+  - the slots are `mask + 1` elements ending at `ctrl`.
+
+  Otherwise (empty) `ctrl` is address 1, the dangling `NonNull<u8>`. The
+  allocator item and the pair-layout facts are trusted, as in
+  `paired_storage`. The predicate is specific to this pairing.
+- `paired_table_valid` (the lemma) derives `hash_table(t, mask)` (`raw_valid`
+  of the slot array and of the `mask + 17` control bytes) from
+  `paired_table(t, mask, true, ...)` and the layout facts that `checked_sizes`
+  ensures (`offset >= size * buckets`, `bytes == offset + buckets + 16`,
+  `bytes <= isize::MAX`, `offset % table_align == 0`), as `paired_raw`
+  derives `raw_valid`. The zero-sized pair is a real allocation (`size = 0`,
+  slots at `ctrl`). Helper lemmas:
+  - `small_pow2_divides_16`: a power of two below 16 divides 16;
+  - `one_is_pow2`;
+  - `multiple_of_multiple`.
+- `hash_paired_table_caller` calls the product `geometry::checked_sizes`. It
+  turns its `offset & (align - 1) == 0` into `offset % align == 0` by bit
+  vector, and proves that every live table paired with the result is a
+  `hash_table`.
+
+Result: the composed model (storage kernel + model + product crate, Verus
+0.2026.11.02, `RUSTUP_TOOLCHAIN=1.95.0`) gives 490 verified, 0 errors.
+
+Controls (`scripts/verify_hash_map.py`, `SOLVER_CONTROLS`, run by
+`--mutations`), each detected with one error inside `paired_table_valid`:
+
+| Control | Change | Refusal |
+| --- | --- | --- |
+| `paired_table_offset_changed` | `ctrl == start + offset + 16` | `hash_table` not established |
+| `paired_table_layout_changed` | `table_allocation(start, offset, ...)` (the allocation without the control span) | `hash_table` not established |
+| `paired_table_dangling_live` | a live table may have `ctrl == 1` | a lemma precondition fails |
+
+Not done, as the decision requires: establishing the pairing at every writer
+of `ctrl` (the three literals, the whole-table moves and swaps). No row moves
+on the pairing alone, and no row is bound to it.
+
+Checks for the trial and the pairing (`src` change since `24cfbb4`: only the
+`#[cfg(kani)]` module `src/collections/hash_map/proofs.rs`):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/hash_slot_trial.py`, each harness alone, then `--controls` | 3/3 pass, 5/5 controls detected (tables above) |
+| composed hash model with the pairing (storage kernel + model + product crate) | 490 verified, 0 errors; 3/3 pairing controls detected |
+| `python3 -m unittest test_verify` (1.95.0) | 118 OK |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS (an earlier run failed `format` on the new harness lines; fixed with `rustfmt`) |
+
+Not run: the full `verify_hash_map.py --mutations` (all of its controls),
+`source_certificate.py`, Miri, the link profiles. The trial's Kani harnesses
+are not in `verify_hash_map.HARNESSES`. That script's existing Kani run uses
+`--object-bits 12`; under it the trial's size limit would move to about
+`k <= 50`, which was not run.
 
 
 ## Unit 3: B-tree

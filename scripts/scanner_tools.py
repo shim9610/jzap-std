@@ -19,6 +19,6 @@ def _build():
 
 
 def scanner(name):
-    if name not in {'unsafe_sites', 'state_sites', 'memory'}:
+    if name not in {'unsafe_sites', 'state_sites', 'memory', 'shared_access'}:
         raise ValueError('Unknown source scanner: ' + name)
     return _build() / name

@@ -44,6 +44,11 @@ SOLVER_CONTROLS=[
  ('clone_double_count','            len = add(len, 1);\n        }\n        index = add(index, 1);','            len = add(len, 2);\n        }\n        index = add(index, 1);'),
  ('clone_without_source_count','    if len > capacity {\n        return;\n    }\n','    if len > mask {\n        return;\n    }\n'),
  ('growth_reversed','    sub(raw::capacity_for(mask), len)\n}','    sub(len, raw::capacity_for(mask))\n}'),
+ # The hash-table pairing I3 (owner decision 73b0d3d): a changed offset, a
+ # changed layout and a dangling control pointer of a live table are refused.
+ ('paired_table_offset_changed','        && t.controls.base as int == start as int + offset as int\n','        && t.controls.base as int == start as int + offset as int + 16\n'),
+ ('paired_table_layout_changed','        && table_allocation(start, bytes, t.slots.align)\n','        && table_allocation(start, offset, t.slots.align)\n'),
+ ('paired_table_dangling_live','    if live {\n        is_pow2(t.slots.align as int)','    if live && t.controls.base != 1 {\n        is_pow2(t.slots.align as int)'),
  ('reset_short_span','let controls = add(buckets, group::WIDTH);\n    assert(offset + controls == bytes);\n    let _filled','let controls = add(buckets, 8);\n    assert(offset + controls == bytes);\n    let _filled'),
 ]
 SOURCE_CONTROLS=[

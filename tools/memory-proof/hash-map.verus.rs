@@ -31,6 +31,136 @@ spec fn hash_table(t: HashTable, mask: usize) -> bool {
     raw_valid(t.slots) && t.slots.cap == mask + 1
     && raw_valid(t.controls) && t.controls.cap == mask + 17 && t.controls.size == 1
 }
+// Rule B extended by the hash-table pairing I3 (owner decision of 2026-12-09,
+// `73b0d3d`). For a nonempty table, `ctrl - offset` is the start of one live
+// allocation of exactly `checked_layout(size_of::<(K, V)>(), align_of::<(K, V)>(),
+// buckets)`, `buckets = mask + 1`: `bytes` and `offset` are the results of
+// `checked_sizes`, the alignment is `table_align`. For an empty table `ctrl`
+// is dangling (`NonNull::<u8>::dangling()`, address 1) and never read.
+// Trusted as in `paired_storage`: the allocator item (a live allocation is
+// nonnull, aligned and inside the address space) and the compiler facts of a
+// pair layout (a power-of-two alignment that divides the size). This pairing
+// only; the zero-sized pair is a real allocation of the same layout.
+spec fn table_align(alignment: usize) -> int {
+    if alignment < 16 { 16 } else { alignment as int }
+}
+spec fn table_allocation(start: usize, bytes: usize, alignment: usize) -> bool {
+    start > 0 && start as int % table_align(alignment) == 0
+        && start as int + bytes as int <= usize::MAX as int
+}
+spec fn paired_table(t: HashTable, mask: usize, live: bool, start: usize, bytes: usize, offset: usize) -> bool {
+    if live {
+        is_pow2(t.slots.align as int) && t.slots.align > 0
+        && t.slots.size as int % t.slots.align as int == 0
+        && table_allocation(start, bytes, t.slots.align)
+        && t.controls.base as int == start as int + offset as int
+        && t.controls.cap == mask + 17 && t.controls.size == 1 && t.controls.align == 1
+        && t.slots.cap == mask + 1
+        && t.slots.base as int + (mask as int + 1) * t.slots.size as int == t.controls.base as int
+    } else {
+        t.controls.base == 1
+    }
+}
+proof fn small_pow2_divides_16(a: int)
+    requires is_pow2(a), 0 < a < 16,
+    ensures 16int % a == 0,
+{
+    is_pow2_equiv(a);
+    reveal(is_pow2);
+    let n = choose|n: nat| vstd::arithmetic::power::pow(2, n) == a;
+    assert(pow2(n) == a);
+    lemma2_to64();
+    if n >= 4 {
+        if n > 4 { lemma_pow2_strictly_increases(4, n); }
+        assert(false);
+    }
+    assert(n == 0 || n == 1 || n == 2 || n == 3);
+}
+proof fn one_is_pow2()
+    ensures is_pow2(1),
+{
+    is_pow2_equiv(1);
+    reveal(is_pow2);
+    lemma2_to64();
+    assert(vstd::arithmetic::power::pow(2, 0) == 1) by { reveal(vstd::arithmetic::power::pow); }
+}
+// A multiple of `l`, where `l` is a multiple of `a`, is a multiple of `a`.
+proof fn multiple_of_multiple(x: int, l: int, a: int)
+    requires 0 < a, 0 < l, x % l == 0, l % a == 0,
+    ensures x % a == 0,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, l);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(l, a);
+    let q = (x / l) * (l / a);
+    assert(x == q * a) by(nonlinear_arith)
+        requires x == l * (x / l), l == a * (l / a), q == (x / l) * (l / a);
+    vstd::arithmetic::div_mod::lemma_mod_multiples_basic(q, a);
+}
+// I3 gives `hash_table`, as `paired_raw` gives `raw_valid` from the pairing:
+// the layout facts are those `checked_sizes` ensures for this shape.
+proof fn paired_table_valid(t: HashTable, mask: usize, start: usize, bytes: usize, offset: usize)
+    requires table_shape(mask), paired_table(t, mask, true, start, bytes, offset),
+        offset as int >= t.slots.size as int * (mask as int + 1),
+        bytes as int == offset as int + mask as int + 1 + 16,
+        bytes <= isize::MAX,
+        offset as int % table_align(t.slots.align) == 0,
+    ensures hash_table(t, mask),
+{
+    let a = t.slots.align as int;
+    let l = table_align(t.slots.align);
+    let size = t.slots.size as int;
+    let p = size * (mask as int + 1);
+    assert(0 <= p) by(nonlinear_arith) requires size >= 0, mask as int >= 0, p == size * (mask as int + 1);
+    assert(p == t.slots.cap as int * t.slots.size as int) by(nonlinear_arith)
+        requires p == size * (mask as int + 1), t.slots.cap == mask + 1, size == t.slots.size as int;
+    if t.slots.align < 16 {
+        small_pow2_divides_16(a);
+    } else {
+        vstd::arithmetic::div_mod::lemma_mod_self_0(a);
+    }
+    multiple_of_multiple(start as int, l, a);
+    multiple_of_multiple(offset as int, l, a);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(size, a);
+    let qs = size / a;
+    assert(p == (qs * (mask as int + 1)) * a) by(nonlinear_arith)
+        requires size == a * qs + size % a, size % a == 0, p == size * (mask as int + 1);
+    vstd::arithmetic::div_mod::lemma_mod_multiples_basic(qs * (mask as int + 1), a);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(start as int, a);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(offset as int, a);
+    let q = start as int / a + offset as int / a - qs * (mask as int + 1);
+    assert(t.slots.base as int == q * a) by(nonlinear_arith)
+        requires t.slots.base as int == start as int + offset as int - p,
+            start as int == a * (start as int / a), offset as int == a * (offset as int / a),
+            p == (qs * (mask as int + 1)) * a,
+            q == start as int / a + offset as int / a - qs * (mask as int + 1);
+    vstd::arithmetic::div_mod::lemma_mod_multiples_basic(q, a);
+    one_is_pow2();
+}
+// The pairing composed with the product's `checked_sizes`: every live table
+// paired with the layout admitted for its shape is a `hash_table`.
+fn hash_paired_table_caller(size: usize, alignment: usize, mask: usize)
+    requires layout_align(alignment), table_shape(mask),
+{
+    let buckets = hash_buckets(mask);
+    let Ok((bytes, offset)) = geometry::checked_sizes(size, alignment, buckets) else { return; };
+    let align: usize = if alignment < 16 { 16 } else { alignment };
+    proof {
+        if alignment < 16 {
+            assert(align & ((align - 1) as usize) == 0) by(bit_vector) requires align == 16;
+        }
+    }
+    assert(offset % align == 0) by(bit_vector)
+        requires offset & ((align - 1) as usize) == 0, align & ((align - 1) as usize) == 0, align > 0;
+    assert(offset as int % table_align(alignment) == 0);
+    proof {
+        assert forall|t: HashTable, start: usize|
+            #[trigger] paired_table(t, mask, true, start, bytes, offset)
+                && t.slots.size == size && t.slots.align == alignment
+            implies hash_table(t, mask) by {
+            paired_table_valid(t, mask, start, bytes, offset);
+        }
+    }
+}
 // RawTable::slot: `ctrl.cast::<(K, V)>().sub(index + 1)` and the access.
 spec fn hash_slot(t: HashTable, mask: usize, index: usize) -> bool {
     doc_ptr_sub(allocation_of(t.slots), slot_address(t.slots, (mask + 1) as usize),

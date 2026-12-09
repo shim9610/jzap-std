@@ -79,7 +79,22 @@ CONTROLS = [
 ]
 
 
+# `fold` with `len == 1` and one group (k <= 4): the scan loops of
+# `fold_indices` and the three loops of `Clear::run` (the table drop at the
+# end: after the retire the group is all EMPTY) each need at most one pass.
+FOLD_LOOPS = [
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsb_B3_INtB3_8IntoIterhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1M_51retire_into_iter_fold_changes_len_and_slot_together0E0EB9_.0',
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsb_B3_INtB3_8IntoIterhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1M_51retire_into_iter_fold_changes_len_and_slot_together0E0EB9_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.0',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.2',
+]
+
+
 def full(harness):
+    if harness == RETIRE_HARNESSES[2]:
+        bounds = [a for x in [FILL_GROUP_LOOP] + FOLD_LOOPS for a in ('--unwindset', x + ':2')]
+        return RETIRE + harness, ['-Z', 'unstable-options', '--cbmc-args', *bounds]
     return (RETIRE + harness, RETIRE_ARGS) if harness in RETIRE_HARNESSES else (MODULE + harness, [])
 
 

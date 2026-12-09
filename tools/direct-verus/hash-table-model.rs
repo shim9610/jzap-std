@@ -1477,4 +1477,111 @@ fn rehash(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usize, 
     true
 }
 
+/// `RawTable::try_clone_copy`: all `buckets + 16` control bytes are copied
+/// and the counts taken from the source; the copy is a valid table.
+fn try_clone_copy(src: &Vec<u8>, buckets: usize, len: usize, growth: usize) -> (out: (Vec<u8>, usize, usize))
+    requires table(src@, buckets as int, len as int, growth as int),
+    ensures table(out.0@, buckets as int, out.1 as int, out.2 as int), out.0@ == src@,
+{
+    let n = buckets + 16;
+    let mut dst: Vec<u8> = Vec::new();
+    let mut k = 0usize;
+    while k < n
+        invariant n == buckets + 16, n == src@.len(), k <= n, dst@.len() == k,
+            forall|j: int| 0 <= j < k ==> #[trigger] dst@[j] == src@[j],
+        decreases n - k,
+    {
+        dst.push(src[k]);
+        k = k + 1;
+    }
+    proof { assert(dst@ =~= src@); }
+    (dst, len, growth)
+}
+
+/// `HashMap::try_clone_in`: a read-only scan of the source (`Iter`) visits
+/// `len` pairs; each is inserted into the result by the raw insert step.
+fn try_clone_in(src: &Vec<u8>, buckets: usize, len: usize, dst: &mut Vec<u8>, nb: usize, dlen: &mut usize,
+    dgrowth: &mut usize, hashes: &Vec<u64>, o: &Vec<bool>) -> (visited: usize)
+    requires layout(src@, buckets as int), len as int == count(src@, buckets as int, is_full()),
+        table(old(dst)@, nb as int, *old(dlen) as int, *old(dgrowth) as int),
+    ensures visited == len, table(final(dst)@, nb as int, *final(dlen) as int, *final(dgrowth) as int),
+{
+    proof { scan_new(src@, buckets as int, len as int); count_bound(src@, buckets as int, is_full()); }
+    let mut s = ScanState { group: 0, bits: 0, remaining: len };
+    let ghost mut lo: int = 0;
+    let mut visited = 0usize;
+    let mut q = 0usize;
+    loop
+        invariant layout(src@, buckets as int), frontier(src@, buckets as int, s, lo), lo >= 0,
+            visited + s.remaining == len, table(dst@, nb as int, *dlen as int, *dgrowth as int),
+        ensures visited == len, table(dst@, nb as int, *dlen as int, *dgrowth as int),
+        decreases s.remaining,
+    {
+        match scan_next(src, buckets, &mut s, Ghost(lo)) {
+            None => { break; }
+            Some(i) => {
+                proof { lo = i + 1; }
+                visited = visited + 1;
+                let h = if q < hashes.len() { hashes[q] } else { 0 };
+                q = if q < usize::MAX { q + 1 } else { q };
+                let _ = insert_one(dst, nb, dlen, dgrowth, h, o);
+            }
+        }
+    }
+    visited
+}
+
+/// `IntoIter::fold` and `Drain::fold` (when the pair needs drop): the scan of
+/// `fold_indices` with the retire step on every visit; the callback sees
+/// `len` slots in increasing order and every byte it saw is EMPTY after.
+fn retire_fold(c: &mut Vec<u8>, buckets: usize, len: &mut usize) -> (visits: Ghost<Seq<int>>)
+    requires layout(old(c)@, buckets as int), *old(len) as int == count(old(c)@, buckets as int, is_full()),
+    ensures layout(final(c)@, buckets as int), *final(len) == 0, visits@.len() == *old(len), increasing(visits@),
+        forall|k: int| 0 <= k < visits@.len() ==> 0 <= #[trigger] visits@[k] < buckets && full(old(c)@[visits@[k]])
+            && final(c)@[visits@[k]] == EMPTY,
+{
+    proof { scan_new(c@, buckets as int, *len as int); count_bound(c@, buckets as int, is_full()); }
+    let mut s = ScanState { group: 0, bits: 0, remaining: *len };
+    let ghost mut seen: Seq<int> = Seq::empty();
+    let ghost mut lo: int = 0;
+    let ghost c0 = c@;
+    while s.remaining > 0
+        invariant layout(c@, buckets as int), frontier(c@, buckets as int, s, lo), lo >= 0,
+            *len as int == count(c@, buckets as int, is_full()), seen.len() + s.remaining == *old(len),
+            increasing(seen), s.remaining == *len,
+            forall|k: int| 0 <= k < seen.len() ==> 0 <= #[trigger] seen[k] < lo && seen[k] < buckets
+                && full(c0[seen[k]]) && c@[seen[k]] == EMPTY,
+            forall|j: int| lo <= j < buckets ==> #[trigger] c@[j] == c0[j],
+        ensures s.remaining == 0,
+        decreases s.remaining,
+    {
+        if !fill_group(c, buckets, &mut s, Ghost(lo)) {
+            break;
+        }
+        let ghost start = s.remaining;
+        while s.bits != 0
+            invariant layout(c@, buckets as int), frontier(c@, buckets as int, s, lo), lo >= 0,
+                *len as int == count(c@, buckets as int, is_full()), seen.len() + s.remaining == *old(len),
+                increasing(seen), s.remaining == *len, s.remaining < start || s.bits != 0, s.remaining <= start,
+                forall|k: int| 0 <= k < seen.len() ==> 0 <= #[trigger] seen[k] < lo && seen[k] < buckets
+                    && full(c0[seen[k]]) && c@[seen[k]] == EMPTY,
+                forall|j: int| lo <= j < buckets ==> #[trigger] c@[j] == c0[j],
+            decreases pc(s.bits, 16),
+        {
+            let i = take_cached(c, buckets, &mut s, Ghost(lo));
+            proof {
+                pc_bound(s.bits, 16);
+                write_keeps_frontier(c@, buckets as int, s, i as int, EMPTY);
+                retire_keeps_len(c@, buckets as int, *len as int, i as int);
+                set_slot_counts(c@, buckets as int, i as int, EMPTY, is_full());
+                count_bound(c@, buckets as int, is_full());
+            }
+            set_control(c, buckets, i, EMPTY);
+            *len = *len - 1;
+            proof { seen = seen.push(i as int); lo = i + 1; }
+        }
+    }
+    Ghost(seen)
+}
+
 } // verus!

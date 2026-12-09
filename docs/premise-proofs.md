@@ -12562,6 +12562,83 @@ loop invariants to a function contract, which the coordinating session said
 it would take to the owner. Without it the three merge samples stay
 out-of-memory results in the committed form.
 
+#### The `edges` contract committed, and the samples rerun (owner decision of 2026-12-09, item 1)
+
+The owner approved one Kani function contract on `node.rs` ("Owner decisions
+of 2026-12-09", item 1, recorded in `10142d6`). Applied here:
+
+- `src/collections/btree_map/node.rs` gained three `cfg_attr(kani, ..)`
+  attributes on `edges` (`requires` both spans inside the twelve slots,
+  `modifies` the destination span as words, `ensures` every destination word
+  equals the old source word), two `cfg(kani)` helpers
+  (`contract_edge_words`, `contract_edges_copied`) and the `cfg(kani)` module
+  `contract_proofs` with the `proof_for_contract` harness
+  `edges_meets_its_contract`. No line was removed or changed; no visibility
+  changed (`stub_verified` names the private function); the unsafe-site
+  inventory of `node.rs` is unchanged (55 rows), and the review seal of
+  `node.rs` in `scripts/btree_bindings.py` was updated for it.
+- The three merge samples carry `#[kani::stub_verified(node::edges)]`.
+  `btree_local.check` admits exactly that stub on exactly those samples
+  (`CONTRACT_SAMPLES`); two new text controls refuse another stubbed function
+  and the stub on an unlisted sample. `btree_local.py --samples` runs the
+  contract proof first and does not run the merge samples unless it
+  verifies.
+
+**Machine-code identity.** The recorded conditions name `bytecheck.sh` and
+the commit `72c1872`; neither exists in this repository (no branch of
+`origin` contains `72c1872`; the hash appears in this document as the base of
+a unit 2 check). The check was run in the form of rule F, against the head
+before the contract (`35bb20d`, the merge of `10142d6` into this branch):
+release builds with `RUSTFLAGS="-C symbol-mangling-version=v0"`, a fresh
+target directory for every build, all in the same directory, of the five
+rule F executables and the two B-tree executables of
+`tools/throughput-analysis`.
+
+| Executable | base vs new (`cmp`) | base vs base rebuilt (`cmp`) | `codegen_diff.py` base vs new | control |
+| --- | --- | --- | --- | --- |
+| `deque` | identical | identical | 691 same, 0 different | 0 different (no B-tree code) |
+| `jzap-throughput-analysis` | identical | identical | 834 same, 0 different | 0 different (no B-tree code) |
+| `string` | identical | identical | 706 same, 0 different | 0 different (no B-tree code) |
+| `binary_heap` | identical | identical | 645 same, 0 different | 0 different (no B-tree code) |
+| `scratch_slice` | identical | identical | 573 same, 0 different | 0 different (no B-tree code) |
+| `btree` | identical | identical | 749 same, 0 different | **37 different** |
+| `btree_set` | identical | identical | 833 same, 0 different | **79 different** |
+
+The control adds `#[inline(never)]` to `edges` outside `cfg(kani)`; the check
+reports it in both executables that contain the B-tree. A first attempt of
+this check reused the build directory with `cargo clean -p` failures masked,
+which could have compared stale builds; it was discarded and the table is
+from the rerun with a fresh target directory per build.
+
+**Runs** (each alone, 15 GB machine; memory is the maximum over the sample
+runs so far, CBMC only):
+
+| Run | Result | Time |
+| --- | --- | ---: |
+| `edges_meets_its_contract` (alone, before any sample) | verified | 75 s; 47 s in the samples run |
+| merge sample (0, 0, 10), contract stub, default solver | verified, 3 of 3 covers | 469 s |
+| merge sample (10, 10, 0) | verified, 1 of 3 covers | 391 s |
+| merge sample (5, 4, 5) | verified, 2 of 3 covers | 450 s |
+| steal-left (10, 11, 0), Kissat | verified, 1 of 2 covers | 838 s |
+| steal-left (0, 1, 10) | verified, 2 of 2 covers | 924 s |
+| steal-right (0, 0, 11) | verified, 2 of 2 covers | 608 s |
+| steal-right (10, 10, 1) | verified, 1 of 2 covers | 699 s |
+
+Peak memory of the merge samples about 11 GB. All seven samples now verify
+in the committed form. They remain samples under the draft basis
+`model-projection@sampled-kani`, whose rule text is open; no row moved.
+
+**Final checks on this tree** (each alone): `btree_local.py --kani --verus
+--controls`: `status: pass`, `complete: true`; split 117 s / 3.1 GB, insert
+173 s / 4.3 GB, root-link 16 s, merge-leaves 212 s / 4.4 GB (3 of 3 covers),
+steal-left-leaves 124 s, steal-right-leaves 107 s; Verus 42 verified, 0
+errors; 7 Kani product mutations and 9 Verus weakenings detected, 9 text
+defects refused. `bash scripts/verify.sh` (quick): PASS; 120 script tests OK
+(355 s), `cargo fmt`, `cargo test --all-features` 463 passed and 0 failed,
+clippy with all and with no features. `btree_bindings.check()`: 225
+bindings. Not run: `verify_btree.py --kani`, `verify_direct_verus.py`,
+`source_certificate.py`, Miri, the exhaustive campaign.
+
 #### Draft rule text, second version (open items 1 to 5 and 7)
 
 Draft for the owner, prepared on 2026-12-08 after the owner's decision on the

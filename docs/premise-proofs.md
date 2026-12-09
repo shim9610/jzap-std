@@ -14110,3 +14110,314 @@ built yet:
 
 These theorems, together with the 62 rows that need models, the 30 that need
 callers and the 4 that need local steps, continue under the owner's option (a).
+
+#### Hash table, local-plus-model step 1: the iterator retire step (owner decision `be2bd7f`, 2026-12-09)
+
+**Where.** The harnesses are in `iter::scan_proofs::retire`
+(`src/collections/hash_map/scan_proofs.rs`). `scan_proofs` is already
+declared in `src/collections/hash_map/iter.rs` as a `#[cfg(kani)]` child
+module (the precedent of the deque `guard_proofs`, decision `711ab1c`), so no
+new declaration was needed. The nested module reads the private `table` and
+`scan` fields of `IntoIter` and `Drain`. No product file changes.
+
+**The table.** It has `2^k` buckets and uses the layout `RawTable::allocate`
+admits (`raw::checked_layout` and its offset), with no `EMPTY` fill:
+- one full slot `index` in group 0, written by the product `set_control`;
+- the other 15 bytes of group 0 are `EMPTY`;
+- every other control byte is arbitrary;
+- `len` is an arbitrary positive word.
+
+The pair `(u8, D)` needs drop, so the retire branch runs.
+
+**What is checked.**
+
+- `IntoIter::next` and `Drain::next`: `table.len` and `scan.remaining` drop
+  by one; the slot byte and its mirror become `EMPTY`; any other control byte
+  (a free index) is unchanged.
+- `IntoIter::fold` with `len == 1`: inside the callback, before the item is
+  used, the slot and its mirror are `EMPTY`. `table.len` cannot be observed:
+  `fold` consumes the iterator and drops it at its end.
+
+**Loop bounds.** Group 0 holds the visited slot, so `Scan::fill_group` exits
+after one pass. With the global unwind of 17 it was unrolled 17 times, each
+time with `group::vacant`'s 16-byte loop (Kani builds the portable loop):
+
+- `IntoIter::next` ran 30 min and ran out of memory at the 11 GiB cap;
+- a first rebuild of the table still ran out of memory at k < 8 and at k < 4;
+- the `fold` harness ran 20 min (4.67 M program steps) and ran out of memory.
+
+Fix: CBMC `--unwindset` bounds of 2 on each outer loop that needs one pass:
+`fill_group`; for `fold`, also `fold_indices`' two loops and `Clear::run`'s
+three loops (the table drop at the end; after the retire the group is all
+`EMPTY`). CBMC's unwinding assertions stay on, so a loop that needed a
+second pass would fail the check. The bounds are in
+`scripts/hash_slot_trial.py`. Passing several loops as one comma-joined
+`--unwindset` did not apply the bounds; one `--unwindset` per loop does.
+
+| Harness | k | Result | Time (incl. build) | Peak RSS | Cover k ≥ 40 |
+| --- | --- | --- | --- | --- | --- |
+| `retire_into_iter_next_changes_len_and_slot_together` | 2–46 | pass | 35.1 s | 1.5 GiB | satisfied |
+| `retire_drain_next_changes_len_and_slot_together` | 2–46 | pass | 38.8 s | 1.5 GiB | satisfied |
+| `retire_into_iter_fold_changes_len_and_slot_together` | 2–4 | pass | 145.2 s | 9.8 GiB | unsatisfiable (k ≤ 4) |
+
+Controls are applied in place to `iter.rs` and restored, with the file's
+SHA-256 checked after each. The loop IDs name this crate build, so a scratch
+copy at another path would not get the bounds. All three were detected:
+
+| Control | Defect | Result |
+| --- | --- | --- |
+| `into-iter-next-len-kept` | `IntoIter::next` keeps `len` (line 221) | detected |
+| `drain-next-byte-kept` | `Drain::next` keeps the slot byte (line 382) | detected |
+| `into-iter-fold-byte-kept` | `IntoIter::fold` keeps the slot byte (line 234) | detected |
+
+Not covered: `Drain::fold` (it has the same two statements as
+`IntoIter::fold`); `fold` for k > 4 and `table.len` in `fold`; tables of
+`2^47` or more buckets.
+
+**Rule F (2).** The baseline is this tree with `proofs.rs` and
+`scan_proofs.rs` taken back to `24cfbb4`, isolating this unit's `cfg(kani)`
+changes. Both trees were built in the same directory with
+`RUSTFLAGS="-C symbol-mangling-version=v0"`, toolchain 1.95.0, and `cargo
+build --release --locked --offline --features hash-map,hash-set` of
+`tools/throughput-analysis` (15 executables). `cmp`: all 15 are
+byte-identical, including `hash_map` and `hash_set`, which contain `HashMap`
+code (160 and 139 `jzap::collections::hash_map` symbols). `codegen_diff.py`
+on those two: 800 and 835 bodies, 0 different. The offline build needed the
+locked optional dependency `brie-tree` in the local cache (`cargo fetch
+--locked`).
+
+#### Hash table, local-plus-model step 2: the Verus loop model (2026-12-09)
+
+`tools/direct-verus/hash-table-model.rs` is a standalone Verus crate, checked
+with `--no-cheating`. The runner `scripts/hash_local.py` checks that the code
+(comments stripped) has no `assume`, `admit`, `external_body`, external
+specification or `#[verifier::external...]`, and then runs Verus. No product
+file changes.
+
+**State and invariant.** The control array is `c: Seq<u8>` of
+`buckets + 16` bytes, with `buckets` a power of two (bit form) from 4 up to
+`usize::MAX / 2`. The invariant `layout` says:
+
+- every byte is full, `EMPTY` or `DELETED`;
+- each slot's mirror equals the slot;
+- a small table's bytes from `buckets` to 16 are `EMPTY` padding.
+
+The invariant `counted` says `len` is the number of full slots and
+`growth = capacity_for(mask) − len − tombstones`. `empty_table_exists`
+shows that a table of all `EMPTY` bytes satisfies `layout` and `counted`, so
+the invariant is not vacuous.
+
+**One-slot update.** `set_slot` writes a slot and its mirror:
+
+- `set_slot_counts`: the counts change by the class of the old and the new
+  byte;
+- `insert_keeps_table`, `erase_keeps_table` and `retire_keeps_len`: the deltas
+  that the trial and step 1 Kani harnesses check on the product writers.
+
+**Loop functions.** Each follows the product's control flow. Callback
+results (`equal`, `hash`, predicates, an unwind) come from arbitrary oracle
+sequences.
+
+| Model function | Product | Proved, at every size |
+| --- | --- | --- |
+| `read_group`, `read_vacant`, `first`, `clear` | `group::matching` / `vacant` / `any_empty` / `first_vacant`, `first`, `clear_first` (portable form) | lanes exactly the bytes of the class; lowest lane; one lane cleared |
+| `fill_group`, `take_cached`, `scan_next`, `fold_indices` | `Scan` | each full slot visited once, increasing; `remaining` exact; the `remaining = 0; return false` branch unreachable when `remaining > 0` |
+| `set_control`, `clear_run` | `set_control`, `Clear::run` (both `pending` values) | without `pending`: every full slot retired once, then all bytes `EMPTY`, `len = 0`, `growth = capacity`. With `pending`: every `DELETED` slot retired, valid table. Any group-aligned start: covers a run resumed after an unwind |
+| `find`, `find_insert`, `vacant` (with `wrap_lane`, `probe_next`, `groups`) | the probe loops | a returned slot is below the buckets and holds the tag (occupied) or a vacant byte. Termination is by the group count or the stride bound. The `first_vacant` fallback is reachable only in tables of 4 or 8 buckets |
+| `try_retain`, `extract_if_next`, `retire_next`, `retire_fold` (with `write_keeps_frontier`) | `HashMap::try_retain`, `ExtractIf::try_next`, `IntoIter`/`Drain` `next` and `fold` | erasing or retiring the visited slot keeps the scan frontier and the table; every pair visited once |
+| `try_clone`, `try_clone_copy`, `try_clone_in`, `insert_one` | `HashMap::try_clone`, `RawTable::try_clone_copy`, `HashMap::try_clone_in` (scan, then the raw insert step) | the copy is a valid table with the source counts; `try_clone_in` visits `len` pairs and keeps the result valid |
+| `resize` | `HashMap::resize` | every pair placed by `vacant` in a fresh table; the result holds `len` pairs with `growth = capacity − len`, or an error |
+| `rehash` | `RawTable::rehash` | `len` = full + pending throughout; the swap loop terminates (pending count drops); the end has no tombstones and `growth = capacity − len`; the `vacant` failure and an unwinding `hash` exit through `clear_run` with `pending` |
+
+`insert_one` returns "not placed" where the product's `try_insert` would
+first grow the table; the growth itself is `resize`.
+
+Result: 122 verified, 0 errors in 4 s.
+
+**Model controls** (`hash_local.py --controls`). Ten weakenings, each refused
+by Verus with a verification error and no compile error:
+
+- `mirror-one-past`;
+- `erase-growth-on-tombstone` and `insert-growth-kept`;
+- `scan-half-group` and `clear-len-kept`;
+- `probe-index-unmasked` and `vacant-without-byte-check`;
+- `rehash-move-on-tombstone`;
+- `layout-without-padding`;
+- `retain-growth-on-tombstone`.
+
+Found while building the model:
+- My first `layout` constrained bytes past the end of a small table's array.
+  It was corrected before any result was recorded.
+- `usize::MAX` is not fixed in Verus, so the size bound is
+  `buckets <= usize::MAX / 2` rather than a 64-bit constant.
+
+#### Hash table, local-plus-model step 3: the pinned projection (2026-12-09)
+
+`scripts/hash_local.py`, `PROJECTION` and `PINS`. There are 34 product
+bodies, each located by a unique anchor (its `impl` header or its own
+signature) followed by the first function with the given signature. Each body
+is pinned whole: comments and whitespace removed, then hashed with SHA-256.
+Each row is listed with its model function(s) in
+`tools/direct-verus/hash-table-model.rs`:
+
+- `raw.rs`: `set_control`, `groups`, `find`, `find_insert`, `vacant`,
+  `insert_at`, `erase`, `clear`, `rehash`, `try_clone_copy`, `Clear::run`;
+- `geometry.rs`: `mirror`, `probe_next`;
+- `group.rs`: `matching`, `vacant`, `any_empty`, `first_vacant`,
+  `Vacancy::load`, `first`, `clear_first`;
+- `iter.rs`: `Scan::new`, `fill_group`, `take_cached`, `next`,
+  `fold_indices`; `IntoIter` and `Drain` `next` and `fold`;
+  `ExtractIf::try_next`;
+- `hash_map.rs`: `try_retain`, `resize`, `try_clone`, `try_clone_in`.
+
+`check_projection` refuses three things:
+
+- a changed body;
+- a row naming a model function that does not exist;
+- a model loop function (`MODEL_LOOPS`) that no pinned body maps to.
+
+This is a reviewed projection: the match between a product body and its model
+function is checked by review of the pinned text, not by a solver. Under
+decision 1 of the fourth set of 2026-11-30, rows that rely on it block
+completion unless the owner decides otherwise. The group functions are
+modelled in their portable form, which Kani builds. The x86-64 SSE2 and
+AArch64 NEON forms are the same functions, related to the portable form by
+the existing Kani group harness and the NEON trust items.
+
+Text controls (`--controls`), all refused:
+
+| Control | Change | Refused because |
+| --- | --- | --- |
+| `scan-half-group` | `Scan::fill_group` steps by 8 | pinned product body changed |
+| `find-insert-stride-bound` | `find_insert` stride bound `mask + 16` | pinned product body changed |
+| `clear-run-len-kept` | `Clear::run` keeps `len` in the group loop | pinned product body changed |
+| `model-function-renamed` | `fill_group` renamed in the model | projection names a missing model function |
+
+#### Hash table, local-plus-model step 4: I3 at every writer of `ctrl` (2026-12-09)
+
+**Solver part.** These are in `tools/memory-proof/hash-map.verus.rs`,
+composed with the product crate, and run by `verify_hash_map.py`:
+
+- `hash_allocate_pairing_caller` calls the product
+  `geometry::checked_sizes`. It proves that a table built as `allocate` and
+  `try_clone_copy` build it is a live `paired_table`, and so a `hash_table`
+  (through `paired_table_valid`). "Built" means: `ctrl = start + offset`, on
+  an allocation of the admitted layout (`table_allocation`, the allocator
+  item); `buckets + 16` control bytes; `buckets` slots ending at `ctrl`. The
+  pair-layout facts (power-of-two alignment dividing the size) are compiler
+  facts, as in `paired_storage`.
+- `hash_empty_pairing`: the `empty` literal's `ctrl`
+  (`NonNull::<u8>::dangling()`, address 1, core semantics) is the empty case
+  of `paired_table`.
+
+The composed hash model gives 496 verified, 0 errors. Solver controls
+(`SOLVER_CONTROLS`), both refused with one error:
+
+- `writer_ctrl_past_offset`: the built `ctrl` is one group past `offset`;
+- `writer_without_allocator_item`: the allocator item is dropped.
+
+**Scanner part** (`scripts/hash_local.py`, `check_writers`). It reads the
+product text of the hash files with `cfg(test)` items and the `cfg(kani)`
+proof files removed, and checks three things:
+
+- no field assignment to `ctrl` or `mask`;
+- exactly three `RawTable` literals, those of the pinned bodies of `empty`,
+  `allocate` and `try_clone_copy` (`WRITER_PINS`), each naming its model
+  function;
+- the set of whole-table value moves equals the pinned `WRITER_MOVES`. The
+  moves are the `table:` and `.table =` sources (`RawTable::empty()`,
+  `RawTable::allocate(...)`, `try_clone_copy`), `mem::replace` with
+  `RawTable::empty()` (map drop, `into_iter`, `Drain::new`), `mem::swap` in
+  `resize` and in `Restore`, and the `Clear` guard's borrows. A move carries
+  a whole `RawTable` value with its own pairing.
+
+Text controls, all refused for the intended reason:
+
+| Control | Change | Refused because |
+| --- | --- | --- |
+| `ctrl-field-write` | `self.table.ctrl = NonNull::dangling()` in the unpinned `try_shrink_to` | field writer of `ctrl` or `mask` |
+| `allocate-offset-changed` | `allocate` places `ctrl` at `offset + 16` | pinned writer body changed |
+| `extra-table-move` | a `mem::replace` of the table in `try_shrink_to` | whole-table moves changed |
+
+Trusted, as in rule B: the allocator item (a live allocation of the
+requested layout is nonnull, aligned and within the address space), the pair
+layout compiler facts, and the dangling address of `NonNull<u8>`.
+
+#### Hash table, local-plus-model step 5: draft basis text and controls (2026-12-09)
+
+A draft for the owner. No basis is granted, no row moves, and nothing is
+wired into `premise_status.py` or the certificate.
+
+**Draft name.** `model-projection@kani-k46`. It follows the B-tree bases
+`model-projection@sampled-kani` and `local-induction@projection` and says
+what a row relies on:
+
+- actual-Rust Kani on the product's single-slot writers and iterator retire
+  step, with the bucket exponent free up to k ≤ 46;
+- the Verus model of the control array and the table loops at every size;
+- the reviewed projection that pins the product loop bodies to the model.
+
+**Draft rule text.** A hash-table row takes the basis only while all of the
+following hold:
+
+1. **Kani (step 1 and the trial).** The single-slot writers (`set_control`,
+   `insert_at`, `erase`) and the iterator retire step (`IntoIter` and `Drain`
+   `next`, `IntoIter::fold`) pass their harnesses. Each harness checks that
+   `len`, `growth` and the slot byte change together and that no other byte
+   changes. The free exponent goes up to k ≤ 46 (`fold` k ≤ 4). The harnesses
+   use the pinned CBMC loop bounds with unwinding assertions on.
+2. **Model (step 2).** `tools/direct-verus/hash-table-model.rs` verifies
+   with `--no-cheating`, with no `assume`, `admit` or `external_body` in its
+   code. Its one-slot lemmas state the same deltas as the Kani harnesses.
+3. **Projection (step 3).** Every product loop body in `PROJECTION` has its
+   pinned hash, every listed model function exists, and every model loop
+   function is mapped.
+4. **Storage pairing (step 4).** `paired_table` and `paired_table_valid`
+   verify in the composed hash model. The writers of `ctrl` are exactly the
+   pinned literals and moves, and their pairing callers verify.
+5. **Controls.** Every control below is detected or refused.
+
+**Label printed with every row.** "relies on a reviewed projection; Kani
+covers tables of at most 2^46 buckets, not 2^47 or more; model at every size".
+Under decision 1 of the fourth set of 2026-11-30, these rows block completion
+unless the owner decides otherwise. Whether they get a temporary exception
+like the B-tree bases is the owner's question when the work is confirmed.
+
+**Trusted** (each item of the fixed list):
+
+- the allocator item and the pair-layout compiler facts (rule B and I3);
+- the dangling address of `NonNull<u8>` (core semantics);
+- the SIMD forms of the group functions, related to the portable form by the
+  Kani group harness and the NEON trust items;
+- the review of the projection.
+
+**Controls**, in the manner of the B-tree bases:
+
+| Kind | Where | Count | Result |
+| --- | --- | ---: | --- |
+| product mutations detected by Kani | `hash_slot_trial.py --controls`: 5 trial (`raw.rs` writers) and 3 retire (`iter.rs`, in place and restored) | 8 | all detected |
+| model weakenings refused by Verus | `hash_local.py --controls`: 10 on the loop model; `verify_hash_map.py --mutations`: 3 `paired_table` and 2 writer-pairing | 15 | all refused |
+| text defects refused by the checker | `hash_local.py --controls`: 3 pinned loop bodies, 1 model rename, 1 `ctrl` field write, 1 writer body, 1 table move | 7 | all refused |
+
+**Not done:**
+
+- the mapping of the hash rows (the 104 stated rows of this unit) to the
+  model functions they rely on;
+- any certificate wiring;
+- the owner's confirmation of the name, the text and the blocking question.
+
+Final checks for steps 1–5 (run one at a time, `RUSTUP_TOOLCHAIN=1.95.0`;
+the only product-file changes are in the `cfg(kani)` files `proofs.rs` and
+`scan_proofs.rs`):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/hash_local.py --verus --controls` | model 122 verified, 0 errors; 10/10 model controls; 7/7 text controls; 34 pinned bodies; writers: 3 literals, 11 moves | 47 s |
+| `python3 scripts/hash_slot_trial.py --controls` | 6/6 harnesses pass (peak RSS 0.6 GiB, 1.5 GiB, 9.7 GiB for `fold`); 8/8 product controls detected; `src` restored | 624 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` | pass, `complete=True`; Kani 7/7; 63 controls detected | 1513 s |
+| `python3 -m unittest test_verify` | 125 OK | 391 s |
+| `bash scripts/verify.sh` (quick) | PASS | 437 s |
+| rule F (2), step 1 | 15 executables byte-identical, `hash_map` and `hash_set` included | — |
+
+Not run: `scripts/source_certificate.py` (nothing is wired), Miri, the link
+profiles, the Kani trial under `--object-bits 12`.

@@ -49,6 +49,9 @@ SOLVER_CONTROLS=[
  ('paired_table_offset_changed','        && t.controls.base as int == start as int + offset as int\n','        && t.controls.base as int == start as int + offset as int + 16\n'),
  ('paired_table_layout_changed','        && table_allocation(start, bytes, t.slots.align)\n','        && table_allocation(start, offset, t.slots.align)\n'),
  ('paired_table_dangling_live','    if live {\n        is_pow2(t.slots.align as int)','    if live && t.controls.base != 1 {\n        is_pow2(t.slots.align as int)'),
+ # I3 at the writers of ctrl (owner decision be2bd7f, step 4).
+ ('writer_ctrl_past_offset','    t.controls.base as int == start as int + offset as int\n        && t.controls.cap == mask + 17 && t.controls.size == 1 && t.controls.align == 1\n        && t.slots.size == size','    t.controls.base as int == start as int + offset as int + 16\n        && t.controls.cap == mask + 17 && t.controls.size == 1 && t.controls.align == 1\n        && t.slots.size == size'),
+ ('writer_without_allocator_item','            #[trigger] built(t, mask, size, alignment, start, offset) && table_allocation(start, bytes, alignment)\n','            #[trigger] built(t, mask, size, alignment, start, offset)\n'),
  ('reset_short_span','let controls = add(buckets, group::WIDTH);\n    assert(offset + controls == bytes);\n    let _filled','let controls = add(buckets, 8);\n    assert(offset + controls == bytes);\n    let _filled'),
 ]
 SOURCE_CONTROLS=[

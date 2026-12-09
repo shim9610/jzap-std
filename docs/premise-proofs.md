@@ -11954,3 +11954,81 @@ that already pass (`vec.rs:93`, `94`; `deque.rs:36`, `40`;
 `boxed/slice.rs:275`, `277`) may be wired after the exemption, its printing
 and its control are in place. No row has moved yet. Coordinator verification
 follows the merge.
+
+#### Auto-trait rows: the copy-witness exemption implemented and the eight rows wired (2026-12-09)
+
+Branch `claude/i16-hash`, after merging `7492d77` as `b6760af`. This step
+changes no product file (`git diff b6760af -- src` is empty).
+
+**Exemption (owner decision `7492d77`).** `scripts/shared_writes_mir.py`
+now parses basic blocks, their successors and `switchInt` terminators.
+`witness_guards` finds each `<X as TryClone>::copy_witness()` call and the
+block entered only on `Some`. Two guard shapes are recognised: `is_some(&w)`
+switched with arms `0` and `otherwise`, and `discriminant(w)` with arm `1`.
+`dominators` computes the dominator sets from `bb0`. A consumed read-out
+value is reported as `exempt`, not a violation, only when all of the
+following hold:
+
+1. the use is the value argument (index 1) of a raw write
+   (`ptr::write`, `write_unaligned`, in the three spellings);
+2. the write's destination is not tainted, so it is not reached from the
+   shared object;
+3. the value's type is the witness type `X`;
+4. the guarded block dominates both the read and the write.
+
+Any other consumption of the same value is still a violation, a drop
+included.
+
+Every exempted site is printed with the row. Today there is one:
+`boxed::<impl at src/boxed.rs:118>::try_clone`, guard `bb3`, on all four
+targets. `Vec::try_clone` and `VecDeque::try_clone` duplicate with
+`copy_nonoverlapping` into the new allocation. They are not flagged, so they
+are not exempted either.
+
+Controls for the exemption's edge, both detected:
+
+- `box-unguarded-read-write`: the same read and write into exclusive storage
+  (`MaybeUninit::as_mut_ptr`) in `Box::deref`, without a witness guard;
+- `box-guarded-read-drop`: a value read inside the guard of `Box::try_clone`
+  and dropped.
+
+The unit test covers a guarded write (exempt), an unguarded write, a write
+through the shared pointer, a witness of another type, and a read in the
+`None` arm (all violations). All 13 (W) controls were detected.
+
+**The eight rows.** `scripts/auto_trait_basis.py` lists them in `ROWS`,
+pinned by file and impl text (whitespace removed) and checked present at
+their lines: `vec.rs:93`, `94`, `deque.rs:36`, `40`, `boxed.rs:229`, `232`,
+`boxed/slice.rs:275`, `277`. A row takes the disposition `auto-trait-shadow`
+(added to `premise_status.DISPOSITIONS` and `NAMED_BASES`, hook
+`auto_trait_basis`, called after `handle_basis`) only while all of the
+following hold:
+
+- (E) domain `owned` passes, every row's bounds are among its negatives, and
+  its controls are detected (`auto-trait-shadow:E:owned`);
+- (W) passes for the row's type on the host MIR, and no other target that
+  ran failed for it;
+- every (W) control is detected (`auto-trait-shadow:W:controls`);
+- the charge closure is checked (`charge-closure:checked`) and lists the type;
+- for `Vec` and `VecDeque`, the certificate's owner closure report has the
+  owner closed.
+
+The basis is selected by site, like `handle_closure.basis`, so the rows'
+contracts were not rebound. `source_certificate.py` runs
+`auto_trait_basis.run`, adds its tokens, records the report under
+`auto_trait`, and prints every row with each of the four targets (pass, FAIL
+or unverified), its exempted sites and the stated limits.
+
+Standalone run of `python3 scripts/auto_trait_basis.py`:
+
+| Row | (E) | x86_64 Linux | aarch64 Linux | x86_64 Windows MSVC | aarch64 Apple | Exempted sites |
+| --- | --- | --- | --- | --- | --- | --- |
+| `vec.rs:93`, `94` | pass | pass | pass | pass | pass | none |
+| `deque.rs:36`, `40` | pass | pass | pass | pass | pass | none |
+| `boxed.rs:229`, `232` | pass | pass | pass | pass | pass | `Box::try_clone` (`boxed.rs:118` impl), guard `bb3` |
+| `boxed/slice.rs:275`, `277` | pass | pass | pass | pass | pass | none |
+
+Rows moved: none yet in a certificate run. The eight rows move from
+`premise-stated-not-proved` to `auto-trait-shadow` when
+`source_certificate.py` runs with the closures checked. That run was not done
+here; the coordinator verifies it on merge.

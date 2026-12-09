@@ -12063,3 +12063,14 @@ Fixes, with nothing else weakened:
    path (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). The hand list of bare
    names is removed. A type in an inline module is not listed, so it counts as
    owning.
+
+Checks after the review fixes (product source unchanged since `b6760af`):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/auto_trait_basis.py` | exit 0; (E) pass (20 negatives, 3/3 controls); (W) all four targets ran, `Vec`, `VecDeque`, `Box`, boxed slice `IntoIter` pass on each, one exempt site (`Box::try_clone`) per target; 16/16 (W) controls detected |
+| `python3 -m unittest test_verify` (1.95.0) | 118 OK (one expected-count dict gained the `auto-trait-shadow` key) |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS |
+
+Not run: `scripts/source_certificate.py` (the run that moves the eight rows),
+Kani, Verus, Miri, the link profiles.

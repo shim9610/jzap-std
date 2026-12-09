@@ -14482,3 +14482,27 @@ corrected.
   until those are covered.
 - **Rows.** A row moves only through the hash row checker, with its controls
   detected and with the coordinator's verification.
+
+#### Wiring of `model-projection@kani-k46` (after owner decision `d2be10c`), unverified draft
+
+- `scripts/hash_rowcheck.py` uses the label of `d2be10c` word for word. A row
+  in `IntoIter::fold` or `Drain::fold` of `src/collections/hash_map/iter.rs`
+  stays stated (`LIMITED`), and the control `fold-limit-dropped` checks that the
+  limit is applied. `run` gives one token per granted row (contract, file,
+  owner, function), only when all six row-checker controls are detected.
+- `scripts/premise_status.py`: `HASH_FOLLOWUP` is a disposition, not a named
+  basis. `FOLLOW_UP = (HASH_FOLLOWUP,)` and
+  `BLOCKING = FOLLOW_UP + (premise-stated-not-proved, unproved)`.
+  `disposition` grants the basis only to a row whose token is verified.
+- `scripts/source_certificate.py`: the `hash-map` stage also runs
+  `hash_local.py --verus --controls` and `hash_slot_trial.py --controls`. The
+  row checker reads those receipts from the same run. Follow-up rows are added
+  to `open_source`, so they block completion. They are listed in a separate
+  `follow_up` group with the label and are never counted as proved or
+  completed.
+- Test: `test_hash_followup_rows_block_completion`.
+- Current result on this source: 104 stated hash rows. 51 would take the basis,
+  in 23 (contract, function) groups. 53 stay. Compared with the earlier count of
+  53, the 4 fold rows of `hash_retire_caller` now stay under the limit, and 2
+  rows were added by the `Drain::fold` harness. No row counts until the
+  coordinator has verified it.

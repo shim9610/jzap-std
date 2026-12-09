@@ -11499,3 +11499,57 @@ Not run: `scripts/source_certificate.py`, Loom, Miri.
 Recount: `pinned-handle-induction+trust` 0 to 12, `premise-stated-not-proved`
 599 to 587. The 8 typed-transfer and Rc macro rows outside the decision's 12
 stay stated until the owner decides on them.
+
+#### Auto-trait rows: the basis `auto-trait-shadow` confirmed by the owner (2026-12-09)
+
+The hash unit built (E) and (W) (branch `claude/i16-hash` at `194d052`, not
+yet merged) and found that the impl rows of `Vec` (`vec.rs:93`, `94`),
+`VecDeque` (`deque.rs:36`, `40`), `Box` (`boxed.rs:229`, `232`) and the boxed
+slice `IntoIter` (`boxed/slice.rs:275`, `277`) meet (E), (O) and (W).
+
+**The argument, as explained to the owner.** An `unsafe impl Send/Sync` is
+needed because the type holds a raw pointer, for which the compiler does not
+derive the auto traits. The rows reduce the type to one whose auto traits the
+compiler does derive: `Vec<T>` behaves, for threads, as `Box<[T]>` (and `Box`
+as `Box<T>`). Three mechanical steps establish the reduction:
+
+| Step | What it shows | How | The hole it closes |
+| --- | --- | --- | --- |
+| (E) | with the raw pointer replaced by its owning reading, the compiler derives exactly the impl's bounds | generic assertions under the impl's `where` clause (every type argument); each bound removed fails to compile | a wrong or missing bound |
+| (O) | the pointer is used as a unique owner: allocated by the library, not shared, released once | the type's existing owner closure and charge closure, cited per row | a second owner of the memory |
+| (W) | no method reached from `&self` writes through the pointer | `scripts/shared_writes_mir.py` on the MIR of the pinned toolchain | concurrent writes through a shared `&T` |
+
+Evidence that the checks refuse defects: 9 (W) controls and 3 (E) controls of
+the owner domain detected (an `&self` write directly, through a helper,
+inside a closure, through an integer round trip, a drop in place through a
+helper; a raw pointer field added; a bound removed; a reading changed), and
+the product types `Strong`/`Weak` over the atomic counters fail (W) as they
+must.
+
+Stated limits, printed with every row: this is a reduction argument, not a
+direct proof of concurrent executions; trusted are the compiler item (the
+auto-trait derivation, the MIR the pinned compiler prints) and the documented
+behaviour of the `core` and `alloc` functions of the three pinned tables;
+user code that takes the pointer out through a public `unsafe` or raw-pointer
+API is the user's responsibility; `parameter-code` (user `Eq`, `Hash`,
+closures and the like given a reference into the storage) relies on the
+impl's bounds, which Rust enforces.
+
+The owner's answer, in the owner's words: "오케이 문서화하고 인정해" (okay,
+document it and accept it). The basis name is `auto-trait-shadow`, with the
+rule text of the hash unit's draft and these two conditions, both required
+before any row moves:
+
+1. **Targets.** (W) is run on the MIR of the host target and also attempted
+   for other targets (at least `aarch64-unknown-linux-gnu`,
+   `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`) with `--target`; each
+   target that is not run, or fails to produce MIR, is printed with the rows
+   as unverified, per the cross-platform instruction.
+2. **`drop` of a value read out of the memory.** A `drop` (or any consuming
+   use) of a value obtained by `ptr::read` or a copy out of memory reached
+   through the pointer, on a path from `&self`, is a (W) violation, not a
+   copy; a control for it must be detected; any current site that the change
+   flags is reported before rows move.
+
+Rows of types without (O) (the hash types today) do not take the basis. The
+`Strong`/`Weak` rows stay stated.

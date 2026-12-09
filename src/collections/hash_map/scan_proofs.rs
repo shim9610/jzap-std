@@ -201,4 +201,25 @@ mod retire {
         });
         assert_eq!(seen, 1);
     }
+
+    // `Drain::fold` with `len == 1`: the same retire step as `IntoIter::fold`.
+    #[kani::proof]
+    #[kani::unwind(17)]
+    fn retire_drain_fold_changes_len_and_slot_together() {
+        let (mut map, index, key) = one_full_slot(2, 5);
+        map.table.len = Checked::new(1);
+        let buckets = map.table.mask + 1;
+        let m = geometry::mirror(index, buckets);
+        let ctrl = map.table.ctrl;
+        let seen = map.drain().fold(0u32, |n, (k, v)| {
+            assert_eq!(k, key);
+            // Published before the callback: the slot and its mirror are EMPTY.
+            assert_eq!(unsafe { *ctrl.as_ptr().add(index) }, group::EMPTY);
+            assert_eq!(unsafe { *ctrl.as_ptr().add(m) }, group::EMPTY);
+            drop(v);
+            n + 1
+        });
+        assert_eq!(seen, 1);
+        core::mem::forget(map);
+    }
 }

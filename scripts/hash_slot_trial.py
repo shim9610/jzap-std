@@ -35,6 +35,7 @@ RETIRE_HARNESSES = [
     'retire_into_iter_next_changes_len_and_slot_together',
     'retire_drain_next_changes_len_and_slot_together',
     'retire_into_iter_fold_changes_len_and_slot_together',
+    'retire_drain_fold_changes_len_and_slot_together',
 ]
 ITER = 'src/collections/hash_map/iter.rs'
 # (name, file, line, old line, new line, harness): applied in place (the loop
@@ -46,6 +47,8 @@ RETIRE_CONTROLS = [
      '                let _ = index;', RETIRE_HARNESSES[1]),
     ('into-iter-fold-byte-kept', ITER, 234, '                    table.set_control(index, group::EMPTY);',
      '                    let _ = index;', RETIRE_HARNESSES[2]),
+    ('drain-fold-byte-kept', ITER, 396, '                    table.set_control(index, group::EMPTY);',
+     '                    let _ = index;', RETIRE_HARNESSES[3]),
 ]
 CAP_GIB = 11
 HARNESSES = [
@@ -91,7 +94,20 @@ FOLD_LOOPS = [
 ]
 
 
+# The same loops of `Drain::fold` (its own monomorphizations).
+DRAIN_FOLD_LOOPS = [
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsq_B3_INtB3_5DrainhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1J_47retire_drain_fold_changes_len_and_slot_together0E0EB9_.0',
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsq_B3_INtB3_5DrainhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1J_47retire_drain_fold_changes_len_and_slot_together0E0EB9_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.0',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.2',
+]
+
+
 def full(harness):
+    if harness == RETIRE_HARNESSES[3]:
+        bounds = [a for x in [FILL_GROUP_LOOP] + DRAIN_FOLD_LOOPS for a in ('--unwindset', x + ':2')]
+        return RETIRE + harness, ['-Z', 'unstable-options', '--cbmc-args', *bounds]
     if harness == RETIRE_HARNESSES[2]:
         bounds = [a for x in [FILL_GROUP_LOOP] + FOLD_LOOPS for a in ('--unwindset', x + ':2')]
         return RETIRE + harness, ['-Z', 'unstable-options', '--cbmc-args', *bounds]

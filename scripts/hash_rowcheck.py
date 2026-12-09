@@ -79,6 +79,7 @@ CONTRACTS = {
 # Kani bounds of the harnesses, printed with each row.
 BOUNDS = {
     'retire_into_iter_fold_changes_len_and_slot_together': 'k <= 4',
+    'retire_drain_fold_changes_len_and_slot_together': 'k <= 4',
 }
 
 

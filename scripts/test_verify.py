@@ -3516,7 +3516,7 @@ class BTreeLocalTests(unittest.TestCase):
         import btree_local
         report = btree_local.check(ROOT)
         self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link', 'merge-leaves', 'steal-left-leaves', 'steal-right-leaves'])
-        self.assertTrue(all(row['refines'] is None for row in report['statements'][3:]))
+        self.assertEqual([row['refines'] for row in report['statements'][3:]], ['merge_refines', 'steal_left_refines', 'steal_right_refines'])
         self.assertEqual(report['pins'], btree_local.PINS)
         self.assertEqual(sorted(report['open']), ['merge-internal', 'steal-left-internal', 'steal-right-internal'])
         self.assertTrue(all('out-of-memory' in text or 'not run' in text for text in report['open'].values()))

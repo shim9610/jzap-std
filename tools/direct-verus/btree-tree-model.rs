@@ -435,35 +435,6 @@ pub proof fn merge_keeps_loose(p: Tree, h: nat, i: nat)
     }
 }
 
-/// `spec_merge_post` implies the model merge. Beside the statement the lemma
-/// needs the bookkeeping of the abstraction: `sub` names the subtrees before,
-/// `sub2` after; the two children are abstracted from their snapshots, the
-/// merged child from its new snapshot, and every other sibling keeps its
-/// subtree (which holds when the parent's children are distinct nodes; the
-/// node-local condition does not state that yet).
-pub proof fn merge_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, i: usize, internal: bool,
-    sub: spec_fn(usize) -> Tree, sub2: spec_fn(usize) -> Tree)
-    requires
-        spec_merge_post(op, ol, or, np, nl, i, internal),
-        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
-        sub2(ol.id) == abs(nl, internal, sub),
-        forall|j: int| 0 <= j <= np.count && j != i ==> sub2(#[trigger] np.kids[j]) == sub(np.kids[j]),
-    ensures abs(np, true, sub2) == m_merge(abs(op, true, sub), i as nat),
-{
-    let p = abs(op, true, sub);
-    let l = p.kids[i as int];
-    let r = p.kids[i + 1 as int];
-    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
-    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
-    if internal {
-        assert(abs(nl, internal, sub).kids =~= l.kids + r.kids);
-    } else {
-        assert(abs(nl, internal, sub).kids =~= l.kids + r.kids);
-    }
-    assert(abs(nl, internal, sub) == m);
-    assert(abs(np, true, sub2).kids =~= p.kids.update(i as int, m).remove(i + 1 as int));
-}
-
 // Removal, the two steals in the model. A leaf child has no children, an
 // internal one moves its boundary child with the pair.
 pub open spec fn m_steal_left(p: Tree, i: nat) -> Tree {
@@ -538,43 +509,93 @@ pub proof fn steal_right_keeps_loose(p: Tree, h: nat, i: nat)
     }
 }
 
-/// `spec_steal_left_post` implies the model steal, with the bookkeeping of
-/// the abstraction as hypotheses, as in `merge_refines`.
+/// The abstraction after an operation: the named children take their new
+/// snapshots, every other address keeps its subtree.
+pub open spec fn upd(sub: spec_fn(usize) -> Tree, a: usize, t: Tree) -> spec_fn(usize) -> Tree {
+    |x: usize| if x == a { t } else { sub(x) }
+}
+
+/// `spec_merge_post` implies `m_merge` on the abstracted nodes. Beside the
+/// statement the lemma takes only that the abstraction names the two merged
+/// children by their snapshots. The subtrees of the other siblings are kept
+/// because their addresses differ from the merged child's: the statement has
+/// the node-local condition of the new parent, whose children are pairwise
+/// distinct (item 7).
+pub proof fn merge_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree)
+    requires
+        spec_merge_post(op, ol, or, np, nl, i, internal),
+        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
+    ensures abs(np, true, upd(sub, ol.id, abs(nl, internal, sub))) == m_merge(abs(op, true, sub), i as nat),
+{
+    let sub2 = upd(sub, ol.id, abs(nl, internal, sub));
+    let p = abs(op, true, sub);
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    assert(abs(nl, internal, sub).kids =~= l.kids + r.kids);
+    assert(abs(nl, internal, sub) == m);
+    let want = p.kids.update(i as int, m).remove(i + 1 as int);
+    assert forall|j: int| 0 <= j <= np.count implies #[trigger] sub2(np.kids[j]) == want[j] by {
+        if j < i {
+            assert(np.kids[j] == op.kids[j]);
+            assert(np.kids[j] != np.kids[i as int]);
+        } else if j > i {
+            assert(np.kids[j] == op.kids[j + 1]);
+            assert(np.kids[j] != np.kids[i as int]);
+        }
+    }
+    assert(abs(np, true, sub2).kids =~= want);
+}
+
+/// `spec_steal_left_post` implies `m_steal_left`, as in `merge_refines`.
 pub proof fn steal_left_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool,
-    sub: spec_fn(usize) -> Tree, sub2: spec_fn(usize) -> Tree)
+    sub: spec_fn(usize) -> Tree)
     requires
         spec_steal_left_post(op, ol, or, np, nl, nr, i, internal),
         sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
-        sub2(ol.id) == abs(nl, internal, sub), sub2(or.id) == abs(nr, internal, sub),
-        forall|j: int| 0 <= j <= np.count && j != i && j != i + 1 ==> sub2(#[trigger] np.kids[j]) == sub(np.kids[j]),
-    ensures abs(np, true, sub2) == m_steal_left(abs(op, true, sub), i as nat),
+    ensures abs(np, true, upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub)))
+        == m_steal_left(abs(op, true, sub), i as nat),
 {
+    let sub2 = upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub));
     let p = abs(op, true, sub);
-    let l = p.kids[i as int];
-    let r = p.kids[i + 1 as int];
-    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
+    assert(np.kids[i as int] != np.kids[i + 1 as int]);
+    assert(p.kids[i as int] == abs(ol, internal, sub) && p.kids[i + 1 as int] == abs(or, internal, sub));
     let m = m_steal_left(p, i as nat);
     assert(abs(nl, internal, sub).kids =~= m.kids[i as int].kids);
     assert(abs(nr, internal, sub).kids =~= m.kids[i + 1 as int].kids);
+    assert forall|j: int| 0 <= j <= np.count implies #[trigger] sub2(np.kids[j]) == m.kids[j] by {
+        if j != i && j != i + 1 {
+            assert(np.kids[j] == op.kids[j]);
+            assert(np.kids[j] != np.kids[i as int] && np.kids[j] != np.kids[i + 1 as int]);
+        }
+    }
     assert(abs(np, true, sub2).kids =~= m.kids);
 }
 
+/// `spec_steal_right_post` implies `m_steal_right`, as in `merge_refines`.
 pub proof fn steal_right_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool,
-    sub: spec_fn(usize) -> Tree, sub2: spec_fn(usize) -> Tree)
+    sub: spec_fn(usize) -> Tree)
     requires
         spec_steal_right_post(op, ol, or, np, nl, nr, i, internal),
         sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
-        sub2(ol.id) == abs(nl, internal, sub), sub2(or.id) == abs(nr, internal, sub),
-        forall|j: int| 0 <= j <= np.count && j != i && j != i + 1 ==> sub2(#[trigger] np.kids[j]) == sub(np.kids[j]),
-    ensures abs(np, true, sub2) == m_steal_right(abs(op, true, sub), i as nat),
+    ensures abs(np, true, upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub)))
+        == m_steal_right(abs(op, true, sub), i as nat),
 {
+    let sub2 = upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub));
     let p = abs(op, true, sub);
-    let l = p.kids[i as int];
-    let r = p.kids[i + 1 as int];
-    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
+    assert(np.kids[i as int] != np.kids[i + 1 as int]);
+    assert(p.kids[i as int] == abs(ol, internal, sub) && p.kids[i + 1 as int] == abs(or, internal, sub));
     let m = m_steal_right(p, i as nat);
     assert(abs(nl, internal, sub).kids =~= m.kids[i as int].kids);
     assert(abs(nr, internal, sub).kids =~= m.kids[i + 1 as int].kids);
+    assert forall|j: int| 0 <= j <= np.count implies #[trigger] sub2(np.kids[j]) == m.kids[j] by {
+        if j != i && j != i + 1 {
+            assert(np.kids[j] == op.kids[j]);
+            assert(np.kids[j] != np.kids[i as int] && np.kids[j] != np.kids[i + 1 as int]);
+        }
+    }
     assert(abs(np, true, sub2).kids =~= m.kids);
 }
 

@@ -29,7 +29,13 @@ verus! {
 /// edge `0..=count` names a child whose header points back at this slot.
 pub open spec fn spec_node_ok(n: Node, internal: bool) -> bool {
     n.count <= 11 && (internal ==> (forall|i: int| 0 <= i <= n.count ==> #[trigger] n.kids[i] != 0)
-        && (forall|i: int| 0 <= i <= n.count ==> #[trigger] n.linked[i]))
+        && (forall|i: int| 0 <= i <= n.count ==> #[trigger] n.linked[i])
+        && spec_kids_distinct(n))
+}
+/// Item 7 of the rule text (owner, 2026-12-09): the children `0..=count` of an
+/// internal node are pairwise distinct.
+pub open spec fn spec_kids_distinct(n: Node) -> bool {
+    forall|a: int, b: int| #![trigger n.kids[a], n.kids[b]] 0 <= a < b <= n.count ==> n.kids[a] != n.kids[b]
 }
 pub open spec fn spec_same_header(a: Node, b: Node) -> bool {
     a.id == b.id && a.parent == b.parent && a.parent_idx == b.parent_idx
@@ -131,6 +137,38 @@ pub fn node_ok(n: &Node, internal: bool) -> bool {
             return false;
         }
         i += 1;
+    }
+    kids_distinct(n)
+}
+
+/// Item 7: no child address appears twice among the edges `0..=count`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires n.count <= 11,
+    ensures out == spec_kids_distinct(*n),
+))]
+pub fn kids_distinct(n: &Node) -> bool {
+    let mut a = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant n.count <= 11, a <= n.count + 1,
+            forall|x: int, y: int| #![trigger n.kids[x], n.kids[y]] 0 <= x < a && x < y <= n.count ==> n.kids[x] != n.kids[y],
+        decreases n.count + 1 - a,
+    ))]
+    while a <= n.count {
+        let mut b = a + 1;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant n.count <= 11, a <= n.count, a + 1 <= b <= n.count + 1,
+                forall|x: int, y: int| #![trigger n.kids[x], n.kids[y]] 0 <= x < a && x < y <= n.count ==> n.kids[x] != n.kids[y],
+                forall|y: int| a < y < b ==> n.kids[a as int] != #[trigger] n.kids[y],
+            decreases n.count + 1 - b,
+        ))]
+        while b <= n.count {
+            if n.kids[a] == n.kids[b] {
+                return false;
+            }
+            b += 1;
+        }
+        a += 1;
     }
     true
 }

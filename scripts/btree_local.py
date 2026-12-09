@@ -49,9 +49,9 @@ OUT = ROOT / 'target/verification/btree-local'
 
 # sha256 of the comment-stripped, whitespace-free text of each file.
 PINS = {
-    FACTS: '972b5addbeeb049233024dcdac1577a85238922a06a9aeb20aa45eb5eeffdb79',
+    FACTS: 'c1b6e02cb39f672cfc0cdb5df5716513590ef1843ef0d682346dbfcffb40dac5',
     HARNESSES: '9fc7c8cc1a2a3cd91ca7f710009dbe5ba1fa5949f3b3783115a4e6f711451a8a',
-    MODEL: '02016195895b2314ed8145914f9892a19c19af8e2c4ff22435ae6d691ba7426f',
+    MODEL: '5c86e55bb1f8e7777e9d5cad9efb6e5be2db3d1a9e6d1fe9768a77f1843fd12b',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -90,8 +90,6 @@ STATEMENTS = {
                  'new.parent==0&&new.parent_idx==0', 'unchanged(&counts(&mutpool),&before)'],
         assumes=['height>0&&child_count<=11'], predicate='node_ok', spec='spec_node_ok(*n,internal)',
         refines='node_ok_is_model_node', requires='spec_node_ok(n,internal)', model='abs'),
-    # Part A only: the leaf case of merge verifies; there is no model operation
-    # for merge yet, so this row connects to no theorem.
     'merge-leaves': dict(
         kernel=('node.rs', '', 'fn merge<'), harness='local_merge_of_leaves_keeps_the_node_condition',
         body='merge_step', call='node::merge(parent,index,height,&Unmetered)',
@@ -99,20 +97,19 @@ STATEMENTS = {
                  'merge_post(&old_parent,&old_left,&old_right,&new_parent,&new_left,index,internal)',
                  'unchanged(&counts(&mutchildren),&before_children)', 'unchanged(&counts(&mutsiblings),&before_siblings)'],
         assumes=['case_admitted(0,index,left_count,right_count)', 'index<parent_count&&parent_count<=11'],
-        predicate='merge_post', spec='spec_merge_post(*op,*ol,*or,*np,*nl,i,internal)', refines=None, requires=None, model=None),
-    # Part A only: the leaf cases of the two steals; no model operation yet.
+        predicate='merge_post', spec='spec_merge_post(*op,*ol,*or,*np,*nl,i,internal)', refines='merge_refines', requires='spec_merge_post(op,ol,or,np,nl,i,internal),sub(ol.id)==abs(ol,internal,sub),sub(or.id)==abs(or,internal,sub)', model='m_merge'),
     'steal-left-leaves': dict(
         kernel=('node.rs', '', 'fn steal_left<'), harness='local_steal_left_of_leaves_keeps_the_node_condition',
         body='steal_step', call='node::steal_left(parent,index,height)', shared=True,
         asserts=STEAL_ASSERTS, assumes=STEAL_ASSUMES,
         predicate='steal_left_post', spec='spec_steal_left_post(*op,*ol,*or,*np,*nl,*nr,i,internal)',
-        refines=None, requires=None, model=None),
+        refines='steal_left_refines', requires='spec_steal_left_post(op,ol,or,np,nl,nr,i,internal),sub(ol.id)==abs(ol,internal,sub),sub(or.id)==abs(or,internal,sub)', model='m_steal_left'),
     'steal-right-leaves': dict(
         kernel=('node.rs', '', 'fn steal_right<'), harness='local_steal_right_of_leaves_keeps_the_node_condition',
         body='steal_step', call='node::steal_right(parent,index,height)', shared=True,
         asserts=STEAL_ASSERTS, assumes=STEAL_ASSUMES,
         predicate='steal_right_post', spec='spec_steal_right_post(*op,*ol,*or,*np,*nl,*nr,i,internal)',
-        refines=None, requires=None, model=None),
+        refines='steal_right_refines', requires='spec_steal_right_post(op,ol,or,np,nl,nr,i,internal),sub(ol.id)==abs(ol,internal,sub),sub(or.id)==abs(or,internal,sub)', model='m_steal_right'),
 }
 # Harnesses that exist and do NOT verify here. They are evidence of nothing;
 # they are listed so that their assumptions stay pinned and their recorded
@@ -183,7 +180,7 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
             'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
             'split_refines', 'insert_refines', 'node_ok_is_model_node']
-MINIMUM_VERIFIED = 42
+MINIMUM_VERIFIED = 45
 
 
 def strip(text):
@@ -528,6 +525,8 @@ VERUS_CONTROLS = [
      '        p.kids[i as int].count + p.kids[i + 1 as int].count <= 11,\n    ensures loose(m_merge(p, i), h),'),
     ('model-steal-from-an-empty-left-child', MODEL, '        p.kids[i as int].count > 0, p.kids[i + 1 as int].count < 11,\n    ensures loose(m_steal_left(p, i), h),',
      '        p.kids[i + 1 as int].count < 11,\n    ensures loose(m_steal_left(p, i), h),'),
+    ('predicate-ignores-distinct-children', FACTS, '    kids_distinct(n)\n}', '    true\n}'),
+    ('node-condition-without-distinct-children', FACTS, '        && spec_kids_distinct(n))\n}', '        )\n}'),
     ('predicate-skips-last-edge', FACTS, '    while i <= n.count {', '    while i < n.count {'),
 ]
 

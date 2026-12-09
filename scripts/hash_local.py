@@ -98,6 +98,11 @@ MODEL_CONTROLS = [
     ('rehash-move-on-tombstone', '            if previous == EMPTY {\n                proof {\n                    set_slot_counts(c@, buckets as int, index as int, EMPTY, is_full());',
      '            if previous == DELETED {\n                proof {\n                    set_slot_counts(c@, buckets as int, index as int, EMPTY, is_full());'),
     ('layout-without-padding', '        && (buckets < 16 ==> forall|j: int| buckets <= j < 16 ==> #[trigger] c[j] == EMPTY)', ''),
+    # Step 6.
+    ('prepare-without-credit-check', '        if *growth > 0 || c[index] == DELETED {', '        if true {'),
+    ('buckets-for-half-round', '    while p < scaled\n', '    while p < scaled / 2\n'),
+    ('disjoint-skip-last', '                if indices[t] == index {\n                    return false;', '                if indices[t] == index && t + 1 < indices.len() {\n                    return false;'),
+    ('reserve-keeps-full-table', '    if *growth >= 1 {\n        return true;\n    }\n    if *len == usize::MAX {', '    if *growth >= 0 {\n        return true;\n    }\n    if *len == usize::MAX {'),
     ('retain-growth-on-tombstone', '                    set_control(c, buckets, i, v);\n                    *len = *len - 1;\n                    if v == EMPTY {\n                        *growth = *growth + 1;\n                    }',
      '                    set_control(c, buckets, i, v);\n                    *len = *len - 1;\n                    *growth = *growth + 1;'),
 ]
@@ -130,6 +135,9 @@ G = 'src/collections/hash_map/geometry.rs'
 P = 'src/collections/hash_map/group.rs'
 I = 'src/collections/hash_map/iter.rs'
 H = 'src/collections/hash_map.rs'
+E = 'src/collections/hash_map/entry.rs'
+OCCUPIED = "impl<K, V, S, P: AllocationPolicy> OccupiedEntry<'_, K, V, S, P> {"
+VACANT = "impl<'a, K: Hash + Eq, V, S: BuildHasher, P: AllocationPolicy> VacantEntry<'a, K, V, S, P> {"
 TABLE = 'impl<K, V> RawTable<K, V> {'
 PROJECTION = [
     (R, TABLE, 'pub(crate) unsafe fn set_control(', ['set_control', 'set_slot_counts']),
@@ -167,11 +175,56 @@ PROJECTION = [
     (H, 'fn resize(', 'fn resize(', ['resize']),
     (H, 'TryClone for HashMap<K, V, S, P> {', 'fn try_clone(&self)', ['try_clone']),
     (H, "fn try_clone_in(&self, budget: Budget<'a>)", "fn try_clone_in(&self, budget: Budget<'a>)", ['try_clone_in', 'insert_one']),
+    # Step 6 (coordinator request after 652578e): the callers of the accessors
+    # `slot`, `control`, `erase`, `insert_at`, `replace_key`, `allocation`
+    # and `RawTable::allocate`, and the accessors themselves.
+    (H, '    fn find<Q: ?Sized + Hash + Eq>(&self, key: &Q)', 'fn find<', ['lookup']),
+    (H, 'pub fn get<Q', 'pub fn get<', ['lookup']),
+    (H, 'pub fn get_key_value<', 'pub fn get_key_value<', ['lookup']),
+    (H, 'pub fn get_mut<', 'pub fn get_mut<', ['lookup']),
+    (H, 'pub fn remove_entry<', 'pub fn remove_entry<', ['lookup', 'erase_keeps_table']),
+    (H, 'pub fn try_get_disjoint_mut<', 'pub fn try_get_disjoint_mut<', ['lookup', 'disjoint_check']),
+    (H, 'pub unsafe fn get_disjoint_unchecked_mut<', 'pub unsafe fn get_disjoint_unchecked_mut<', ['lookup']),
+    (H, 'pub(super) fn try_replace_key(', 'pub(super) fn try_replace_key(', ['occupied', 'insert_vacant_at']),
+    (H, 'pub fn try_reserve(', 'pub fn try_reserve(', ['reserve_one', 'buckets_for']),
+    (H, 'pub fn try_shrink_to(', 'pub fn try_shrink_to(', ['buckets_for', 'resize']),
+    (H, 'pub fn try_with_capacity_and_hasher_in(', 'pub fn try_with_capacity_and_hasher_in(', ['buckets_for']),
+    (H, 'fn prepare_insert(', 'fn prepare_insert(', ['prepare_insert_at']),
+    (H, 'fn prepare_insert_at(', 'fn prepare_insert_at(', ['prepare_insert_at']),
+    (H, 'fn insert_vacant(', 'fn insert_vacant(', ['insert_vacant_at']),
+    (H, 'fn insert_vacant_at(', 'fn insert_vacant_at(', ['insert_vacant_at', 'insert_keeps_table']),
+    (H, 'pub fn try_insert(', 'pub fn try_insert(', ['occupied', 'insert_vacant_at']),
+    (H, 'pub fn entry(', 'pub fn entry(', ['lookup']),
+    (H, 'impl<K, V, S, P: AllocationPolicy> Drop for HashMap<K, V, S, P> {', 'fn drop(', ['allocated_shape']),
+    (E, OCCUPIED, 'pub fn key(', ['lookup', 'insert_vacant_at']),
+    (E, OCCUPIED, 'pub fn get(', ['lookup', 'insert_vacant_at']),
+    (E, OCCUPIED, 'pub fn get_mut(', ['lookup', 'insert_vacant_at']),
+    (E, OCCUPIED, 'pub fn insert(', ['lookup', 'insert_vacant_at']),
+    (E, OCCUPIED, 'pub fn remove_entry(', ['lookup', 'insert_vacant_at', 'erase_keeps_table']),
+    (E, "impl<'a, K, V, S, P: AllocationPolicy> OccupiedEntry<'a, K, V, S, P> {", 'pub fn into_mut(', ['lookup', 'insert_vacant_at']),
+    (E, VACANT, 'pub fn try_insert_entry(', ['insert_vacant_at']),
+    (E, VACANT, 'fn initialize<E>(', ['prepare_insert_at', 'insert_keeps_table']),
+    (I, "impl<'a, K, V> Iterator for Iter<'a, K, V> {", 'fn next(', ['iter_next']),
+    (I, "impl<'a, K, V> Iterator for Iter<'a, K, V> {", 'fn fold<', ['iter_fold']),
+    (I, "impl<'a, K, V> Iterator for IterMut<'a, K, V> {", 'fn next(', ['iter_next']),
+    (I, "impl<'a, K, V> Iterator for IterMut<'a, K, V> {", 'fn fold<', ['iter_fold']),
+    (I, 'impl<K, V, P: AllocationPolicy> Drop for IntoIter<K, V, P> {', 'fn drop(', ['allocated_shape']),
+    (R, 'pub(crate) fn buckets_for(', 'pub(crate) fn buckets_for(', ['buckets_for']),
+    (R, TABLE, 'pub(crate) unsafe fn allocation(', ['allocated_shape']),
+    (R, TABLE, 'pub(crate) unsafe fn slot(', ['lookup', 'occupied', 'iter_next']),
+    (R, TABLE, 'pub(crate) unsafe fn replace_key(', ['occupied']),
+    (R, TABLE, 'pub(crate) unsafe fn control(', ['prepare_insert_at']),
+    (R, "impl Drop for Free<'_> {", 'fn drop(', ['allocated_shape']),
+    (R, "impl<K, V> Drop for Owner<'_, K, V> {", 'fn drop(', ['allocated_shape']),
+    (R, "impl<K, V> Drop for Storage<'_, K, V> {", 'fn drop(', ['allocated_shape']),
 ]
 # Model loop functions every one of which some pinned body maps to.
 MODEL_LOOPS = ['fill_group', 'take_cached', 'scan_next', 'fold_indices', 'clear_run', 'find', 'find_insert', 'vacant',
                'try_retain', 'extract_if_next', 'retire_next', 'retire_fold', 'try_clone', 'try_clone_copy',
-               'try_clone_in', 'insert_one', 'resize', 'rehash']
+               'try_clone_in', 'insert_one', 'resize', 'rehash',
+               # Step 6.
+               'lookup', 'occupied', 'iter_next', 'iter_fold', 'disjoint_check', 'buckets_for', 'reserve_one',
+               'prepare_insert_at', 'insert_vacant_at']
 
 # Compacted-body hashes of the reviewed product bodies.
 PINS = {
@@ -208,7 +261,46 @@ PINS = {
     "src/collections/hash_map.rs::pub fn try_retain<E>(::pub fn try_retain<E>(": "484dcbf1b27ffc09b8cf382a4590277c833e3750f116ca05dd2b6fb3a7d339a5",
     "src/collections/hash_map.rs::fn resize(::fn resize(": "738dd136bef98843328ed82a35c76b86b190f28ed2891fc56faa553d37d62644",
     "src/collections/hash_map.rs::TryClone for HashMap<K, V, S, P> {::fn try_clone(&self)": "c04185b370930f90b469f98d030c6c32f73ed02044d09fe144f1461221634494",
-    "src/collections/hash_map.rs::fn try_clone_in(&self, budget: Budget<'a>)::fn try_clone_in(&self, budget: Budget<'a>)": "7f4993b9a562f4b91025e8a302488357c3d67598d91c178d05476a436d22092b"
+    "src/collections/hash_map.rs::fn try_clone_in(&self, budget: Budget<'a>)::fn try_clone_in(&self, budget: Budget<'a>)": "7f4993b9a562f4b91025e8a302488357c3d67598d91c178d05476a436d22092b",
+    "src/collections/hash_map.rs::    fn find<Q: ?Sized + Hash + Eq>(&self, key: &Q)::fn find<": "7ef55a1dd2d82fceb3180a3f34102670f26d57e0271aaf567ae506704ae43ae2",
+    "src/collections/hash_map.rs::pub fn get<Q::pub fn get<": "dfb10cf57263cead515eb70ea104fdcf6235339ae4cf6a919e166a5142d45d13",
+    "src/collections/hash_map.rs::pub fn get_key_value<::pub fn get_key_value<": "8aeeddf6369f4ed0f79c2fb8c115fba41425cef4440d40b66b084f818729562c",
+    "src/collections/hash_map.rs::pub fn get_mut<::pub fn get_mut<": "887e4ad029ebfa51d4ef6b62acd21b568b2255fcfaf65ba2048bce81bb29ea29",
+    "src/collections/hash_map.rs::pub fn remove_entry<::pub fn remove_entry<": "042a96a8fa8f6c56647a5c67ad51de424eed3e2cc16035d7d7faaf306dfce961",
+    "src/collections/hash_map.rs::pub fn try_get_disjoint_mut<::pub fn try_get_disjoint_mut<": "690a6e023629849098f0791042cb8580d7eb37f9c4dca7dd14ec3e748eb0fa39",
+    "src/collections/hash_map.rs::pub unsafe fn get_disjoint_unchecked_mut<::pub unsafe fn get_disjoint_unchecked_mut<": "e168f88a34117ec88ee70e378a21c0616881b0c72c2600f96f62b80eb94d37c6",
+    "src/collections/hash_map.rs::pub(super) fn try_replace_key(::pub(super) fn try_replace_key(": "9a6dda9fd08c4220ad11a89d71ed916179f86c6e6bd8af5c0efb53395b6a2df4",
+    "src/collections/hash_map.rs::pub fn try_reserve(::pub fn try_reserve(": "68ee269e4228310b3ed1376bf4697af4762fd13a8c04ce704090a2b0626916ee",
+    "src/collections/hash_map.rs::pub fn try_shrink_to(::pub fn try_shrink_to(": "24e38e2f726f5286ee82760cbf4d235bb1b5b22c8fc18b0ae638583cb0faca5b",
+    "src/collections/hash_map.rs::pub fn try_with_capacity_and_hasher_in(::pub fn try_with_capacity_and_hasher_in(": "481e808e2a09c738cb43e57b17604d267308cebf757ff1ea5e156eb62b54d04d",
+    "src/collections/hash_map.rs::fn prepare_insert(::fn prepare_insert(": "deebde3b95f28f801bbff2eeda9585954a8bc57a8f2103ba20a215807bbfa254",
+    "src/collections/hash_map.rs::fn prepare_insert_at(::fn prepare_insert_at(": "f38e9c385d49084272b069cedb9ff7096f52879c16ed6d71c1edb9ae8be54283",
+    "src/collections/hash_map.rs::fn insert_vacant(::fn insert_vacant(": "07b0b63a2eb86be9e3aed1902aa32c6f36a762967d1ace95f90d91b7a8121091",
+    "src/collections/hash_map.rs::fn insert_vacant_at(::fn insert_vacant_at(": "b1e2c52023365c212c237eb269789450fb324fde8c295770bf32d259512ef192",
+    "src/collections/hash_map.rs::pub fn try_insert(::pub fn try_insert(": "8f6e708348b96563e8deadb5701247b7292eb4fcc76d9cb0e767719a02b15d9f",
+    "src/collections/hash_map.rs::pub fn entry(::pub fn entry(": "621b29880f8f63ef8d0399123d648d4686a6487673ce4a2bcccaccd599b7a398",
+    "src/collections/hash_map.rs::impl<K, V, S, P: AllocationPolicy> Drop for HashMap<K, V, S, P> {::fn drop(": "dc1d30b65a4f27eef3108aa61daaf2ac2384ffed59b256cc5e2d1d7a4e47feee",
+    "src/collections/hash_map/entry.rs::impl<K, V, S, P: AllocationPolicy> OccupiedEntry<'_, K, V, S, P> {::pub fn key(": "ce6a079818d5130097d4fcf154665e244d0521b5ff42d1fa31995e2091480b02",
+    "src/collections/hash_map/entry.rs::impl<K, V, S, P: AllocationPolicy> OccupiedEntry<'_, K, V, S, P> {::pub fn get(": "5a90137ab750e5e5583d5ca1758e20a68f923fe76a1143c28f2383ae73a55e49",
+    "src/collections/hash_map/entry.rs::impl<K, V, S, P: AllocationPolicy> OccupiedEntry<'_, K, V, S, P> {::pub fn get_mut(": "aab1bbd9d45afec7f6e6ba9953e2329bb2af43a6425ce5f2c20363212c93c9c5",
+    "src/collections/hash_map/entry.rs::impl<K, V, S, P: AllocationPolicy> OccupiedEntry<'_, K, V, S, P> {::pub fn insert(": "7e07e87103b0bfacc0ae3f46be8ebfd092be999d50344af53814d915c8f52dcf",
+    "src/collections/hash_map/entry.rs::impl<K, V, S, P: AllocationPolicy> OccupiedEntry<'_, K, V, S, P> {::pub fn remove_entry(": "0fe3d6b4f317f1477c47bdeb8e7656379df3572febf7b2f96397ce4d03a45e8e",
+    "src/collections/hash_map/entry.rs::impl<'a, K, V, S, P: AllocationPolicy> OccupiedEntry<'a, K, V, S, P> {::pub fn into_mut(": "27e7eb8e11624af8e9873b9260a19764152b9c4f98b6c25801eaa5446de0db1f",
+    "src/collections/hash_map/entry.rs::impl<'a, K: Hash + Eq, V, S: BuildHasher, P: AllocationPolicy> VacantEntry<'a, K, V, S, P> {::pub fn try_insert_entry(": "81487446c0e3687309c3ef0fae25d7370f21031bda0e7ad03c1b600637d082a3",
+    "src/collections/hash_map/entry.rs::impl<'a, K: Hash + Eq, V, S: BuildHasher, P: AllocationPolicy> VacantEntry<'a, K, V, S, P> {::fn initialize<E>(": "aa1860f7f5105b9fd799690c3b802651d4ce552d52879afb5c00fded58f7e9b4",
+    "src/collections/hash_map/iter.rs::impl<'a, K, V> Iterator for Iter<'a, K, V> {::fn next(": "02a56bf58befb5c689cc5feb81a7455b153ace288f9f43e44221f191c800d299",
+    "src/collections/hash_map/iter.rs::impl<'a, K, V> Iterator for Iter<'a, K, V> {::fn fold<": "dee1135221780ed60e4ff210aa3beb9562665c405240a356536023dfd4e38d82",
+    "src/collections/hash_map/iter.rs::impl<'a, K, V> Iterator for IterMut<'a, K, V> {::fn next(": "241a8f948f1b55350f63a693f73c6ac6de27f4a5dd5fa838384b7b8d195ab525",
+    "src/collections/hash_map/iter.rs::impl<'a, K, V> Iterator for IterMut<'a, K, V> {::fn fold<": "9e94f9c450f0479bec76949da75546a84c84057bfb840e24c9b083c95f4fd55d",
+    "src/collections/hash_map/iter.rs::impl<K, V, P: AllocationPolicy> Drop for IntoIter<K, V, P> {::fn drop(": "dc1d30b65a4f27eef3108aa61daaf2ac2384ffed59b256cc5e2d1d7a4e47feee",
+    "src/collections/hash_map/raw.rs::pub(crate) fn buckets_for(::pub(crate) fn buckets_for(": "de09c57b87b692469b4856183fee6ee5f0f2fccd51585e6ebc4dc562ddd31ebb",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) unsafe fn allocation(": "848704480310c3426fdf3415d252bd719ff0a856801ebdd40e1e8bd84f0c397c",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) unsafe fn slot(": "fced8be21cd7cccb6d6a3bbcc9ad376684a4b054f3bb43932cc9b3546f89231b",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) unsafe fn replace_key(": "3bad76ccab4f6f2d7315ba6b28a732842de3f4aa8f8e0272003d1293cb70a169",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) unsafe fn control(": "5ca89750f06c6e394335933cef9e5566930cd091c1528b48dcf491a6607bdd85",
+    "src/collections/hash_map/raw.rs::impl Drop for Free<'_> {::fn drop(": "cb4f383953413e844afda1e744d6ca138de29de3e2fd6a16628ab9f9cf90c6ff",
+    "src/collections/hash_map/raw.rs::impl<K, V> Drop for Owner<'_, K, V> {::fn drop(": "fbd1c85c7b4a1a8a431b403a53b54a02b49469dbf30837271c312bfc29704e43",
+    "src/collections/hash_map/raw.rs::impl<K, V> Drop for Storage<'_, K, V> {::fn drop(": "d37d98a484961ba82a0177e69a76e82369a4827e8b52fd7312c9b2707c9cda92"
 }
 
 
@@ -367,6 +459,65 @@ def check_writers(root=ROOT):
     return dict(literals=len(literals), moves=len(moves))
 
 
+# Step 6: every call of an accessor or constructor whose premise the step-6
+# model gives lies in a pinned body (PROJECTION or WRITER_BODIES). Each
+# pattern's count in the product text (tests and comments removed, whitespace
+# compacted) equals its count over the pinned bodies of that file.
+CALLER_PATTERNS = {
+    'slot': r'\.slot\(',
+    'control': r'\.control\(',
+    'erase': r'\.erase\(',
+    'insert_at': r'\.insert_at\(',
+    'replace_key': r'\.replace_key\(',
+    'allocation': r'\.allocation\(\)',
+    'allocate': r'RawTable::allocate\(',
+    'resize': r'\.resize\(',
+    'slot-pointer': r'cast::<\(K,V\)>\(\)\.sub\(',
+    'free': r'Free\{',
+    'owner': r'Owner\{',
+    'storage': r'Storage\{',
+    'occupied-entry': r'OccupiedEntry\{',
+    'prepare-insert': r'\.prepare_insert(_at)?\(',
+    'insert-vacant': r'\.insert_vacant(_at)?\(',
+}
+# OccupiedEntry::index has no writer after construction.
+INDEX_WRITE = r'\.index=(?!=)'
+INDEX_FILES = [H, E]
+
+
+def pinned_spans(root=ROOT):
+    """file -> sorted distinct (start, end) offsets of the pinned bodies."""
+    spans = {}
+    texts = {}
+    for file, anchor, signature, _ in PROJECTION + WRITER_BODIES:
+        text = texts.setdefault(file, (Path(root) / file).read_text())
+        start = text.index(anchor)
+        at = text.index(signature, start)
+        b = body(text, anchor, signature)
+        spans.setdefault(file, set()).add((at, at + len(b)))
+    return {f: sorted(v) for f, v in spans.items()}, texts
+
+
+def check_callers(root=ROOT):
+    spans, texts = pinned_spans(root)
+    out = {}
+    for file in WRITER_FILES:
+        path = Path(root) / file
+        if not path.exists():
+            continue
+        whole = re.sub(r'\s+', '', without_tests(strip_comments(path.read_text())))
+        text = texts.get(file) or path.read_text()
+        inside = ''.join(re.sub(r'\s+', '', strip_comments(text[a:b])) for a, b in spans.get(file, []))
+        for name, pattern in CALLER_PATTERNS.items():
+            total = len(re.findall(pattern, whole))
+            pinned = len(re.findall(pattern, inside))
+            assert total == pinned, ('call outside a pinned body', name, file, total, pinned)
+            out[name] = out.get(name, 0) + total
+        if file in INDEX_FILES:
+            assert not re.search(INDEX_WRITE, whole), ('OccupiedEntry index written', file)
+    return out
+
+
 def model_functions_i3(root=ROOT):
     return set(re.findall(r'\bfn (\w+)', (Path(root) / I3_MODEL).read_text()))
 
@@ -379,11 +530,18 @@ TEXT_CONTROLS = [
      '                    self.table.set_control(index, EMPTY);\n                    ptr::drop_in_place(self.table.slot(index));\n                }\n            }\n            self.index = add(base, WIDTH);'),
     ('model-function-renamed', MODEL, 'fn fill_group(c: &Vec<u8>', 'fn fill_group_renamed(c: &Vec<u8>'),
     # Step 4 (I3 at the writers of ctrl).
-    ('ctrl-field-write', H, '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n',
-     '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n        self.table.ctrl = core::ptr::NonNull::dangling();\n'),
+    # Step 6 (callers of the accessors).
+    ('slot-call-outside', H, '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n',
+     '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        let _ = unsafe { self.table.slot(0) };\n'),
+    ('get-without-find', H, '        let index = self.find(key)?;\n        // SAFETY: find returns an initialized pair held live by the map borrow.',
+     '        let index = self.find(key).unwrap_or(0);\n        // SAFETY: find returns an initialized pair held live by the map borrow.'),
+    ('entry-index-written', E, '        if let Self::Occupied(e) = &mut self {\n', '        if let Self::Occupied(e) = &mut self {\n            e.index = 0;\n'),
+    ('model-lookup-renamed', MODEL, 'fn lookup(c: &Vec<u8>', 'fn lookup_renamed(c: &Vec<u8>'),
+    ('ctrl-field-write', H, '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n',
+     '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        self.table.ctrl = core::ptr::NonNull::dangling();\n'),
     ('allocate-offset-changed', R, '            let p = allocation.as_ptr().add(offset);', '            let p = allocation.as_ptr().add(add(offset, 16));'),
-    ('extra-table-move', H, '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n',
-     '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n        drop(mem::replace(&mut self.table, RawTable::empty()));\n'),
+    ('extra-table-move', H, '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n',
+     '    pub fn try_shrink_to_fit(&mut self) -> Result<(), Error> {\n        drop(mem::replace(&mut self.table, RawTable::empty()));\n'),
 ]
 
 
@@ -403,6 +561,7 @@ def text_controls():
             try:
                 check_projection(work)
                 check_writers(work)
+                check_callers(work)
                 refused, reason = False, None
             except AssertionError as e:
                 refused, reason = True, str(e.args[0][0]) if e.args and isinstance(e.args[0], tuple) else str(e)
@@ -416,7 +575,8 @@ def main():
     p.add_argument('--controls', action='store_true')
     a = p.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    report = dict(model_text=check_model_text(), projection=len(check_projection()), writers=check_writers())
+    report = dict(model_text=check_model_text(), projection=len(check_projection()), writers=check_writers(),
+                  callers=check_callers())
     if a.verus:
         report['verus'] = run_verus()
         print('verus', json.dumps(report['verus']), flush=True)

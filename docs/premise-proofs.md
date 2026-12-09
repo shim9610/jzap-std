@@ -14180,3 +14180,66 @@ Text controls, all refused for the intended reason:
 Trusted, as in rule B: the allocator item (a live allocation of the
 requested layout is nonnull, aligned and within the address space), the pair
 layout compiler facts, and the dangling address of `NonNull<u8>`.
+
+#### Hash table, local-plus-model step 5: draft basis text and controls (2026-12-09)
+
+A draft for the owner. No basis is granted, no row moves, and nothing is
+wired into `premise_status.py` or the certificate.
+
+**Draft name.** `model-projection@kani-k46`. It follows the B-tree bases
+`model-projection@sampled-kani` and `local-induction@projection` and says
+what a row relies on:
+
+- actual-Rust Kani on the product's single-slot writers and iterator retire
+  step, with the bucket exponent free up to k ≤ 46;
+- the Verus model of the control array and the table loops at every size;
+- the reviewed projection that pins the product loop bodies to the model.
+
+**Draft rule text.** A hash-table row takes the basis only while all of the
+following hold:
+
+1. **Kani (step 1 and the trial).** The single-slot writers (`set_control`,
+   `insert_at`, `erase`) and the iterator retire step (`IntoIter` and `Drain`
+   `next`, `IntoIter::fold`) pass their harnesses. Each harness checks that
+   `len`, `growth` and the slot byte change together and that no other byte
+   changes. The free exponent goes up to k ≤ 46 (`fold` k ≤ 4). The harnesses
+   use the pinned CBMC loop bounds with unwinding assertions on.
+2. **Model (step 2).** `tools/direct-verus/hash-table-model.rs` verifies
+   with `--no-cheating`, with no `assume`, `admit` or `external_body` in its
+   code. Its one-slot lemmas state the same deltas as the Kani harnesses.
+3. **Projection (step 3).** Every product loop body in `PROJECTION` has its
+   pinned hash, every listed model function exists, and every model loop
+   function is mapped.
+4. **Storage pairing (step 4).** `paired_table` and `paired_table_valid`
+   verify in the composed hash model. The writers of `ctrl` are exactly the
+   pinned literals and moves, and their pairing callers verify.
+5. **Controls.** Every control below is detected or refused.
+
+**Label printed with every row.** "relies on a reviewed projection; Kani
+covers tables of at most 2^46 buckets, not 2^47 or more; model at every size".
+Under decision 1 of the fourth set of 2026-11-30, these rows block completion
+unless the owner decides otherwise. Whether they get a temporary exception
+like the B-tree bases is the owner's question when the work is confirmed.
+
+**Trusted** (each item of the fixed list):
+
+- the allocator item and the pair-layout compiler facts (rule B and I3);
+- the dangling address of `NonNull<u8>` (core semantics);
+- the SIMD forms of the group functions, related to the portable form by the
+  Kani group harness and the NEON trust items;
+- the review of the projection.
+
+**Controls**, in the manner of the B-tree bases:
+
+| Kind | Where | Count | Result |
+| --- | --- | ---: | --- |
+| product mutations detected by Kani | `hash_slot_trial.py --controls`: 5 trial (`raw.rs` writers) and 3 retire (`iter.rs`, in place and restored) | 8 | all detected |
+| model weakenings refused by Verus | `hash_local.py --controls`: 10 on the loop model; `verify_hash_map.py --mutations`: 3 `paired_table` and 2 writer-pairing | 15 | all refused |
+| text defects refused by the checker | `hash_local.py --controls`: 3 pinned loop bodies, 1 model rename, 1 `ctrl` field write, 1 writer body, 1 table move | 7 | all refused |
+
+**Not done:**
+
+- the mapping of the hash rows (the 104 stated rows of this unit) to the
+  model functions they rely on;
+- any certificate wiring;
+- the owner's confirmation of the name, the text and the blocking question.

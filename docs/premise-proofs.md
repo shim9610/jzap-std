@@ -11900,3 +11900,17 @@ out into a local and consumed on the `&self` path.
 
 The hash types have no (O), so they do not take the basis whatever the (W)
 result.
+
+Checks run for this step (source at the merge `7fbd2dc`, checker at this
+commit):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/shared_writes_mir.py --controls` (4 targets, 11 controls) | ran; table above; 11/11 controls detected |
+| `python3 scripts/auto_trait_shadow.py --domain owned --controls` | PASS (8 positive, 20 negative, 3 controls) |
+| `python3 -m unittest test_verify` (in `scripts/`) | 117 OK |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS |
+| `bash scripts/verify.sh` (quick) on the shell's default `stable` 1.97 | FAIL in `clippy-all` (`question_mark` in `btree_map/view/bplus/fixed.rs`, unchanged file): not the pinned toolchain, recorded, not counted |
+
+Not run: `scripts/source_certificate.py` (no row changed), Kani, Verus, Miri,
+the link profiles.

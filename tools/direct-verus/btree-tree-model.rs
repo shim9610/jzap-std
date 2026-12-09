@@ -928,4 +928,30 @@ pub proof fn push_root_words(t: Tree, h: nat)
     }
 }
 
+/// The two map words of a map with `root` at height `h`: `len` counts its
+/// pairs and `h` is below the word width `bits`.
+pub open spec fn words_ok(root: Option<Tree>, h: nat, len: nat, bits: nat) -> bool {
+    len == map_pairs(root, h) && h < bits
+}
+
+/// `clone_node` read as the identity on the model tree. The faithfulness of
+/// the copy is on the projection side only (the pinned body of `clone_node`).
+pub open spec fn m_clone(t: Tree) -> Tree { t }
+
+/// The clones copy `height` and `len` and the model tree: identity model;
+/// clone faithfulness is projection-only.
+pub proof fn clone_words(root: Option<Tree>, h: nat, len: nat, bits: nat)
+    requires words_ok(root, h, len, bits),
+    ensures words_ok(match root { Some(t) => Some(m_clone(t)), None => None }, h, len, bits),
+{
+}
+
+/// The move of `try_append`: the destination takes the source's three words
+/// unchanged and the source is left without a root, `len` and `height` 0.
+pub proof fn move_words(root: Option<Tree>, h: nat, len: nat, bits: nat)
+    requires words_ok(root, h, len, bits),
+    ensures words_ok(root, h, len, bits), words_ok(None, 0, 0, bits),
+{
+}
+
 }

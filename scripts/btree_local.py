@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'c1b6e02cb39f672cfc0cdb5df5716513590ef1843ef0d682346dbfcffb40dac5',
     HARNESSES: '9fc7c8cc1a2a3cd91ca7f710009dbe5ba1fa5949f3b3783115a4e6f711451a8a',
-    MODEL: '814b4616d9651bce0409bf09fc40112d30519b1cd6c849e24b50d951463ce2d4',
+    MODEL: '17865cdf087e894a06fa1d79754b5636e04a42a336db40d6a64bfa20094b7364',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -183,8 +183,8 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
-                     'shrink_root_words', 'pillar_words', 'push_root_words']
-MINIMUM_VERIFIED = 66
+                     'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words']
+MINIMUM_VERIFIED = 68
 
 
 def strip(text):

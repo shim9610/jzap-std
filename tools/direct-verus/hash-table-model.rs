@@ -154,4 +154,184 @@ pub proof fn retire_keeps_len(c: Seq<u8>, buckets: int, len: int, i: int)
     set_slot_counts(c, buckets, i, EMPTY, is_full());
 }
 
+// ---- Group lanes. A group read is 16 bytes at `pos`; lane `j` of the
+// returned mask is the byte `pos + j`. The product `group` functions are
+// checked against the bytes by the actual-Rust Kani harness
+// `group_masks_all_bytes`; here they are model loops with the same meaning.
+
+pub open spec fn lane(bits: u16, j: int) -> bool {
+    0 <= j < 16 && ((bits >> (j as u16)) & 1u16) == 1u16
+}
+/// The number of lanes of `bits` below `n`.
+pub open spec fn pc(bits: u16, n: int) -> nat
+    decreases n,
+{
+    if n <= 0 { 0 } else { pc(bits, n - 1) + if lane(bits, n - 1) { 1nat } else { 0 } }
+}
+
+proof fn lane_set_bv(bits: u16, j: u16, k: u16)
+    requires j < 16, k < 16,
+    ensures ((bits | (1u16 << j)) >> k) & 1u16 == (if k == j { 1u16 } else { (bits >> k) & 1u16 }),
+{
+    assert(((bits | (1u16 << j)) >> k) & 1u16 == (if k == j { 1u16 } else { (bits >> k) & 1u16 })) by(bit_vector)
+        requires j < 16, k < 16;
+}
+proof fn lane_clear_bv(bits: u16, r: u16, k: u16)
+    requires r < 16, k < 16,
+    ensures ((bits & !(1u16 << r)) >> k) & 1u16 == (if k == r { 0u16 } else { (bits >> k) & 1u16 }),
+{
+    assert(((bits & !(1u16 << r)) >> k) & 1u16 == (if k == r { 0u16 } else { (bits >> k) & 1u16 })) by(bit_vector)
+        requires r < 16, k < 16;
+}
+proof fn lane_zero_bv(k: u16)
+    requires k < 16,
+    ensures (0u16 >> k) & 1u16 == 0u16,
+{
+    assert((0u16 >> k) & 1u16 == 0u16) by(bit_vector) requires k < 16;
+}
+proof fn low_step_bv(bits: u16, r: u32)
+    requires r < 16, (bits as u32) & (((1u32 << r) - 1) as u32) == 0, (bits >> (r as u16)) & 1u16 == 0u16,
+    ensures (bits as u32) & (((1u32 << ((r + 1) as u32)) - 1) as u32) == 0,
+{
+    assert((bits as u32) & (((1u32 << ((r + 1) as u32)) - 1) as u32) == 0) by(bit_vector)
+        requires r < 16, (bits as u32) & (((1u32 << r) - 1) as u32) == 0, (bits >> (r as u16)) & 1u16 == 0u16;
+}
+proof fn low_lane_bv(bits: u16, r: u32, k: u16)
+    requires r <= 16, (k as u32) < r, (bits as u32) & (((1u32 << r) - 1) as u32) == 0,
+    ensures (bits >> k) & 1u16 == 0u16,
+{
+    assert((bits >> k) & 1u16 == 0u16) by(bit_vector)
+        requires r <= 16, (k as u32) < r, (bits as u32) & (((1u32 << r) - 1) as u32) == 0;
+}
+proof fn low_all_bv(bits: u16)
+    requires (bits as u32) & (((1u32 << 16u32) - 1) as u32) == 0,
+    ensures bits == 0,
+{
+    assert(bits == 0) by(bit_vector) requires (bits as u32) & (((1u32 << 16u32) - 1) as u32) == 0;
+}
+proof fn low_zero_bv(bits: u16)
+    ensures (bits as u32) & (((1u32 << 0u32) - 1) as u32) == 0,
+{
+    assert((bits as u32) & (((1u32 << 0u32) - 1) as u32) == 0) by(bit_vector);
+}
+
+/// Lanes of `bits` exactly where `p(c[pos + j])`.
+pub open spec fn lanes_are(bits: u16, c: Seq<u8>, pos: int, p: spec_fn(u8) -> bool) -> bool {
+    forall|j: int| 0 <= j < 16 ==> (#[trigger] lane(bits, j) <==> p(c[pos + j]))
+}
+
+/// One group read: the lanes whose byte satisfies `p` (`!group::vacant`
+/// with `is_full`, `group::matching` with `== tag`).
+fn read_group(c: &Vec<u8>, pos: usize, Ghost(p): Ghost<spec_fn(u8) -> bool>, tag: u8, full_lanes: bool) -> (bits: u16)
+    requires pos + 16 <= c@.len(),
+        full_lanes ==> p == is_full(),
+        !full_lanes ==> p == (|b: u8| b == tag),
+    ensures lanes_are(bits, c@, pos as int, p),
+{
+    let n = c.len();
+    let mut bits = 0u16;
+    let mut j = 0u16;
+    proof { assert forall|k: int| 0 <= k < 16 implies !lane(bits, k) by { lane_zero_bv(k as u16); } }
+    while j < 16
+        invariant j <= 16, pos + 16 <= n, n == c@.len(),
+            full_lanes ==> p == is_full(),
+            !full_lanes ==> p == (|b: u8| b == tag),
+            forall|k: int| 0 <= k < j ==> (lane(bits, k) <==> p(c@[pos + k])),
+            forall|k: int| j <= k < 16 ==> !lane(bits, k),
+        decreases 16 - j,
+    {
+        let b = c[pos + j as usize];
+        let hit = if full_lanes { b < 0x80 } else { b == tag };
+        if hit {
+            let old = bits;
+            bits = bits | (1u16 << j);
+            proof {
+                assert forall|k: int| 0 <= k < 16 implies (lane(bits, k) <==> (k == j || lane(old, k))) by {
+                    lane_set_bv(old, j, k as u16);
+                }
+            }
+        }
+        j = j + 1;
+    }
+    bits
+}
+
+/// `group::first`: the lowest lane of a nonzero mask.
+fn first(bits: u16) -> (r: u16)
+    requires bits != 0,
+    ensures r < 16, lane(bits, r as int), forall|k: int| 0 <= k < r ==> !lane(bits, k),
+{
+    let mut r = 0u32;
+    proof { low_zero_bv(bits); }
+    while r < 16 && (bits >> (r as u16)) & 1u16 == 0u16
+        invariant r <= 16, bits != 0, (bits as u32) & (((1u32 << r) - 1) as u32) == 0,
+        decreases 16 - r,
+    {
+        proof { low_step_bv(bits, r); }
+        r = r + 1;
+    }
+    proof {
+        if r == 16 { low_all_bv(bits); }
+        let x = bits >> (r as u16);
+        assert(x & 1u16 != 0u16 ==> x & 1u16 == 1u16) by(bit_vector);
+        assert(lane(bits, r as int));
+        assert forall|k: int| 0 <= k < r implies !lane(bits, k) by { low_lane_bv(bits, r, k as u16); }
+    }
+    r as u16
+}
+
+/// `group::clear_first` at lane `r` (its lowest lane).
+fn clear(bits: u16, r: u16) -> (out: u16)
+    requires r < 16,
+    ensures forall|k: int| 0 <= k < 16 ==> (#[trigger] lane(out, k) <==> (lane(bits, k) && k != r)),
+{
+    let out = bits & !(1u16 << r);
+    proof { assert forall|k: int| 0 <= k < 16 implies (#[trigger] lane(out, k) <==> (lane(bits, k) && k != r)) by {
+        lane_clear_bv(bits, r, k as u16);
+    } }
+    out
+}
+
+/// The lanes of a group read count the bytes of the group.
+proof fn pc_counts(bits: u16, c: Seq<u8>, pos: int, n: int, p: spec_fn(u8) -> bool)
+    requires lanes_are(bits, c, pos, p), 0 <= pos, 0 <= n <= 16, pos + 16 <= c.len(),
+    ensures pc(bits, n) == count(c, pos + n, p) - count(c, pos, p),
+    decreases n,
+{
+    if n > 0 {
+        pc_counts(bits, c, pos, n - 1, p);
+        assert(lane(bits, n - 1) <==> p(c[pos + n - 1]));
+    }
+}
+/// Clearing a set lane removes one.
+proof fn pc_clear(bits: u16, out: u16, r: int, n: int)
+    requires 0 <= r < 16, lane(bits, r), 0 <= n <= 16,
+        forall|k: int| 0 <= k < 16 ==> (#[trigger] lane(out, k) <==> (lane(bits, k) && k != r)),
+    ensures pc(out, n) == pc(bits, n) - (if r < n { 1int } else { 0 }),
+    decreases n,
+{
+    if n > 0 { pc_clear(bits, out, r, n - 1); }
+}
+proof fn pc_bound(bits: u16, n: int)
+    requires 0 <= n,
+    ensures pc(bits, n) <= n,
+    decreases n,
+{
+    if n > 0 { pc_bound(bits, n - 1); }
+}
+proof fn pc_zero(bits: u16, n: int)
+    requires 0 <= n <= 16, forall|k: int| 0 <= k < 16 ==> !lane(bits, k),
+    ensures pc(bits, n) == 0,
+    decreases n,
+{
+    if n > 0 { pc_zero(bits, n - 1); }
+}
+proof fn pc_nonzero(bits: u16, n: int)
+    requires 0 <= n <= 16, pc(bits, n) > 0,
+    ensures exists|k: int| 0 <= k < n && lane(bits, k),
+    decreases n,
+{
+    if !lane(bits, n - 1) { pc_nonzero(bits, n - 1); }
+}
+
 } // verus!

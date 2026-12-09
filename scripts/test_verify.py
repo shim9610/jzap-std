@@ -601,6 +601,73 @@ class ReplayTests(unittest.TestCase):
             else:
                 self.assertIn(expected, kinds, call)
 
+    def test_shared_writes_mir_condition_two_flags_consumed_read_out_values(self):
+        # Owner's acceptance of auto-trait-shadow (2026-12-09), condition 2: a
+        # value read out of the pointed memory on a `&self` path and then
+        # dropped, moved or returned is a violation; a read of a `Copy` value,
+        # a copy of a field of the shared object itself and an unconsumed read
+        # are not. Condition 1: every target not run is reported unverified.
+        import shared_writes
+        import shared_writes_mir as swm
+        self.assertTrue(swm.may_drop('T'))
+        self.assertTrue(swm.may_drop('(K, V)'))
+        self.assertFalse(swm.may_drop('usize'))
+        self.assertFalse(swm.may_drop('&T'))
+        self.assertFalse(swm.may_drop('core::ptr::NonNull<T>'))
+        self.assertFalse(swm.may_drop('budget::Budget<\'_>'))
+        self.assertEqual(swm.TARGETS[0], swm.HOST)
+        self.assertTrue({'aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc',
+                         'aarch64-apple-darwin'} <= set(swm.TARGETS))
+        template = """fn demo::<impl at src/demo.rs:1:1: 1:10>::peek(_1: &demo::T) -> RET {
+    debug self => _1;
+    let mut _0: RET;
+    let mut _2: core::ptr::NonNull<ELEM>;
+    let mut _3: *mut ELEM;
+    let _4: ELEM;
+
+    bb0: {
+        _2 = copy ((*_1).0: core::ptr::NonNull<ELEM>);
+        _3 = core::ptr::NonNull::<ELEM>::as_ptr(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        READ
+    }
+
+    bb2: {
+        USE
+    }
+
+    bb3: {
+        return;
+    }
+}
+"""
+        census = shared_writes.census(ROOT)
+        read = '_4 = core::ptr::mut_ptr::<impl *mut ELEM>::read(move _3) -> [return: bb2, unwind continue];'
+        inlined = '_4 = copy (*_3);\n        goto -> bb2;'
+        cases = [
+            ('X', '()', read, '_0 = core::mem::drop::<X>(copy _4) -> [return: bb3, unwind continue];', True),
+            ('X', '()', inlined, '_0 = core::mem::drop::<X>(move _4) -> [return: bb3, unwind continue];', True),
+            ('X', '()', read, 'drop(_4) -> [return: bb3, unwind continue];', True),
+            ('X', 'X', read, '_0 = move _4;\n        goto -> bb3;', True),
+            ('usize', '()', read, '_0 = core::mem::drop::<usize>(copy _4) -> [return: bb3, unwind continue];', False),
+            ('X', '()', read, '_0 = const ();\n        goto -> bb3;', False),
+        ]
+        for elem, ret, r, use, expected in cases:
+            text = template.replace('READ', r).replace('USE', use).replace('ELEM', elem).replace('RET', ret)
+            checker = swm.Checker(swm.parse(text), census)
+            res = checker.run('demo::T')
+            self.assertEqual(res['entries'], 1)
+            found = [f for f in res['findings'] if f['kind'] == 'violation']
+            self.assertEqual(bool(found), expected, (elem, ret, r, use, found))
+        # A copy of a field of the shared object itself is not a read-out value.
+        own = template.replace('READ', '_4 = copy ((*_1).1: X);\n        goto -> bb2;').replace(
+            'USE', '_0 = core::mem::drop::<X>(copy _4) -> [return: bb3, unwind continue];').replace(
+            'ELEM', 'X').replace('RET', '()')
+        res = swm.Checker(swm.parse(own), census).run('demo::T')
+        self.assertFalse([f for f in res['findings'] if f['kind'] == 'violation'])
+
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
         # must not change the selection or count of the four scratch model harnesses.

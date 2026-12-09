@@ -120,18 +120,100 @@ CORE_PASS = [
 ]
 
 
-def build_mir(root=ROOT, out=None):
+# Condition 2 of the owner's acceptance (2026-12-09): functions that return
+# an owned bitwise copy of memory reached through their pointer argument
+# (index of that argument). A consuming use of such a value on a `&self` path
+# (a move of it, its drop, or its return) is a (W) violation, not a copy.
+READ_OUT = [
+    (r'^core::ptr::(read|read_unaligned|read_volatile)$', 0),
+    (r'^core::ptr::(const_ptr|mut_ptr)::<impl \*(const|mut) .*>::(read|read_unaligned|read_volatile)$', 0),
+    (r'^core::ptr::NonNull(?:::<.*>)?::(read|read_unaligned|read_volatile)$', 0),
+    (r'^core::mem::MaybeUninit(?:::<.*>)?::assume_init_read$', 0),
+    (r'^core::mem::ManuallyDrop(?:::<.*>)?::take$', 0),
+    (r'^core::mem::transmute_copy$', 0),
+]
+# Copies into a destination pointer: (pattern, source index, destination index).
+COPY_INTO = [
+    (r'^core::ptr::(copy|copy_nonoverlapping)$', 0, 1),
+    (r'^core::intrinsics::(copy|copy_nonoverlapping)$', 0, 1),
+    (r'^core::ptr::(const_ptr|mut_ptr)::<impl \*(const|mut) .*>::(copy_to|copy_to_nonoverlapping)$', 0, 1),
+    (r'^core::ptr::NonNull(?:::<.*>)?::(copy_to|copy_to_nonoverlapping)$', 0, 1),
+]
+# Types without drop glue or ownership: a move of one is a copy.
+NO_DROP_HEADS = ('core::ptr::NonNull', 'core::num::NonZero', 'core::mem::MaybeUninit', 'core::mem::ManuallyDrop',
+                 'core::marker::PhantomData', 'core::alloc::Layout', 'core::alloc::layout::Layout',
+                 'core::sync::atomic::Ordering', 'core::cmp::Ordering')
+NO_DROP_CRATE = {'Checked', 'Capacity', 'Span', 'Count'}
+
+
+def copy_types(root=ROOT):
+    """Crate types that are `Copy` (derived or implemented): no drop glue."""
+    out = set()
+    for src in (Path(root) / 'src').rglob('*.rs'):
+        text = src.read_text()
+        for m in re.finditer(r'#\[derive\(([^)]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))? )?(?:struct|enum) (\w+)', text):
+            if re.search(r'\bCopy\b', m.group(1)):
+                out.add(m.group(2))
+        for m in re.finditer(r'impl(?:<[^>]*>)? (?:core::marker::)?Copy for (\w+)', text):
+            out.add(m.group(1))
+    return out
+
+
+COPY_TYPES = copy_types()
+
+
+def may_drop(t):
+    """`t` can own a resource (strict: unknown types and type parameters can)."""
+    t = t.strip()
+    if not t or t in ('()', '!') or t.startswith(('&', '*', 'fn(')):
+        return False
+    if t in PRIMITIVES or t in PLAIN:
+        return False
+    if t.startswith(NO_DROP_HEADS):
+        return False
+    m = re.match(r'^core::option::Option<(.*)>$', t)
+    if m:
+        return may_drop(m.group(1))
+    if t.startswith('(') and t.endswith(')'):
+        return any(may_drop(x) for x in split_top(t[1:-1]))
+    m = re.match(r'^\[(.*?)(; .*)?\]$', t)
+    if m:
+        return may_drop(m.group(1))
+    head = re.match(r'^((?:\w+::)*(\w+))', t)
+    if head and (head.group(2) in NO_DROP_CRATE or head.group(2) in COPY_TYPES):
+        return False
+    return True
+
+
+# Condition 1 of the owner's acceptance (2026-12-09): the host target and at
+# least these targets; a target that is not run or fails to produce MIR is
+# printed with the rows as unverified.
+HOST = 'x86_64-unknown-linux-gnu'
+TARGETS = [HOST, 'aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc', 'aarch64-apple-darwin']
+
+
+class MirError(Exception):
+    pass
+
+
+def build_mir(root=ROOT, out=None, target=None):
     out = Path(out or (ROOT / 'target/verification/mir'))
     out.mkdir(parents=True, exist_ok=True)
-    mir = out / 'jzap.mir'
+    suffix = '' if target in (None, HOST) else '-' + target
+    mir = out / ('jzap%s.mir' % suffix)
     cmd = ['cargo', 'rustc', '--lib', '--locked', '--offline', '--target-dir', str(Path(root) / 'target/mir-check'),
-           '--manifest-path', str(Path(root) / 'Cargo.toml'), '--', *FLAGS]
+           '--manifest-path', str(Path(root) / 'Cargo.toml')]
+    if target is not None:
+        cmd += ['--target', target]
+    cmd += ['--', *FLAGS]
     env = dict(__import__('os').environ, RUSTUP_TOOLCHAIN=TOOLCHAIN)
-    with mir.open('w') as f, (out / 'build.log').open('w') as log:
-        r = subprocess.run(cmd, cwd=root, stdout=f, stderr=log, env=env)
-    assert r.returncode == 0, (out / 'build.log').read_text()[-3000:]
+    log = out / ('build%s.log' % suffix)
+    with mir.open('w') as f, log.open('w') as lf:
+        r = subprocess.run(cmd, cwd=root, stdout=f, stderr=lf, env=env)
+    if r.returncode != 0 or mir.stat().st_size == 0:
+        raise MirError('exit %d: %s' % (r.returncode, log.read_text()[-600:]))
     version = subprocess.run(['rustc', '+' + TOOLCHAIN, '--version'], capture_output=True, text=True).stdout.strip()
-    return mir, dict(toolchain=TOOLCHAIN, rustc=version, command=cmd)
+    return mir, dict(toolchain=TOOLCHAIN, rustc=version, target=target or HOST, command=cmd)
 
 
 def split_top(text, sep=','):
@@ -471,6 +553,97 @@ class Checker:
             return 'PTR'
         return 'HOLDER'
 
+    def read_out(self, f, kinds):
+        """Condition 2: values read out of memory reached through a tainted
+        pointer (a read call, a copy of a dereference, a copy into a local),
+        and every consuming use of one (a move, a drop, a return)."""
+        hot = ('PTR', 'ROOT')
+        out = {}
+
+        def base(text):
+            m = re.match(r'^\(*_(\d+)\b', text.strip())
+            return int(m.group(1)) if m else None
+
+        def tainted(text):
+            return bool(self.kind_of(f, text, kinds) & set(hot))
+
+        # Pointers to locals: `_d = &raw mut _k`, `&mut _k`, casts of such.
+        target = {}
+        for kind, dest, rhs in f.stmts:
+            d = LOCAL.fullmatch(dest.strip())
+            if kind != 'assign' or not d:
+                continue
+            m = re.fullmatch(r'&(?:raw )?(?:mut |const )?_(\d+)', rhs.strip())
+            if m:
+                target[int(d.group(1))] = int(m.group(1))
+        for _ in range(4):
+            for kind, dest, rhs in f.stmts:
+                d = LOCAL.fullmatch(dest.strip())
+                m = re.fullmatch(r'(?:copy|move) _(\d+)(?: as .*)?', rhs.strip())
+                if kind == 'assign' and d and m and int(m.group(1)) in target:
+                    target.setdefault(int(d.group(1)), target[int(m.group(1))])
+        for dest, callee, args in f.calls:
+            path = strip_generics(callee)
+            for pattern, i in READ_OUT:
+                if (re.match(pattern, path) or re.match(pattern, callee)) and i < len(args) and tainted(args[i]):
+                    b = base(dest)
+                    if b is not None:
+                        out[b] = 'read call ' + path
+            for pattern, si, di in COPY_INTO:
+                if (re.match(pattern, path) or re.match(pattern, callee)) and di < len(args) and tainted(args[si]):
+                    d = LOCAL.search(args[di])
+                    if d and int(d.group(1)) in target:
+                        out[target[int(d.group(1))]] = 'copy into a local ' + path
+        changed = True
+        while changed:
+            changed = False
+            for kind, dest, rhs in f.stmts:
+                if kind != 'assign':
+                    continue
+                b = base(dest)
+                if b is None or b in out:
+                    continue
+                r = rhs.strip()
+                # Only memory behind the pointer (PTR): a field of the shared
+                # object itself (ROOT) is not memory reached through it.
+                if re.match(r'^(?:copy|move) \(+\*_\d+', r) and any(kinds.get(int(x)) == 'PTR' for x in
+                                                                    re.findall(r'\(\*_(\d+)', r)):
+                    out[b] = 'copy of a dereference'
+                    changed = True
+                elif any(int(x) in out for x in re.findall(r'copy \(*_(\d+)\b', r)):
+                    out[b] = 'copy of a read-out value'
+                    changed = True
+        if not out:
+            return []
+        findings = []
+
+        def consumed(text, where):
+            # Optimized MIR prints a value's last use as `copy _x` too; a
+            # `copy` of a value that may own a resource is that move.
+            for m in re.finditer(r'(?:move|copy) (\(*_(\d+)\b[^,)]*\)*(?:: ([^)]*)\))?)', text):
+                x = int(m.group(2))
+                if x not in out:
+                    continue
+                t = m.group(3) if m.group(3) else f.types.get(x, '')
+                if may_drop(t):
+                    findings.append(('violation', 'consumes a read-out value (' + where + ')',
+                                     '_%d: %s from %s' % (x, f.types.get(x, '').strip(), out[x])))
+        for kind, dest, rhs in f.stmts:
+            if kind == 'assign':
+                consumed(rhs, 'move')
+        for dest, callee, args in f.calls:
+            consumed(', '.join(args), 'argument of ' + strip_generics(callee))
+            b = base(dest)
+            if dest.strip() == '_0' and b in out and may_drop(f.types.get(0, '')):
+                findings.append(('violation', 'returns a read-out value', '_0 from ' + out[b]))
+        for place in f.drops:
+            b = base(place)
+            if b in out:
+                m = re.search(r': ([^)]*)\)$', place.strip())
+                if may_drop(m.group(1) if m else f.types.get(b, '')):
+                    findings.append(('violation', 'drops a read-out value', place + ' from ' + out[b]))
+        return findings
+
     def methods_of(self, type_path, passed):
         """Trait methods of a crate type that core can call on a value passed
         as `passed` (its MIR type): only trait impls, and only receivers the
@@ -538,6 +711,7 @@ class Checker:
         findings = []
         if not record:
             return kinds, findings, follow
+        findings.extend(self.read_out(f, kinds))
 
         def through(place, kinds_ok=('PTR', 'ROOT')):
             return any(kinds.get(int(x)) in kinds_ok for x in re.findall(r'\(\*_(\d+)', place))
@@ -580,8 +754,9 @@ class Checker:
                     findings.append(('violation', 'call ' + path, ', '.join(args)))
                 continue
             if path == 'core::mem::drop':
-                # Drops an owned value of the caller; a value read out of the
-                # memory is a copy (its ownership is condition (O), not (W)).
+                # Drops an owned value of the caller. A value read out of the
+                # memory is condition 2 (`read_out`): its move here is a
+                # violation recorded there.
                 continue
             # Closure arguments of any external call are called back with the payload.
             for i, a in enumerate(args):
@@ -715,11 +890,11 @@ class Checker:
         return dict(entries=len(entries), contexts=len(seen), findings=findings)
 
 
-def check(types, root=ROOT, mir=None, census=None):
+def check(types, root=ROOT, mir=None, census=None, target=None):
     import shared_writes
     meta = {}
     if mir is None:
-        mir, meta = build_mir(root)
+        mir, meta = build_mir(root, target=target)
     functions = parse(Path(mir).read_text())
     census = census if census is not None else shared_writes.census(root)
     checker = Checker(functions, census)
@@ -767,6 +942,13 @@ CONTROLS = [
     ('box-direct-write', 'boxed::Box', 'src/boxed.rs',
      '    fn deref(&self) -> &T {\n        unsafe { self.ptr.as_ref() }',
      '    fn deref(&self) -> &T {\n        unsafe { core::ptr::write_bytes(self.ptr.as_ptr().cast::<u8>(), 0, 1) };\n        unsafe { self.ptr.as_ref() }'),
+    # Condition 2: a value read out of the memory and then consumed.
+    ('vec-read-drop', 'vec::Vec', 'src/vec.rs',
+     '    pub fn len(&self) -> usize {\n        self.len.get()',
+     '    pub fn len(&self) -> usize {\n        let x = unsafe { self.ptr.as_ptr().read() };\n        core::mem::drop(x);\n        self.len.get()'),
+    ('deque-read-scope-drop', 'deque::VecDeque', 'src/deque.rs',
+     '    pub fn is_empty(&self) -> bool {\n        self.len() == 0',
+     '    pub fn is_empty(&self) -> bool {\n        let _x = unsafe { core::ptr::read(self.ptr.as_ptr()) };\n        self.len() == 0'),
 ]
 # Helper functions appended to a file for the helper controls.
 HELPERS = {
@@ -782,6 +964,17 @@ def controls(names=None):
     import shared_writes
     import tempfile
     rows = []
+    # Detection is a violation or unresolved call that the unchanged source
+    # does not have (a type that already fails is not detected trivially).
+    base = check(sorted({c[1] for c in CONTROLS}))
+
+    def key(x):
+        # Positions and local numbers shift with the patch; compare without them.
+        norm = lambda t: re.sub(r'_\d+', '_', re.sub(r':\d+:\d+: \d+:\d+', '', t))
+        return x['kind'], norm(x['op']), norm(x['function']), norm(x['text'])
+
+    def keys(v):
+        return {key(x) for x in v['findings'] if x['kind'] in ('violation', 'unresolved')}
     for name, typ, file, old, new in CONTROLS:
         if names and name not in names:
             continue
@@ -801,8 +994,10 @@ def controls(names=None):
             mir, meta = build_mir(tmp, tmp / 'out')
             out = check([typ], root=tmp, mir=mir, census=shared_writes.census(tmp))
             v = out['types'][typ]
-            hits = [x for x in v['findings'] if x['kind'] in ('violation', 'unresolved')]
-            rows.append(dict(control=name, type=typ, detected=not v['passes'], findings=len(hits),
+            known = keys(base['types'][typ])
+            hits = [x for x in v['findings'] if x['kind'] in ('violation', 'unresolved')
+                    and key(x) not in known]
+            rows.append(dict(control=name, type=typ, detected=not v['passes'] and bool(hits), findings=len(hits),
                              first=(hits[0]['kind'] + ' ' + hits[0]['op'] + ' in ' + hits[0]['function'][-80:]) if hits else None))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -820,26 +1015,48 @@ OWNED = ['vec::Vec', 'boxed::Box', 'deque::VecDeque', 'boxed::slice::IntoIter']
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--types', nargs='*', default=HASH + OWNED)
-    parser.add_argument('--mir')
+    parser.add_argument('--mir', help='host MIR already built (skips the host build)')
+    parser.add_argument('--targets', nargs='*', default=TARGETS)
     parser.add_argument('--controls', action='store_true')
     args = parser.parse_args()
-    out = check(args.types, mir=args.mir)
+    out = dict(targets={})
+    for target in TARGETS:
+        if target not in args.targets:
+            out['targets'][target] = dict(status='unverified', reason='not run')
+            continue
+        try:
+            mir = args.mir if (target == HOST and args.mir) else None
+            r = check(args.types, mir=mir, target=target)
+        except MirError as e:
+            out['targets'][target] = dict(status='unverified', reason='no MIR: ' + str(e))
+            continue
+        r['status'] = 'run'
+        out['targets'][target] = r
     if args.controls:
         out['controls'] = controls()
         out['controls_detected'] = all(c['detected'] for c in out['controls'])
         for c in out['controls']:
             print('control', c['control'], 'detected' if c['detected'] else 'MISSED', c['first'])
     dest = ROOT / 'target/verification/mir/summary.json'
+    dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(out, indent=1) + '\n')
-    for t, v in out['types'].items():
-        print(t, 'entries', v['entries'], 'contexts', v['contexts'], v['counts'], 'PASS' if v['passes'] else 'FAIL')
-        shown = set()
-        for x in v['findings']:
-            k = (x['kind'], x['op'], x['function'])
-            if k in shown or x['kind'] == 'parameter-code':
-                continue
-            shown.add(k)
-            print('   ', x['kind'], x['op'], '|', x['function'][-90:], '|', x['text'][:80])
+    for target, res in out['targets'].items():
+        if res['status'] != 'run':
+            print('target', target, 'UNVERIFIED', '(' + res['reason'][:200] + ')')
+            for t in args.types:
+                print('   ', t, 'unverified on', target)
+            continue
+        print('target', target, 'functions', res['functions'])
+        for t, v in res['types'].items():
+            print('   ', t, 'entries', v['entries'], 'contexts', v['contexts'], v['counts'],
+                  'PASS' if v['passes'] else 'FAIL')
+            shown = set()
+            for x in v['findings']:
+                k = (x['kind'], x['op'], x['function'])
+                if k in shown or x['kind'] == 'parameter-code':
+                    continue
+                shown.add(k)
+                print('       ', x['kind'], x['op'], '|', x['function'][-90:], '|', x['text'][:80])
 
 
 if __name__ == '__main__':

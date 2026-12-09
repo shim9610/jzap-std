@@ -11829,3 +11829,74 @@ before any row moves:
 
 Rows of types without (O) (the hash types today) do not take the basis. The
 `Strong`/`Weak` rows stay stated.
+
+#### Auto-trait rows: the two conditions of the owner's acceptance, implemented (2026-12-09)
+
+Branch `claude/i16-hash`. Checker `scripts/shared_writes_mir.py`. No product
+file changes by this step (`git diff 7fbd2dc -- src` is empty; `7fbd2dc` is the merge of the coordinator head). No row moved: condition
+2 flags one current site, reported below before any row moves.
+
+**Condition 1 (targets).** `TARGETS` lists the host `x86_64-unknown-linux-gnu`
+and `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`,
+`aarch64-apple-darwin`. Each target's MIR is built with `--target` on the
+pinned nightly. A target that is not run (`--targets` leaves it out) or that
+produces no MIR is printed as `UNVERIFIED`, together with every checked type.
+All four targets were installed and produced MIR in this run.
+
+**Condition 2 (`drop` of a value read out of the memory).** A value is
+*read out* when it comes from memory reached through the pointer (taint kind
+`PTR`), or from a whole-object read of the shared object (`ROOT`), on a path
+from `&self`. Three forms count:
+
+- a call in the pinned table `READ_OUT` (`ptr::read`, `read_unaligned`,
+  `read_volatile` in all three spellings, `MaybeUninit::assume_init_read`,
+  `ManuallyDrop::take`, `mem::transmute_copy`);
+- a `copy` or `move` of a dereference of a `PTR` local (the inlined form of a
+  read);
+- a `COPY_INTO` call (`copy`, `copy_nonoverlapping`, `copy_to*`) from a
+  tainted source into a local.
+
+A *consuming use* of such a value is a violation. That is a `move` or `copy`
+operand of it (optimized MIR prints a last use as `copy`), a `drop` of it, or
+returning it in `_0`. It is a violation only when the value's type may own a
+resource (`may_drop`). Types that may not own one: primitives, references, raw
+pointers, `NonNull`, `NonZero`, `MaybeUninit`, `ManuallyDrop`, `PhantomData`,
+`Layout`, and crate types that are `Copy` (derived or implemented, scanned
+from the source). Type parameters and unknown types count as owning.
+`core::mem::drop` and `core::mem::forget` are consuming uses like any other
+call.
+
+Controls for condition 2, detected: `vec-read-drop` (a `ptr::read` of an
+element passed to `mem::drop` in `Vec::len`) and `deque-read-scope-drop` (a
+`ptr::read` bound in `VecDeque::is_empty` and dropped at scope end). Control
+detection is now relative to the unchanged source. A control counts as
+detected only when it adds a violation or unresolved call that the unchanged
+source does not have, compared without positions and local numbers. All 11
+controls were detected. The unit test
+`test_shared_writes_mir_condition_two_flags_consumed_read_out_values` covers
+the forms above and the non-violations: a `Copy` element, a copy of a field
+of the shared object itself, and an unconsumed read.
+
+**Site flagged (reported before rows move).** `boxed.rs:152`, in
+`TryClone for Box<T, P>::try_clone(&self)`, does
+`ptr.as_ptr().write(self.ptr.as_ptr().read())` under `T::copy_witness()`. A
+`T` read out of the shared allocation is moved into the new allocation. The
+rule flags this on all four targets, so `Box` fails (W).
+
+Not flagged by the rule's wording, and reported with it: `Vec::try_clone`
+(`vec.rs:574`-`583`) and `VecDeque::try_clone` (`deque/traits.rs:92`) make
+the same bitwise duplication under the copy witness. They do it with
+`copy_nonoverlapping` straight into the new allocation, so no value is read
+out into a local and consumed on the `&self` path.
+
+| Type | x86_64 Linux | aarch64 Linux | x86_64 Windows MSVC | aarch64 Apple |
+| --- | --- | --- | --- | --- |
+| `Vec` | PASS | PASS | PASS | PASS |
+| `VecDeque` | PASS | PASS | PASS | PASS |
+| boxed slice `IntoIter` | PASS | PASS | PASS | PASS |
+| `Box` | FAIL (condition 2, `boxed.rs:152`) | FAIL (same) | FAIL (same) | FAIL (same) |
+| `HashMap` | PASS | FAIL: 11 unresolved NEON intrinsics (`core::arch::aarch64`) | PASS | FAIL: same as aarch64 Linux |
+| hash iterators (5 types) | PASS | PASS | PASS | PASS |
+
+The hash types have no (O), so they do not take the basis whatever the (W)
+result.

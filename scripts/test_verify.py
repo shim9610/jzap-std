@@ -3595,4 +3595,19 @@ class BTreeCampaignTests(unittest.TestCase):
             self.assertEqual(report['other']['stale source'], 1)
 
 
+class BTreeRowMapTests(unittest.TestCase):
+    """Issue #16 unit 3: the mapping of the stated B-tree rows covers exactly the stated contracts."""
+    def test_mapping_covers_the_stated_contracts_and_refuses_gaps(self):
+        import btree_rowmap
+        rows = [(name, 'stated-not-proved') for name in btree_rowmap.MAP] + [('btree_initial_state', 'established')]
+        report = btree_rowmap.check(rows)
+        self.assertEqual(report['contracts'], 53)
+        with self.assertRaisesRegex(AssertionError, 'mapping does not cover'):
+            btree_rowmap.check(rows + [('btree_unknown_caller', 'stated-not-proved')])
+        with self.assertRaisesRegex(AssertionError, 'mapping does not cover'):
+            btree_rowmap.check(rows[1:])
+        statuses = {row['status'] for row in btree_rowmap.MAP.values()}
+        self.assertLessEqual(statuses, {'candidate', 'needs-map-word', 'needs-model', 'needs-local-step', 'needs-callers'})
+
+
 if __name__=='__main__':unittest.main()

@@ -3610,4 +3610,42 @@ class BTreeRowMapTests(unittest.TestCase):
         self.assertLessEqual(statuses, {'candidate', 'needs-map-word', 'needs-model', 'needs-local-step', 'needs-callers'})
 
 
+class BTreeMapWordTests(unittest.TestCase):
+    """Issue #16 unit 3, item 5 option (a): the map-word closure of BTreeMap (model-theorem)."""
+    def test_every_word_store_has_an_entry_and_other_structs_grant_nothing(self):
+        import owner_closure
+        result = owner_closure.map_word_report(ROOT, ROOT / 'target/verification/test-map-words')
+        self.assertEqual(result['counts'], {'model-theorem': 28, 'not-owner-word': 5, 'uncovered': 21})
+        self.assertFalse(result['closed'])
+        self.assertTrue(all(s['grants'] == 'nothing' for s in result['sites'] if s['disposition'] == 'not-owner-word'))
+        self.assertTrue(all(s['basis_note'] == 'map words by model projection'
+                            for s in result['sites'] if s['disposition'] == 'model-theorem'))
+        # BTreeMap is not an instantiated-kani owner.
+        self.assertNotIn('BTreeMap', owner_closure.OWNERS)
+
+    def test_a_missing_entry_or_a_changed_theorem_pin_is_refused(self):
+        import owner_closure
+        table = dict(owner_closure.BTREE_SITES)
+        table.popitem()
+        with self.assertRaisesRegex(AssertionError, 'site without an entry'):
+            owner_closure.map_word_report(ROOT, ROOT / 'target/verification/test-map-words', table=table)
+        pins = dict(owner_closure.MAP_THEOREM_PINS, insert_height_below='0' * 64)
+        with patch.dict(owner_closure.MAP_THEOREM_PINS, pins):
+            with self.assertRaisesRegex(AssertionError, 'theorem statement changed'):
+                owner_closure.map_word_report(ROOT, ROOT / 'target/verification/test-map-words')
+
+
+class BTreeRowCheckTests(unittest.TestCase):
+    """Issue #16 unit 3: the per-row checker moves no row and grants nothing without a counting receipt."""
+    def test_without_a_receipt_no_row_would_move(self):
+        import btree_rowcheck
+        result = btree_rowcheck.evaluate(local_receipt=None, samples_receipt=None, map_words=dict(closed=False))
+        self.assertEqual(result['moved'], 0)
+        self.assertEqual(result['would_move']['rows'], 0)
+        self.assertIn('no receipt', result['contracts']['btree_actual_split']['reasons'])
+        sampled = result['contracts']['btree_actual_merge']
+        self.assertEqual(sampled['candidate_basis'], btree_rowcheck.SAMPLED)
+        self.assertTrue(any(label.startswith('sampled; campaign ') for label in sampled['labels']))
+
+
 if __name__=='__main__':unittest.main()

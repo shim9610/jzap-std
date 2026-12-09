@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Per-row checker of the two B-tree bases (issue #16 unit 3).
+
+Owner decisions of 2026-12-09: the rule text (second version) with the names
+`local-induction@projection` and `model-projection@sampled-kani`, item 2 as a
+temporary non-blocking exception, and item 5 option (a) (the map-word closure
+in `scripts/owner_closure.py`). This checker decides, row by row, whether a
+stated B-tree row meets every condition of its basis. It MOVES NO ROW: it
+reports the rows that would move. `premise_status.py` is not changed.
+
+A contract of `btree_rowmap.MAP` would move only when all of these hold:
+
+1. Local steps. Each kernel the row's function calls has a statement of
+   `btree_local.STATEMENTS` (exhaustive Kani at a free height). A kernel with
+   an internal-children form also needs its samples (condition 8) and makes
+   the basis `model-projection@sampled-kani`; the campaign status is printed.
+   The receipt of `btree_local.py --kani --verus --controls` must be complete,
+   pass, carry the pins of the current source, and show every control
+   detected; the samples receipt likewise for a sampled row.
+2. Extension. Each named theorem is in the verified model (the receipt's
+   Verus run, `btree_local.THEOREMS` or `MAP_WORD_THEOREMS`).
+3. One statement text: `btree_local.check()` passes on the current source.
+4. Projection. Every product function that calls one of the row's kernels
+   (found by a scan of the B-tree sources, not taken from the mapping) is a
+   pinned projected body (`btree_local.PROJECTED`), or is itself a kernel
+   with a local step.
+5. Controls: as in 1, plus the controls of this checker (`--controls`).
+6. Coverage: as in 4; and the mapping lists nothing as missing or as a pin
+   still needed.
+7. Map words: a row whose premise names a map word needs the map-word closure
+   closed (`owner_closure.map_word_report`).
+
+Each row that would move is printed with its basis, its instantiation
+(`K = V = ()`, free height), its statements, theorems, projected bodies, the
+temporary exception label, and for a sampled row "sampled" with the campaign
+status; a row relying on the map-word closure also with "map words by model
+projection".
+"""
+import argparse
+import collections
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+LOCAL = 'local-induction@projection'
+SAMPLED = 'model-projection@sampled-kani'
+EXCEPTION = ('temporary non-blocking exception (owner, 2026-12-09); relies on a reviewed projection')
+INSTANTIATION = 'K = V = (), free height'
+# Kernel names of btree_rowmap.MAP -> (product function name, exhaustive statement, internal-children form or None)
+KERNELS = {
+    'insert': ('insert', 'insert', None),
+    'split': ('split', 'split', None),
+    'set_child (root link)': ('set_child', 'root-link', None),
+    'merge': ('merge', 'merge-leaves', 'merge-internal'),
+    'steal_left': ('steal_left', 'steal-left-leaves', 'steal-left-internal'),
+    'steal_right': ('steal_right', 'steal-right-leaves', 'steal-right-internal'),
+}
+CAMPAIGN_RESULTS = ROOT / 'target/verification/btree-campaign/results.json'
+
+
+def campaign_status(root=ROOT):
+    """`not run`, `partial n of 3,388` or `complete on <digest>`; read, never run."""
+    path = Path(root) / 'target/verification/btree-campaign/results.json'
+    if not path.exists():
+        return 'not run'
+    data = json.loads(path.read_text())
+    done = sum(1 for r in data.get('cases', []) if r.get('outcome') == 'pass')
+    if done == 3388 and data.get('source_digest'):
+        return 'complete on ' + data['source_digest']
+    return f'partial {done} of 3,388'
+
+
+def kernel_callers(root, kernels):
+    """kernel -> {(file, context, function)} of every product function that calls it."""
+    import owner_closure
+    from caller_bindings import inventory
+    rows = inventory(root, Path(root) / 'target/verification/btree-rowcheck/inventory')
+    bodies = owner_closure.btree_bodies(rows)
+    by_file = collections.defaultdict(list)
+    for key, (span, _) in bodies.items():
+        by_file[key[0]].append((span, key))
+    files = sorted({r['file'] for r in rows if owner_closure.btree_file(r['file'])})
+    found = collections.defaultdict(set)
+    for file in files:
+        text = owner_closure.strip_comments((Path(root) / file).read_text())
+        skip = owner_closure.btree_kani_regions(text)
+        for kernel in kernels:
+            for m in re.finditer(r'(?<![\w.])(?:node::)?' + kernel + r'(?:::<[^>]*>)?\s*\(', text):
+                before = text[max(0, m.start() - 3):m.start()]
+                if before.endswith('fn '):
+                    continue
+                line = text.count('\n', 0, m.start()) + 1
+                if any(a <= line <= b for a, b in skip):
+                    continue
+                inside = [x for x in by_file.get(file, []) if x[0][0] <= line <= x[0][1]]
+                assert inside, ('kernel call outside any scanned body', kernel, file, line)
+                found[kernel].add(min(inside, key=lambda x: x[0][1] - x[0][0])[1])
+    return found
+
+
+def projected_functions():
+    import btree_local
+    out = set()
+    for file, _, head in btree_local.PROJECTED:
+        name = re.search(r'fn\s+(\w+)', head).group(1)
+        out.add(('src/collections/btree_map.rs' if file == 'btree_map.rs' else 'src/collections/btree_map/' + file, name))
+    return out
+
+
+def check_receipt(receipt, current_pins, need_kani=True):
+    """Reasons a btree_local receipt does not count (empty when it counts)."""
+    reasons = []
+    if receipt is None:
+        return ['no receipt']
+    if receipt.get('connection', {}).get('pins') != current_pins:
+        reasons.append('receipt pins differ from the current source')
+    if receipt.get('status') != 'pass':
+        reasons.append('receipt status is not pass')
+    if need_kani:
+        if not receipt.get('complete'):
+            reasons.append('receipt is not a complete --kani --verus --controls run')
+        if not all(c.get('refused') for c in receipt.get('text_controls') or []):
+            reasons.append('a text control was not refused')
+        if not all(c.get('detected') for c in receipt.get('solver_controls') or []):
+            reasons.append('a solver control was not detected')
+        if not all(k.get('outcome') == 'pass' for k in receipt.get('kani') or []):
+            reasons.append('a local step did not pass')
+    return reasons
+
+
+def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None, mapping=None, rows=None):
+    import btree_local
+    import btree_rowmap
+    mapping = btree_rowmap.MAP if mapping is None else mapping
+    connection = btree_local.check()
+    current = connection['pins']
+    local_reasons = check_receipt(local_receipt, current)
+    if local_receipt is not None and local_receipt.get('verus', {}).get('verified', 0) < btree_local.MINIMUM_VERIFIED:
+        local_reasons.append('receipt Verus run verified fewer than the minimum')
+    sample_reasons = check_receipt(samples_receipt, current, need_kani=False)
+    if samples_receipt is not None:
+        names = {s['sample'] for s in samples_receipt.get('samples') or [] if s.get('outcome') == 'pass'}
+        if not set(btree_local.SAMPLES) <= names:
+            sample_reasons.append('a sample did not pass')
+    passed = {k['statement'] for k in (local_receipt or {}).get('kani') or [] if k.get('outcome') == 'pass'}
+    theorems = set(btree_local.THEOREMS) | set(btree_local.MAP_WORD_THEOREMS)
+    callers = kernel_callers(root, sorted({v[0] for v in KERNELS.values()}))
+    projected = projected_functions()
+    kernel_functions = {('src/collections/btree_map/node.rs', v[0]) for v in KERNELS.values()}
+    status = campaign_status(root)
+    if rows is None:
+        import btree_bindings
+        import premise_status
+        _, bindings = btree_bindings.check()
+        rows = [(b['contract'], premise_status.premise(b['contract'])['status']) for b in bindings]
+    stated = collections.Counter(c for c, s in rows if s != 'established')
+    assert set(stated) == set(mapping), 'mapping does not cover the stated contracts'
+    out = {}
+    for contract, count in sorted(stated.items()):
+        row = mapping[contract]
+        reasons, statements, sampled = [], [], False
+        for kernel in row.get('kernels', []):
+            if kernel not in KERNELS:
+                reasons.append(f'no local step for {kernel}')
+                continue
+            name, exhaustive, internal = KERNELS[kernel]
+            statements.append(exhaustive)
+            if exhaustive not in passed:
+                reasons.append(f'local step {exhaustive} not in a counting receipt')
+            if internal:
+                sampled = True
+                statements.append(internal + ' (samples)')
+            for file, context, function in sorted(callers.get(name, ())):
+                if (file, function) not in projected and (file, function) not in kernel_functions:
+                    reasons.append(f'caller {function} of {name} is not a projected body ({file})')
+        if row.get('kernels') and local_reasons:
+            reasons += local_reasons
+        if sampled and sample_reasons:
+            reasons += ['samples: ' + r for r in sample_reasons]
+        named = [t.strip() for t in re.split(r'[;,]', row.get('theorem') or '') if t.strip()]
+        if not named:
+            reasons.append('no model theorem listed')
+        for t in named:
+            if t not in theorems:
+                reasons.append(f'theorem {t} is not in the verified model')
+        if row.get('missing'):
+            reasons += ['missing: ' + m for m in row['missing']]
+        if row.get('pins_needed'):
+            reasons += ['pin needed: ' + p for p in row['pins_needed']]
+        uses_map_words = row.get('status') == 'needs-map-word'
+        if uses_map_words and not (map_words or {}).get('closed'):
+            reasons.append('the map-word closure of BTreeMap is not closed')
+        basis = SAMPLED if sampled else LOCAL
+        labels = [EXCEPTION, 'instantiation: ' + INSTANTIATION]
+        if sampled:
+            labels.append('sampled; campaign ' + status)
+        if uses_map_words:
+            labels.append('map words by model projection')
+        out[contract] = dict(rows=count, would_move=not reasons, basis=basis if not reasons else None,
+                             candidate_basis=basis, statements=statements, theorems=named, labels=labels,
+                             reasons=reasons)
+    moving = {c: r for c, r in out.items() if r['would_move']}
+    return dict(moved=0, note='no row moved; premise_status.py is unchanged',
+                would_move=dict(contracts=sorted(moving), rows=sum(r['rows'] for r in moving.values()),
+                                by_basis=dict(collections.Counter(r['basis'] for r in moving.values() for _ in range(r['rows'])))),
+                stays=sum(r['rows'] for r in out.values() if not r['would_move']), campaign=status, contracts=out)
+
+
+def load(path):
+    return json.loads(Path(path).read_text()) if path and Path(path).exists() else None
+
+
+def controls(local_receipt, samples_receipt, map_words):
+    """Defects the checker must refuse; each control's contract must not move."""
+    import copy
+    import btree_rowmap
+    results = []
+    base = evaluate(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words)
+    if not base['would_move']['contracts']:
+        # A control is meaningful only against a row that moves at baseline.
+        return [dict(name='all', detected=False, status='not run: no row would move at baseline')]
+    target = base['would_move']['contracts'][0]
+
+    def refused(name, **kw):
+        r = evaluate(**{**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words), **kw})
+        results.append(dict(name=name, target=target, detected=not r['contracts'][target]['would_move'],
+                            reasons=r['contracts'][target]['reasons'][:3]))
+    stale = copy.deepcopy(local_receipt) or {}
+    stale.setdefault('connection', {})['pins'] = {k: '0' * 64 for k in (stale['connection'].get('pins') or {'x': 0})}
+    refused('stale-receipt', local_receipt=stale)
+    missed = copy.deepcopy(local_receipt) or {}
+    if missed.get('solver_controls'):
+        missed['solver_controls'][0]['detected'] = False
+    else:
+        missed['solver_controls'] = [dict(name='x', detected=False)]
+    refused('receipt-with-a-missed-control', local_receipt=missed)
+    failed = copy.deepcopy(local_receipt) or {}
+    for k in failed.get('kani') or []:
+        k['outcome'] = 'fail'
+    refused('receipt-with-a-failed-step', local_receipt=failed)
+    refused('no-receipt', local_receipt=None)
+    mapping = copy.deepcopy(btree_rowmap.MAP)
+    mapping[target]['theorem'] = 'a_theorem_not_in_the_model'
+    refused('theorem-not-in-the-model', mapping=mapping)
+    mapping = copy.deepcopy(btree_rowmap.MAP)
+    mapping[target]['missing'] = ['a missing piece']
+    refused('mapping-lists-a-missing-piece', mapping=mapping)
+    mapping = copy.deepcopy(btree_rowmap.MAP)
+    mapping[target]['status'] = 'needs-map-word'
+    refused('map-word-row-with-an-open-closure', mapping=mapping, map_words=dict(closed=False))
+    # A new product caller of the target's kernel outside the projected bodies (condition 6).
+    import shutil
+    import tempfile
+    kernel = KERNELS[btree_rowmap.MAP[target]['kernels'][0]][0]
+    work = Path(tempfile.mkdtemp(prefix='btree-rowcheck-', dir=ROOT / 'target/verification'))
+    shutil.copytree(ROOT / 'src', work / 'src')
+    path = work / 'src/collections/btree_map.rs'
+    text = path.read_text()
+    anchor = '        self.height = Checked::new(0);\n        if let Some(root) = root {'
+    assert text.count(anchor) == 1, 'control anchor'
+    path.write_text(text.replace(anchor, anchor + '\n            if false { let _ = node::' + kernel + '(root); }'))
+    try:
+        refused('unprojected-caller-of-the-kernel', root=work)
+    finally:
+        shutil.rmtree(work)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--local', default=str(ROOT / 'target/verification/btree-local/summary.json'),
+                        help='receipt of btree_local.py --kani --verus --controls (JSON on its stdout)')
+    parser.add_argument('--samples', default=str(ROOT / 'target/verification/btree-local/samples-summary.json'),
+                        help='receipt of btree_local.py --samples')
+    parser.add_argument('--controls', action='store_true')
+    parser.add_argument('--output', default=str(ROOT / 'target/verification/btree-rowcheck/summary.json'))
+    args = parser.parse_args()
+    import owner_closure
+    map_words = owner_closure.map_word_report(ROOT, ROOT / 'target/verification/btree-rowcheck/map-words', verus=True)
+    local, samples = load(args.local), load(args.samples)
+    result = evaluate(local_receipt=local, samples_receipt=samples, map_words=map_words)
+    result['map_words'] = dict(closed=map_words['closed'], counts=map_words['counts'])
+    result['receipts'] = dict(local=args.local if local else None, samples=args.samples if samples else None)
+    if args.controls:
+        result['controls'] = controls(local, samples, map_words)
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(json.dumps(result, indent=1) + '\n')
+    print(json.dumps(dict(moved=result['moved'], would_move=result['would_move'], stays=result['stays'],
+                          campaign=result['campaign'], map_words=result['map_words'],
+                          controls=[(c['name'], c['detected']) for c in result.get('controls', [])]), indent=1))
+    if args.controls:
+        assert all(c['detected'] for c in result['controls']), 'a row-checker control was not detected'
+
+
+if __name__ == '__main__':
+    main()

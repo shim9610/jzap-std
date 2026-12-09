@@ -13948,3 +13948,137 @@ row. Rows that rely on the projection block completion under decision 1 of
 the fourth set of 2026-11-30. Whether they get a temporary exception like the
 B-tree bases is asked when the work is ready. No row moves until the owner
 confirms the basis text and the coordinator has verified the work.
+
+#### Item 5 built: the map-word closure, the per-row checker, and the rows that would move (2026-12-09)
+
+This follows the owner's choice of option (a) for item 5 and the
+coordinator's `not-owner-word` decision. Both are recorded above. **No row
+has moved.** `premise_status.py`, `DISPOSITIONS` and the certificate counting
+are unchanged.
+
+**Map-word theorems (Verus, `--no-cheating`).** The tree model
+(`tools/direct-verus/btree-tree-model.rs`) now counts the pairs of a tree:
+
+- `pairs(t, h)` counts the pairs of a tree at height `h`.
+- `kpairs(s, h, n)` counts the pairs of the first `n` children.
+- `map_pairs(root, h)` covers an optional root.
+
+Seven theorems give the map words after each model operation that a pinned
+writer is read as:
+
+| Theorem | What it proves |
+| --- | --- |
+| `empty_map_words` | the empty map |
+| `first_pair_words` | the first pair of an empty map |
+| `insert_root_words` | one more pair; one more level exactly on a root split |
+| `insert_height_below` | the refusal of `plan_insert` keeps the height below `usize::BITS` |
+| `shrink_root_words` | `m_shrink_root` keeps the pairs |
+| `pillar_words` | a pillar holds no pair |
+| `push_root_words` | one more pair for `bulk_push` |
+
+The model verifies 66 items with 0 errors. `scripts/btree_local.py` pins the
+model and runs three new Verus controls, each detected:
+
+- `model-drops-the-height-refusal`;
+- `map-words-split-keeps-the-moved-pair`;
+- `map-words-pillar-holds-a-pair`.
+
+**The closure** is `owner_closure.map_word_report`, run with
+`python3 scripts/owner_closure.py --map-words [--controls]`. It is separate
+from `report()`: `BTreeMap` is not an entry of `OWNERS` and is never an
+instantiated-kani owner.
+
+*How sites are found.* The state_sites inventory gives the field writes and
+the `BTreeMap` literals. The state_sites inventory has no kind for a call of
+a mutating method on a word, such as `x.root.take()`, so a text scan adds
+those calls, placed in their function by the inventory's body rows. A borrow
+or pattern of a word name in the B-tree files is refused.
+
+*Sites by disposition (54 in all).*
+
+| Disposition | Sites | Writers |
+| --- | ---: | --- |
+| `model-theorem` | 28 | `new_in`, `clear`, `shrink_root`, `commit_fit` (callers `try_insert_at` and `VacantEntry::try_insert_with` pinned), `plan_insert` (`plan.root`, as decided), `commit_insert`, `pillar_from_pool`, `bulk_push` (first pair, new root, `len`, the pillar's `root.take()`), the reset of `other` in `try_append`, `into_iter` |
+| `not-owner-word` | 5 | `InsertPlan.root` in `InsertPlan::drop` (a method store the scan found), `Node.len` in `set_len` (pinned body and signature), and the `height` of the three view cursors |
+| `uncovered` | 21 | `remove_at` (no removal model), `try_split_off` (7 sites, no split_off model), the three clones (9 sites, no clone model), the move in `try_append` (3 sites, no theorem is listed for a move), and the new-root `height` of `bulk_push` (no height bound of packed construction) |
+
+The `not-owner-word` sites grant nothing. The closure is **not closed**, so
+every row that needs a map word stays stated.
+
+*Controls*, each refused with its named reason:
+
+| Control | Refused as |
+| --- | --- |
+| changed store expression | site without an entry |
+| changed pinned body | pinned body changed |
+| unmapped writer | site without an entry |
+| unmapped method store | site without an entry |
+| weakened theorem | theorem statement changed |
+| model drops the height refusal | theorem statement changed |
+| word store in a not-owner impl | site without an entry |
+| changed pinned signature | pinned signature changed |
+| struct loses the field | the self type has no such field |
+
+**The per-row checker** is `scripts/btree_rowcheck.py`. It reports the rows
+that would move and moves none. A contract counts only when all of these
+hold:
+
+- each kernel has a passing exhaustive local step in a complete receipt;
+- the receipt has `status: pass`, carries the current pins, and shows every
+  control detected or refused;
+- for a sampled kernel, the samples receipt carries the current pins and
+  every sample passes;
+- every named theorem is in the verified model;
+- every product function that calls the row's kernels is a projected body.
+  These callers come from a scan of the B-tree sources, not from the mapping;
+- the mapping lists nothing as missing and no pin as still needed;
+- a map-word row has the map-word closure closed.
+
+Each row is printed with the temporary-exception label and the
+instantiation. A sampled row also carries "sampled; campaign not run".
+
+Checker controls (target `btree_actual_split`), each detected:
+
+- a stale receipt;
+- a receipt with a missed control;
+- a receipt with a failed step;
+- no receipt;
+- a theorem not in the model;
+- the mapping lists a missing piece;
+- a map-word row with an open closure;
+- a new product caller of the kernel outside the projected bodies.
+
+**Runs (2026-12-09, one heavy job at a time).**
+
+- **`btree_local.py --kani --verus --controls`, first attempt (08:35–09:03).**
+  It finished, but its receipt does not count. I redirected its stdout to
+  the path the script writes its receipt to, and that overwrote the head of
+  the receipt, including the pins. The readable part showed every step
+  passing, but it is not used.
+- **Rerun (09:03–09:35): pass, complete.**
+  - Kani: 6 of 6 local steps pass, every cover satisfied.
+  - Verus: 66 verified.
+  - Text controls: 9 of 9 refused.
+  - Kani and Verus controls: 21 of 21 detected.
+- **The samples were not rerun.** Their receipt predates the model change, so
+  its pins are stale. The checker therefore counts no sampled row; no
+  sampled row would move in any case.
+
+**Rows that would move (not moved).** The checker passes one contract,
+`btree_actual_split`: **2 rows**, basis `local-induction@projection`. The
+row's caller is `commit_insert` (projected). Its theorems are
+`split_refines` and `insert_premises_hold`. The other 219 rows stay stated.
+
+`btree_actual_insert` (2 rows) is held back by its pin still needed:
+`search` (the vacant edge index is at most `count`) and
+`VacantEntry::try_insert_with` are not among the projected bodies. Every
+other contract is held back by a missing model, a missing local step, an
+unprojected caller, or the open map-word closure.
+
+**Script tests and the quick profile.**
+- `python3 scripts/test_verify.py`: 128 tests, OK.
+- `bash scripts/verify.sh` (quick) on the pinned Rust 1.95.0: pass.
+- A first quick run used the default 1.97 toolchain by mistake. Its
+  `clippy-all` failed on two `question_mark` lints in an untouched file
+  (`view/bplus/fixed.rs`). That run was not a run on the pinned toolchain
+  and is not counted.

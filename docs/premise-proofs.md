@@ -13828,3 +13828,51 @@ Runs on the merged tree, one at a time, with nothing else running.
 No row moved: item 5 awaits the owner. Not run on the merged tree:
 `verify_btree.py --kani`, `verify_direct_verus.py`, `source_certificate.py`,
 Miri, and the 3,388-case campaign.
+
+#### Owner decision of 2026-12-09: B-tree item 5, option (a), map words by model theorem and pinned projection
+
+The B-tree unit found that item 5 as recorded ("built in the existing closure
+mechanism") does not fit. `scripts/owner_closure.py` closes an owner by
+running each writer from an arbitrary owner under the invariant. A `BTreeMap`
+owner is a whole heap tree, which Kani cannot make arbitrary, and
+`len == number of pairs` is not a property of words alone. 121 of the 221
+stated rows have a map word in their premise.
+
+The owner was given the three options and their trade-offs:
+
+- **(a)** a model theorem plus a pinned projection;
+- **(b)** pinned guard texts, which widens rule D, gives no `len`, and covers
+  only `height` stores that already have a guard;
+- **(c)** leave the 121 rows stated.
+
+The owner's answer, in the owner's words: "A로해봐" (try A).
+
+Recorded as follows:
+
+- **A new disposition.** `scripts/owner_closure.py` gets `model-theorem`, used
+  only for the `BTreeMap` owner over `root`, `height` and `len`. A writer site
+  takes it only when all of these hold:
+  1. Its stored value is a pinned expression, and the whole body of its
+     function is pinned.
+  2. It is listed with the tree-model function it is read as.
+  3. A Verus theorem of the tree model (`--no-cheating`, no `assume` or
+     `external_body`) proves the word's condition after that function. The
+     conditions are `height < usize::BITS - 1` before a root split,
+     `plan_insert`'s refusal at `usize::BITS - 1` projected, and `len` equal
+     to the pairs of the model tree.
+- **The trust.** This is the reviewed projection of the two B-tree bases,
+  extended to the map words. It is not a solver proof of the product.
+- **Reporting.** Rows that rely on it take one of the two B-tree bases, never
+  another basis. Each such row is printed with "map words by model
+  projection". These rows fall under the temporary non-blocking exception of
+  2026-12-09.
+- **Controls.** Each of the following must be refused:
+  - a changed pinned store expression;
+  - a changed pinned body;
+  - a writer site added without a mapping;
+  - a weakened model theorem;
+  - a model that drops the height refusal.
+  A compile error or a resource failure is not a detection.
+- **Rows.** None moves until the per-row checker and these controls are in
+  place and the coordinator has verified them. A row that also needs a model
+  theorem, caller coverage or a local step still waits for that.

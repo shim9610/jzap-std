@@ -11675,3 +11675,33 @@ Still required before any row moves, as the draft states:
 - the checker extended to grant the basis per row, with its controls.
 
 No row has moved.
+
+#### Owner decision of 2026-12-09: the storage pairing of a hash table (unit 5, question 2)
+
+The owner's answer, in the owner's words: "승인" (approved).
+
+Rule B pairs an owner's pointer with `layout::array::<T>(cap)`, or with the
+dangling pointer when `cap == 0` or `T` is zero-sized. It is extended by the
+pairing I3 of a hash table:
+
+- For a nonempty table, `ctrl - offset` is the start of one live allocation of
+  exactly `checked_layout(size_of::<(K, V)>(), align_of::<(K, V)>(), buckets)`.
+  Here `offset` is the second result of that call and `buckets = mask + 1`.
+- For an empty table, `ctrl` is dangling and never read.
+
+Conditions:
+
+- I3 gets its own model text (a `paired_table` predicate) and a lemma. The
+  lemma derives `hash_table(t, mask)` (`raw_valid` of the slot array and of
+  the `mask + 17` control bytes) from the allocator item, as `paired_storage`
+  derives `raw_valid`.
+- The extension covers this pairing only, with the zero-sized pair case
+  included as a real allocation. It is not a general rule for other layouts.
+- Controls: a changed offset, a changed layout and a dangling `ctrl` of a
+  nonempty table must each be refused.
+- The pairing has to be established at every writer of `ctrl` (the three
+  literals, the whole-table moves and swaps). Until an approved closure does
+  that, no row moves on the pairing alone.
+
+Questions 1 (fixed bucket counts) and 6 (the every-word shape closure) are
+still open.

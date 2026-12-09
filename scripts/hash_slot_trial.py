@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target/verification/hash-trial'
 MODULE = 'collections::hash_map::proofs::slot_trial::'
+CAP_GIB = 11
 HARNESSES = [
     'trial_set_control_writes_the_byte_and_its_mirror_only',
     'trial_insert_at_counts_follow_the_slot_class',
@@ -59,7 +60,11 @@ def run(harness, root=ROOT, log=None):
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     start = time.monotonic()
     cmd = ['cargo', 'kani', '--lib', '--exact', '--harness', MODULE + harness]
-    r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    # An address-space cap per job (CAP_GIB), so a solver that runs out of
+    # memory fails by itself rather than taking the session down.
+    def cap():
+        resource.setrlimit(resource.RLIMIT_AS, (CAP_GIB << 30, CAP_GIB << 30))
+    r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, preexec_fn=cap)
     elapsed = time.monotonic() - start
     peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     text = r.stdout + r.stderr

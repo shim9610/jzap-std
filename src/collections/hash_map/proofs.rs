@@ -259,6 +259,34 @@ mod slot_trial {
         }
     }
 
+    // The same admitted layout and control offset as `RawTable::allocate`
+    // (`raw::checked_layout`), but without the EMPTY fill: every control byte
+    // starts arbitrary (fresh allocation contents are nondeterministic).
+    fn free_storage<K, V>() -> RawTable<K, V> {
+        let k: u32 = kani::any();
+        kani::assume(k >= 2 && k < TRIAL_K_LIMIT);
+        let buckets = 1usize << k;
+        let (layout, offset) = match raw::checked_layout(
+            core::mem::size_of::<(K, V)>(),
+            core::mem::align_of::<(K, V)>(),
+            buckets,
+        ) {
+            Ok(x) => x,
+            Err(_) => {
+                kani::assume(false);
+                unreachable!()
+            }
+        };
+        let base = unsafe { alloc::alloc::alloc(layout) };
+        kani::assume(!base.is_null());
+        let mut t = RawTable::<K, V>::empty();
+        t.ctrl = unsafe { core::ptr::NonNull::new_unchecked(base.add(offset)) };
+        t.mask = buckets - 1;
+        kani::cover!(k >= 40, "storage of at least 2^40 buckets");
+        kani::cover!(k < 4, "storage smaller than one group");
+        t
+    }
+
     #[kani::proof]
     fn trial_set_control_writes_the_byte_and_its_mirror_only() {
         let mut t = free_table::<u8, u8>();
@@ -317,18 +345,13 @@ mod slot_trial {
 
     #[kani::proof]
     fn trial_erase_counts_follow_the_slot_class() {
-        let mut t = free_table::<u8, u8>();
+        // Every control byte arbitrary; the slot and its mirror are then set
+        // by the product writer.
+        let mut t = free_storage::<u8, u8>();
         let buckets = t.mask + 1;
         let index: usize = kani::any();
         kani::assume(index < buckets);
         let m = geometry::mirror(index, buckets);
-        // Arbitrary bytes in both groups `erase` reads; the slot and its
-        // mirror are then set by the product writer.
-        let lead = m - group::WIDTH;
-        unsafe {
-            t.ctrl.as_ptr().add(lead).cast::<[u8; 16]>().write_unaligned(kani::any());
-            t.ctrl.as_ptr().add(index).cast::<[u8; 16]>().write_unaligned(kani::any());
-        }
         let old: u8 = kani::any();
         kani::assume(old & 0x80 == 0);
         unsafe { t.set_control(index, old) };

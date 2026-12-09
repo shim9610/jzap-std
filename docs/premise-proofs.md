@@ -12260,3 +12260,118 @@ taken. The hash unit is asked for a trial only:
    product bodies for part (3). Don't build the full model.
 3. Report and stop. No row moves, and no new basis name is granted, until the
    owner decides on the trial result.
+
+#### Hash table: the local-plus-model trial (owner decision `dc06a68`), result (2026-12-09)
+
+A trial only. No row moves and no basis name is granted. The only product
+file touched is `src/collections/hash_map/proofs.rs`, which is `#[cfg(kani)]`
+(`mod proofs;` in `hash_map.rs`) and is not built into the product. Runner:
+`scripts/hash_slot_trial.py`. It runs one job at a time under an 11 GiB
+address-space cap, records elapsed time and peak child RSS, and puts logs in
+`target/verification/hash-trial/`.
+
+**Part (1): single-slot writers, actual-Rust Kani 0.68.0 / CBMC 6.11.0.**
+Module `collections::hash_map::proofs::slot_trial`, `(K, V) = (u8, u8)`,
+`buckets = 2^k`. Each harness checks four things:
+
+- the written byte and its mirror;
+- every other control byte `j` (a free index) is unchanged;
+- `Δlen = full(new) − full(old)` and `Δgrowth = empty(new) − empty(old)` (the
+  tombstone count is not a field; its change is that of the `DELETED` class of
+  the same byte);
+- for `insert_at` and `erase`, the slot's pair.
+
+| Harness | Table | Result | Time (incl. build) | Peak RSS | Covers |
+| --- | --- | --- | --- | --- | --- |
+| `trial_set_control_writes_the_byte_and_its_mirror_only` | `RawTable::allocate`, free `k` | pass | 14.0 s | 552 MiB | 4/4: k ≥ 40, k < 4, mirrored byte, unmirrored byte |
+| `trial_insert_at_counts_follow_the_slot_class` | `RawTable::allocate`, free `k`; old byte `EMPTY` or `DELETED` set by `set_control` | pass | 20.8 s | 581 MiB | 4/4: k ≥ 40, k < 4, tombstone reused, empty slot used |
+| `trial_erase_counts_follow_the_slot_class` | the `checked_layout` allocation without the `EMPTY` fill, so every control byte starts arbitrary; old byte full, set by `set_control` | pass | 45.1 s | 640 MiB | 4/4: k ≥ 40, k < 4, tombstone left, empty slot left |
+
+Assumptions of the harnesses (caller facts, not proved here): `index <
+buckets`; for `insert_at` the slot is vacant, and `growth > 0` when it is
+`EMPTY`; for `erase` the slot is full with an initialized pair, `len > 0` and
+`growth < usize::MAX`.
+
+Controls: deliberate product defects in a scratch copy of `raw.rs`. A control
+counts as detected only when Kani names a failed check; an out-of-memory
+result is not a detection.
+
+| Control | Defect | Harness | Result |
+| --- | --- | --- | --- |
+| `set-control-no-mirror` | the mirror byte is not written | `set_control` | detected |
+| `set-control-extra-byte` | one more byte written at `buckets` | `set_control` | detected |
+| `insert-at-growth-on-tombstone` | growth decremented on a reused tombstone too | `insert_at` | detected (also trips the checked subtraction of `wrapping_sub` when growth is 0) |
+| `erase-growth-on-tombstone` | growth incremented when a tombstone is left | `erase` | detected |
+| `erase-len-kept` | `len` not decremented | `erase` | detected |
+
+What was infeasible, or is not covered:
+
+- **`mask` as a full free word.** CBMC encodes a pointer as object bits plus
+  offset bits (16 + 48 by default), so a table of `2^47` or more buckets is
+  past `2^48` bytes and the offset checks fail. That is a limit of the
+  encoding, not of the product: with the default encoding k ≤ 46 passes and
+  k = 47 fails; with `--object-bits 8`, k ≤ 53 passes and the full word still
+  fails. The harnesses use `k ≤ 46` (`TRIAL_K_LIMIT`); tables of `2^47` or
+  more buckets are not covered by part (1).
+- **First `erase` attempt.** It ran on an `allocate`d table with 32 havoc
+  stores and reached 13.6 GB RSS. CBMC ran out of memory, the kernel killed
+  processes, and the session's worker restarted. Rebuilt as above
+  (arbitrary bytes from the allocation, no havoc stores), it runs in 640 MiB.
+  Kani prints `VERIFICATION:- FAILED` for an out-of-memory run too; the
+  runner now classifies that as `oom`.
+- **Iterator per-slot steps.** In `IntoIter::next`/`fold` and
+  `Drain::next`/`fold`, retiring a slot (`set_control(index, EMPTY)` and
+  `len - 1`, when `(K, V)` needs drop) is inline, and the iterators' `table`
+  field is private to `iter.rs`. From `proofs.rs` only the bytes (through a
+  saved `ctrl`) and `Scan::remaining` are observable, not `table.len`. A
+  harness that checks `Δtable.len` needs a `#[cfg(kani)]` child module inside
+  `iter.rs` (a product file, with a machine-code identity check). Not done in
+  this trial. `Scan::fill_group` also loops over groups, so with a free mask
+  the visited slot would have to sit in group 0. `Iter` and `IterMut` steps
+  write no control byte.
+
+**Part (2), draft scope of the Verus model (not built).** The model state is
+the control array `c: Seq<u8>` of length `buckets + 16`, with `buckets = 2^k`
+for every `k`. Its invariant:
+
+- `c[buckets + i] == c[i % buckets]` for `i < 16`;
+- `len == #{i < buckets | full(c[i])}`;
+- `growth == capacity_for(mask) − len − #{i < buckets | c[i] == DELETED}`.
+
+Part (1)'s writers are the model's one-slot update; that step is what the
+trial checked in Rust. Loops to model, each with its postcondition:
+
+| Product loop | Model obligation |
+| --- | --- |
+| `RawTable::find` (`raw.rs` 233/238), `find_insert` (270/276), `vacant` (320) | the triangular probe over `groups` visits every group once (`probe_next` stride); returns a full slot with the tag, or a vacant slot, or none; terminates within `groups` steps |
+| `RawTable::rehash` (397, 414, 420) | phase 1 marks every full byte pending and every other byte `EMPTY`; phase 2 reinserts each pending slot exactly once; at the end `len` is unchanged, there are no tombstones and `growth = capacity_for(mask) − len` |
+| `Clear::run` (468, 477, 487) and the owner drops through it (`Owner::drop`, `Drain::drop`) | every full slot dropped exactly once (also when a drop unwinds: `pending`/`index` frontier); then all bytes `EMPTY`, `len = 0`, `growth = capacity_for(mask)` |
+| `Scan::fill_group` / `fold_indices` (`iter.rs` 27, 57, 63) | visits each full slot of the snapshot exactly once in increasing order; `remaining` counts the unvisited full slots |
+| `ExtractIf::try_next` (`iter.rs` 457), `HashMap::try_retain` (`hash_map.rs` 147) | the scan composed with part (1)'s `erase` step |
+| `HashMap::resize` (`hash_map.rs` 334) | every full source slot moved once into the new table by `insert_at` (part (1)); source scanned once |
+| `HashMap::try_clone` (`hash_map.rs` 520), `try_clone_in` (560), `RawTable::try_clone_copy` | the copy has the same full set and tags; counts equal |
+
+**Part (3), product bodies to pin for the reviewed projection (draft list).**
+`src/collections/hash_map/raw.rs`:
+
+- `RawTable::find`, `find_insert`, `vacant`, `rehash`, `clear`,
+  `try_clone_copy`, `allocate`;
+- `Clear::run` and `Drop for Clear`, `Owner`, `Storage`, `Free`;
+- the part (1) writers `set_control`, `insert_at`, `erase`.
+
+`src/collections/hash_map/geometry.rs`: `mirror`, `probe_next`,
+`checked_sizes`.
+
+`src/collections/hash_map/iter.rs`:
+
+- `Scan::new`, `fill_group`, `take_cached`, `next`, `fold_indices`;
+- `next`/`fold` of `IntoIter` and `Drain`, `Drop for Drain` and `Restore`,
+  `ExtractIf::try_next`.
+
+`src/collections/hash_map.rs`: `try_retain`, `resize`, `try_clone`,
+`try_clone_in`, `Drop for HashMap`.
+
+Under decision 1 of the fourth set of 2026-11-30, a reviewed projection is
+not a proof, and its rows block completion unless the owner decides
+otherwise. Question 6 (`cfg(kani)` loop contracts on these product loops)
+remains the alternative for part (2) that needs no projection.

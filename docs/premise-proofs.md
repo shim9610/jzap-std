@@ -12260,3 +12260,30 @@ Checks after the review fixes (product source unchanged since `b6760af`):
 
 Not run: `scripts/source_certificate.py` (the run that moves the eight rows),
 Kani, Verus, Miri, the link profiles.
+
+#### Coordinator verification of the auto-trait-shadow merge (claude/i16-hash `80f75b7`, merged as `3a26556`)
+
+All runs were done one at a time on the merged tree, with Rust 1.95.0 and the
+MIR of nightly-2026-08-21.
+
+| Check | Result |
+| --- | --- |
+| `scripts/auto_trait_basis.py`, first run | exit 0. The three cross targets printed as **unverified** (no MIR), because their `core` was not installed for the nightly here. The checker reported this correctly and did not count those targets as passing |
+| `rustup target add` for the nightly (aarch64-linux, windows-msvc, aarch64-apple), then `auto_trait_basis.py` again | exit 0. (W) passes on all **4** targets for all 8 pinned impl rows. One exempt site is printed, `Box::try_clone` (copy witness, guard `bb3`), and no other |
+| `scripts/shared_writes_mir.py --controls` | exit 0, **16 of 16** controls detected. These include the three controls of the coordinator review: `vec-maybeuninit-assume-init`, `vec-manuallydrop-into-inner` and `vec-copy-name-collision`. Each is detected through condition 2 |
+| `scripts/test_verify.py` | 118 tests OK |
+| machine-code identity (`bytecheck.sh` against `72c1872`) | same in every profile, 0 different |
+| recount with the auto-trait tokens (the certificate's inputs, run outside `source_certificate.py`) | `auto-trait-shadow`: **2**; `premise-stated-not-proved`: 587 → **585** |
+
+**Why 2 rows and not 8.** `auto_trait_basis.ROWS` pins 8 `unsafe impl` sites.
+In the premise-row inventory of the certificate (1,197 rows), only the two
+`VecDeque` impls (`src/deque.rs:36`, `40`) are premise rows. The six impls of
+`Vec` (`src/vec.rs:93`, `94`), `Box` (`src/boxed.rs:229`, `232`) and the boxed
+slice `IntoIter` (`src/boxed/slice.rs:275`, `277`) are not in the inventory
+under any disposition, so the basis moves no count for them. The unit's
+report ("wire the 8 rows") referred to the 8 pinned impl sites, not to 8
+premise rows.
+
+Not run on the merged tree: the full `source_certificate.py`, Kani, Verus,
+Miri and Loom. The hash rows of `hash_auto_trait_owner` (12) stay stated:
+they have no (O).

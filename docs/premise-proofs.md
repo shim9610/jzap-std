@@ -14110,3 +14110,46 @@ built yet:
 
 These theorems, together with the 62 rows that need models, the 30 that need
 callers and the 4 that need local steps, continue under the owner's option (a).
+
+#### The two B-tree bases wired into the premise status and the certificate (2026-12-09)
+
+These are the coordinator's instructions after verifying `e1f0ebe`
+(recorded at `8208094`).
+
+**Where the bases are added.**
+- `premise_status.py` has the two bases, `local-induction@projection` and
+  `model-projection@sampled-kani`.
+- Both are in `DISPOSITIONS`, and in `NAMED_BASES` under the owner's
+  temporary non-blocking exception.
+- `disposition()` asks `btree_rowcheck.basis`.
+
+**When a row gets one.** A row gets a B-tree basis only when all three hold:
+- its site is a B-tree site;
+- the row checker issued a grant token for its contract;
+- every checker control was detected.
+
+**What the certificate does.** `source_certificate.py` runs
+`btree_rowcheck.run`. It reads the receipts of `btree_local.py` with the
+current pins; it never runs the campaign. It prints each granted contract
+with its labels and the counts that stay. A samples-only run of
+`btree_local.py` now writes its own receipt (`samples-summary.json`).
+
+**Rows moved by the checker:** `btree_actual_split`, 2 rows,
+`local-induction@projection`. Their labels are the temporary exception and
+`K = V = (), free height`.
+
+Over the 225 B-tree bindings, the dispositions are:
+
+| Disposition | Rows |
+| --- | ---: |
+| `premise-stated-not-proved` | 219 |
+| `solver-and-source-connected` (the 4 `no-premise` rows) | 4 |
+| `local-induction@projection` | 2 |
+
+A test checks that no other binding takes either basis, and that a token
+without the controls, or a site outside the B-tree files, grants nothing.
+
+**Checks.**
+- `test_verify.py`: 129 tests, OK.
+- Quick profile on Rust 1.95.0: pass.
+- The full source certificate was not run in this step.

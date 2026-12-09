@@ -29,7 +29,14 @@ pub open spec fn mirror(i: int, buckets: int) -> int {
 
 /// Bucket counts of a live table: a power of two of at least four.
 pub open spec fn shape(buckets: int) -> bool {
-    (buckets == 4 || buckets == 8 || (buckets >= 16 && buckets % 16 == 0)) && buckets <= usize::MAX / 2
+    4 <= buckets <= usize::MAX / 2 && (buckets as usize) & ((buckets - 1) as usize) == 0
+}
+proof fn shape_groups(b: usize)
+    requires shape(b as int),
+    ensures b < 16 ==> (b == 4 || b == 8), b >= 16 ==> b % 16 == 0,
+{
+    assert(b < 16 ==> (b == 4 || b == 8)) by(bit_vector) requires 4 <= b, b & ((b - 1) as usize) == 0;
+    assert(b >= 16 ==> b % 16 == 0) by(bit_vector) requires b & ((b - 1) as usize) == 0;
 }
 
 pub open spec fn count(c: Seq<u8>, n: int, f: spec_fn(u8) -> bool) -> nat
@@ -415,6 +422,7 @@ fn fill_group(c: &Vec<u8>, buckets: usize, s: &mut ScanState, Ghost(lo): Ghost<i
         }
         let g = s.group;
         proof {
+            shape_groups(buckets);
             if buckets < 16 { assert(g == 0); } else { assert(g + 16 <= buckets); }
         }
         let bits = read_group(c, g, Ghost(is_full()), 0, true);
@@ -580,7 +588,7 @@ fn clear_run(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usiz
         decreases upper(buckets as int) - *index,
     {
         let base = *index;
-        proof { if buckets < 16 { assert(base == 0); } else { assert(base + 16 <= buckets); } }
+        proof { shape_groups(buckets); if buckets < 16 { assert(base == 0); } else { assert(base + 16 <= buckets); } }
         let mut bits = read_group(c, base, Ghost(is_full()), 0, true);
         while bits != 0
             invariant layout(c@, buckets as int), base == *index, base as int % 16 == 0, base < buckets,

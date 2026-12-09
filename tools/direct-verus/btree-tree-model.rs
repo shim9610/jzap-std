@@ -1,0 +1,646 @@
+//! Issue #16 unit 3: the node-local statements and the pointer-free tree model.
+#![feature(proc_macro_hygiene)]
+#[path = "../../src/collections/btree_map/local_fact_proofs.rs"]
+pub mod facts;
+
+// Part B: a pointer-free tree. A node is its pair count and the sequence of
+// its child subtrees; parent links are the position in that sequence. The
+// two model operations are what the node-local statements of `facts` say of
+// one node (part C: the `*_refines` lemmas below prove that implication), and
+// `ins` composes them along a root-to-leaf path the way
+// `BTreeMap::commit_insert` composes `node::split` and `node::insert` (that
+// correspondence is a reviewed projection of the pinned product body, not a
+// solver proof). The theorems hold for every height.
+use vstd::prelude::*;
+use facts::*;
+verus! {
+
+pub struct Tree { pub count: nat, pub kids: Seq<Tree> }
+
+/// The whole-tree invariant: closed counts, uniform depth `h`, `count + 1`
+/// children per internal node, and the occupancy floor of a non-root node.
+pub open spec fn valid(t: Tree, h: nat, root: bool) -> bool
+    decreases h,
+{
+    t.count <= 11 && (root || t.count >= 5)
+        && if h == 0 { t.kids.len() == 0 } else {
+            t.kids.len() == t.count + 1 && (root ==> t.count >= 1)
+                && forall|i: int| 0 <= i < t.kids.len() ==> valid(#[trigger] t.kids[i], (h - 1) as nat, false)
+        }
+}
+
+pub open spec fn splitpoint(edge: nat) -> nat {
+    if edge < 5 { 4 } else if edge <= 6 { 5 } else { 6 }
+}
+
+/// `node::split` in the model: the lower `mid` pairs stay, the pair `mid`
+/// moves up, the upper `10 - mid` pairs and their children go right.
+pub open spec fn m_split(t: Tree, mid: nat) -> (Tree, Tree) {
+    if t.kids.len() == 0 {
+        (Tree { count: mid, kids: Seq::empty() }, Tree { count: (10 - mid) as nat, kids: Seq::empty() })
+    } else {
+        (Tree { count: mid, kids: t.kids.subrange(0, mid + 1 as int) },
+         Tree { count: (10 - mid) as nat, kids: t.kids.subrange(mid + 1 as int, 12) })
+    }
+}
+
+/// `node::insert` in the model: one more pair at edge `i`, and for an
+/// internal node the new right child at edge `i + 1`.
+pub open spec fn m_insert(t: Tree, i: nat, right: Option<Tree>) -> Tree {
+    Tree { count: t.count + 1, kids: match right { Some(r) => t.kids.insert(i + 1 as int, r), None => t.kids } }
+}
+
+pub enum Ins { Fit(Tree), Split(Tree, Tree) }
+
+/// One level of `commit_insert`: insert at edge `e` if the node has room,
+/// otherwise split at the product split point and insert into the half that
+/// holds the edge.
+pub open spec fn place(t: Tree, e: nat, right: Option<Tree>) -> Ins {
+    if t.count < 11 {
+        Ins::Fit(m_insert(t, e, right))
+    } else {
+        let mid = splitpoint(e);
+        let (l, r) = m_split(t, mid);
+        if e <= mid { Ins::Split(m_insert(l, e, right), r) }
+        else { Ins::Split(l, m_insert(r, (e - (mid + 1)) as nat, right)) }
+    }
+}
+
+pub open spec fn path_ok(t: Tree, h: nat, path: Seq<nat>) -> bool
+    decreases h,
+{
+    path.len() == h + 1 && path[0] <= t.count
+        && (h > 0 ==> path_ok(t.kids[path[0] as int], (h - 1) as nat, path.subrange(1, path.len() as int)))
+}
+
+/// Insertion of one pair at the leaf edge that `path` names.
+pub open spec fn ins(t: Tree, h: nat, path: Seq<nat>) -> Ins
+    decreases h,
+{
+    let e = path[0];
+    if h == 0 {
+        place(t, e, None)
+    } else {
+        match ins(t.kids[e as int], (h - 1) as nat, path.subrange(1, path.len() as int)) {
+            Ins::Fit(c) => Ins::Fit(Tree { count: t.count, kids: t.kids.update(e as int, c) }),
+            Ins::Split(l, r) => place(Tree { count: t.count, kids: t.kids.update(e as int, l) }, e, Some(r)),
+        }
+    }
+}
+
+/// The root step: a split of the root grows the tree by one level, through
+/// `set_child(root, 0, left)` and an insert at edge zero.
+pub open spec fn insert_root(t: Tree, h: nat, path: Seq<nat>) -> (Tree, nat) {
+    match ins(t, h, path) {
+        Ins::Fit(u) => (u, h),
+        Ins::Split(l, r) => (m_insert(Tree { count: 0, kids: seq![l] }, 0, Some(r)), h + 1),
+    }
+}
+
+proof fn place_keeps_valid(t: Tree, h: nat, root: bool, e: nat, right: Option<Tree>)
+    requires
+        valid(t, h, root), e <= t.count,
+        h == 0 ==> right is None,
+        h > 0 ==> right is Some && valid(right->Some_0, (h - 1) as nat, false),
+    ensures
+        match place(t, e, right) {
+            Ins::Fit(u) => valid(u, h, root),
+            Ins::Split(l, r) => valid(l, h, false) && valid(r, h, false),
+        },
+{
+    if t.count < 11 {
+        insert_keeps_valid(t, h, root, e, right);
+    } else {
+        let mid = splitpoint(e);
+        let (l, r) = m_split(t, mid);
+        split_gives_halves(t, h, root, mid);
+        if e <= mid {
+            insert_keeps_shape(l, h, e, right);
+        } else {
+            insert_keeps_shape(r, h, (e - (mid + 1)) as nat, right);
+        }
+    }
+}
+
+/// Counts and children of a node, without the occupancy floor.
+pub open spec fn shape(t: Tree, h: nat) -> bool {
+    t.count <= 11 && if h == 0 { t.kids.len() == 0 } else {
+        t.kids.len() == t.count + 1
+            && forall|i: int| 0 <= i < t.kids.len() ==> valid(#[trigger] t.kids[i], (h - 1) as nat, false)
+    }
+}
+
+proof fn split_gives_halves(t: Tree, h: nat, root: bool, mid: nat)
+    requires valid(t, h, root), t.count == 11, 4 <= mid <= 6,
+    ensures shape(m_split(t, mid).0, h), shape(m_split(t, mid).1, h),
+        m_split(t, mid).0.count == mid, m_split(t, mid).1.count == 10 - mid,
+{
+    let (l, r) = m_split(t, mid);
+    if h > 0 {
+        assert forall|i: int| 0 <= i < l.kids.len() implies valid(#[trigger] l.kids[i], (h - 1) as nat, false) by {
+            assert(l.kids[i] == t.kids[i]);
+        }
+        assert forall|i: int| 0 <= i < r.kids.len() implies valid(#[trigger] r.kids[i], (h - 1) as nat, false) by {
+            assert(r.kids[i] == t.kids[i + mid + 1]);
+        }
+    }
+}
+
+proof fn insert_keeps_shape(t: Tree, h: nat, e: nat, right: Option<Tree>)
+    requires
+        shape(t, h), t.count < 11, e <= t.count,
+        h == 0 ==> right is None,
+        h > 0 ==> right is Some && valid(right->Some_0, (h - 1) as nat, false),
+    ensures shape(m_insert(t, e, right), h), m_insert(t, e, right).count == t.count + 1,
+{
+    let u = m_insert(t, e, right);
+    if h > 0 {
+        let r = right->Some_0;
+        assert forall|i: int| 0 <= i < u.kids.len() implies valid(#[trigger] u.kids[i], (h - 1) as nat, false) by {
+            if i < e + 1 { assert(u.kids[i] == t.kids[i]); }
+            else if i == e + 1 { assert(u.kids[i] == r); }
+            else { assert(u.kids[i] == t.kids[i - 1]); }
+        }
+    }
+}
+
+proof fn insert_keeps_valid(t: Tree, h: nat, root: bool, e: nat, right: Option<Tree>)
+    requires
+        valid(t, h, root), t.count < 11, e <= t.count,
+        h == 0 ==> right is None,
+        h > 0 ==> right is Some && valid(right->Some_0, (h - 1) as nat, false),
+    ensures valid(m_insert(t, e, right), h, root),
+{
+    insert_keeps_shape(t, h, e, right);
+}
+
+/// Extension: insertion along any path keeps the whole-tree invariant below
+/// the root, at every height.
+pub proof fn ins_keeps_valid(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), path_ok(t, h, path),
+    ensures
+        match ins(t, h, path) {
+            Ins::Fit(u) => valid(u, h, root),
+            Ins::Split(l, r) => valid(l, h, false) && valid(r, h, false),
+        },
+    decreases h,
+{
+    let e = path[0];
+    if h == 0 {
+        place_keeps_valid(t, h, root, e, None);
+    } else {
+        let rest = path.subrange(1, path.len() as int);
+        ins_keeps_valid(t.kids[e as int], (h - 1) as nat, false, rest);
+        match ins(t.kids[e as int], (h - 1) as nat, rest) {
+            Ins::Fit(c) => {
+                let u = Tree { count: t.count, kids: t.kids.update(e as int, c) };
+                assert forall|i: int| 0 <= i < u.kids.len() implies valid(#[trigger] u.kids[i], (h - 1) as nat, false) by {
+                    if i != e { assert(u.kids[i] == t.kids[i]); }
+                }
+            },
+            Ins::Split(l, r) => {
+                let u = Tree { count: t.count, kids: t.kids.update(e as int, l) };
+                assert forall|i: int| 0 <= i < u.kids.len() implies valid(#[trigger] u.kids[i], (h - 1) as nat, false) by {
+                    if i != e { assert(u.kids[i] == t.kids[i]); }
+                }
+                assert(valid(u, h, root));
+                place_keeps_valid(u, h, root, e, Some(r));
+            },
+        }
+    }
+}
+
+/// The whole operation: the tree after `commit_insert` is valid as a root, at
+/// the old height or one above it.
+pub proof fn insert_root_keeps_valid(t: Tree, h: nat, path: Seq<nat>)
+    requires valid(t, h, true), path_ok(t, h, path),
+    ensures valid(insert_root(t, h, path).0, insert_root(t, h, path).1, true),
+{
+    ins_keeps_valid(t, h, true, path);
+    match ins(t, h, path) {
+        Ins::Fit(u) => {},
+        Ins::Split(l, r) => {
+            let base = Tree { count: 0, kids: seq![l] };
+            assert(base.kids[0] == l);
+            insert_keeps_shape(base, h + 1, 0, Some(r));
+        },
+    }
+}
+
+// The premises of the insertion rows, as consequences of the invariant at
+// every level of the path. `level` counts from the leaves, as the packed
+// cursor height of the product does; `top` is the height of the whole tree.
+// At each level: the edge is inside the twelve slots (`edge<=11`), the node
+// count is closed (`count<=11`), the split point is the product's and leaves
+// room in both halves, and a node that has a parent lies below the top with
+// a parent index inside the parent's slots (`level<height`,
+// `parent_index<=11`). `btree_commit_split_caller`, `btree_plan_caller`,
+// `btree_commit_fit_caller`, `btree_actual_insert` and `btree_actual_split`
+// state these as `requires`.
+pub open spec fn insert_premises(t: Tree, level: nat, top: nat, path: Seq<nat>) -> bool
+    decreases level,
+{
+    let e = path[0];
+    e <= 11 && t.count <= 11 && level <= top
+        && (t.count < 11 ==> e <= t.count && t.count + 1 <= 11)
+        && (t.count == 11 ==> 4 <= splitpoint(e) <= 6
+            && (e <= splitpoint(e) || e - (splitpoint(e) + 1) <= 10 - splitpoint(e)))
+        && (level > 0 ==> level - 1 < top && e <= t.count
+            && insert_premises(t.kids[e as int], (level - 1) as nat, top, path.subrange(1, path.len() as int)))
+}
+
+pub proof fn insert_premises_hold(t: Tree, level: nat, top: nat, root: bool, path: Seq<nat>)
+    requires valid(t, level, root), path_ok(t, level, path), level <= top,
+    ensures insert_premises(t, level, top, path),
+    decreases level,
+{
+    if level > 0 {
+        insert_premises_hold(t.kids[path[0] as int], (level - 1) as nat, top, false,
+            path.subrange(1, path.len() as int));
+    }
+}
+
+/// The fast path of `try_insert_at`/`commit_fit`: a leaf with room takes the
+/// pair and no ancestor changes its count or children sequence length.
+pub proof fn fit_changes_one_leaf(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), path_ok(t, h, path), h == 0, t.count < 11,
+    ensures ins(t, h, path) == Ins::Fit(m_insert(t, path[0], None)),
+        valid(m_insert(t, path[0], None), h, root),
+{
+    ins_keeps_valid(t, h, root, path);
+}
+
+// Packed construction (`BTreeMap::bulk_push`): pairs are appended at the
+// right border, a full border grows a pillar of empty nodes, and the
+// occupancy floor is restored only afterwards by `fix_packed_border`. The
+// invariant that holds between pushes is `loose`: closed counts, uniform
+// depth and `count + 1` children, without the floor.
+pub open spec fn loose(t: Tree, h: nat) -> bool
+    decreases h,
+{
+    t.count <= 11 && if h == 0 { t.kids.len() == 0 } else {
+        t.kids.len() == t.count + 1
+            && forall|i: int| 0 <= i < t.kids.len() ==> loose(#[trigger] t.kids[i], (h - 1) as nat)
+    }
+}
+
+pub proof fn valid_is_loose(t: Tree, h: nat, root: bool)
+    requires valid(t, h, root),
+    ensures loose(t, h),
+    decreases h,
+{
+    if h > 0 {
+        assert forall|i: int| 0 <= i < t.kids.len() implies loose(#[trigger] t.kids[i], (h - 1) as nat) by {
+            valid_is_loose(t.kids[i], (h - 1) as nat, false);
+        }
+    }
+}
+
+/// `pillar_from_pool(h)`: a chain of empty nodes, one child each.
+pub open spec fn pillar(h: nat) -> Tree
+    decreases h,
+{
+    if h == 0 { Tree { count: 0, kids: Seq::empty() } }
+    else { Tree { count: 0, kids: seq![pillar((h - 1) as nat)] } }
+}
+
+pub proof fn pillar_is_loose(h: nat)
+    ensures loose(pillar(h), h),
+    decreases h,
+{
+    if h > 0 {
+        pillar_is_loose((h - 1) as nat);
+        assert(pillar(h).kids[0] == pillar((h - 1) as nat));
+    }
+}
+
+/// One `bulk_push` below the root: append in the rightmost leaf if it has
+/// room, otherwise at the lowest border node with room, with a new pillar as
+/// its right child; `None` when the whole border is full.
+pub open spec fn push(t: Tree, h: nat) -> Option<Tree>
+    decreases h,
+{
+    if h == 0 {
+        if t.count < 11 { Some(m_insert(t, t.count, None)) } else { None }
+    } else {
+        match push(t.kids[t.count as int], (h - 1) as nat) {
+            Some(c) => Some(Tree { count: t.count, kids: t.kids.update(t.count as int, c) }),
+            None => if t.count < 11 { Some(m_insert(t, t.count, Some(pillar((h - 1) as nat)))) } else { None },
+        }
+    }
+}
+
+/// The root step of `bulk_push`: a full border gets a new root over the old
+/// tree (`set_child(parent, 0, n)`) and a pillar of the old height.
+pub open spec fn push_root(t: Tree, h: nat) -> (Tree, nat) {
+    match push(t, h) {
+        Some(u) => (u, h),
+        None => (m_insert(Tree { count: 0, kids: seq![t] }, 0, Some(pillar(h))), h + 1),
+    }
+}
+
+proof fn append_keeps_loose(t: Tree, h: nat, right: Option<Tree>)
+    requires
+        loose(t, h), t.count < 11,
+        h == 0 ==> right is None,
+        h > 0 ==> right is Some && loose(right->Some_0, (h - 1) as nat),
+    ensures loose(m_insert(t, t.count, right), h),
+{
+    let u = m_insert(t, t.count, right);
+    if h > 0 {
+        assert forall|i: int| 0 <= i < u.kids.len() implies loose(#[trigger] u.kids[i], (h - 1) as nat) by {
+            if i < t.count + 1 { assert(u.kids[i] == t.kids[i]); }
+            else { assert(u.kids[i] == right->Some_0); }
+        }
+    }
+}
+
+/// Every node kernel call of `bulk_push` is under its precondition (an insert
+/// at `count < 11` and edge `count`), and the tree stays `loose`.
+pub proof fn push_keeps_loose(t: Tree, h: nat)
+    requires loose(t, h),
+    ensures match push(t, h) { Some(u) => loose(u, h), None => true },
+    decreases h,
+{
+    if h == 0 {
+        if t.count < 11 { append_keeps_loose(t, h, None); }
+    } else {
+        push_keeps_loose(t.kids[t.count as int], (h - 1) as nat);
+        match push(t.kids[t.count as int], (h - 1) as nat) {
+            Some(c) => {
+                let u = Tree { count: t.count, kids: t.kids.update(t.count as int, c) };
+                assert forall|i: int| 0 <= i < u.kids.len() implies loose(#[trigger] u.kids[i], (h - 1) as nat) by {
+                    if i != t.count { assert(u.kids[i] == t.kids[i]); }
+                }
+            },
+            None => {
+                if t.count < 11 {
+                    pillar_is_loose((h - 1) as nat);
+                    append_keeps_loose(t, h, Some(pillar((h - 1) as nat)));
+                }
+            },
+        }
+    }
+}
+
+pub proof fn push_root_keeps_loose(t: Tree, h: nat)
+    requires loose(t, h),
+    ensures loose(push_root(t, h).0, push_root(t, h).1),
+{
+    push_keeps_loose(t, h);
+    if push(t, h) is None {
+        let base = Tree { count: 0, kids: seq![t] };
+        assert(base.kids[0] == t);
+        pillar_is_loose(h);
+        append_keeps_loose(base, h + 1, Some(pillar(h)));
+    }
+}
+
+// Removal, first operation: `node::merge(parent, i, ..)` in the model. The
+// two children at separator `i` become one node that also holds the
+// separator pair; the parent loses the pair and its right edge.
+pub open spec fn m_merge(p: Tree, i: nat) -> Tree {
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    Tree { count: (p.count - 1) as nat, kids: p.kids.update(i as int, m).remove(i + 1 as int) }
+}
+
+/// Under the kernel's precondition (the merged node fits), a merge keeps the
+/// counts, the uniform depth and the children counts at every height. The
+/// occupancy floor of the parent is the caller's concern (`remove_at` goes on
+/// to the parent), so the conclusion is `loose`.
+pub proof fn merge_keeps_loose(p: Tree, h: nat, i: nat)
+    requires
+        loose(p, h), h > 0, 0 < p.count, i < p.count,
+        p.kids[i as int].count + p.kids[i + 1 as int].count + 1 <= 11,
+    ensures loose(m_merge(p, i), h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    let u = m_merge(p, i);
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        assert forall|j: int| 0 <= j < m.kids.len() implies loose(#[trigger] m.kids[j], (h - 2) as nat) by {
+            if j < l.kids.len() { assert(m.kids[j] == l.kids[j]); }
+            else { assert(m.kids[j] == r.kids[j - l.kids.len()]); }
+        }
+    }
+    assert(loose(m, (h - 1) as nat));
+    assert forall|j: int| 0 <= j < u.kids.len() implies loose(#[trigger] u.kids[j], (h - 1) as nat) by {
+        if j < i { assert(u.kids[j] == p.kids[j]); }
+        else if j == i { assert(u.kids[j] == m); }
+        else { assert(u.kids[j] == p.kids[j + 1]); }
+    }
+}
+
+// Removal, the two steals in the model. A leaf child has no children, an
+// internal one moves its boundary child with the pair.
+pub open spec fn m_steal_left(p: Tree, i: nat) -> Tree {
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let nl = Tree { count: (l.count - 1) as nat,
+        kids: if l.kids.len() == 0 { l.kids } else { l.kids.subrange(0, l.count as int) } };
+    let nr = Tree { count: r.count + 1,
+        kids: if l.kids.len() == 0 { r.kids } else { seq![l.kids[l.count as int]] + r.kids } };
+    Tree { count: p.count, kids: p.kids.update(i as int, nl).update(i + 1 as int, nr) }
+}
+
+pub open spec fn m_steal_right(p: Tree, i: nat) -> Tree {
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let nl = Tree { count: l.count + 1,
+        kids: if r.kids.len() == 0 { l.kids } else { l.kids.push(r.kids[0]) } };
+    let nr = Tree { count: (r.count - 1) as nat,
+        kids: if r.kids.len() == 0 { r.kids } else { r.kids.subrange(1, r.kids.len() as int) } };
+    Tree { count: p.count, kids: p.kids.update(i as int, nl).update(i + 1 as int, nr) }
+}
+
+pub proof fn steal_left_keeps_loose(p: Tree, h: nat, i: nat)
+    requires
+        loose(p, h), h > 0, i < p.count,
+        p.kids[i as int].count > 0, p.kids[i + 1 as int].count < 11,
+    ensures loose(m_steal_left(p, i), h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let u = m_steal_left(p, i);
+    let nl = u.kids[i as int];
+    let nr = u.kids[i + 1 as int];
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        assert forall|j: int| 0 <= j < nl.kids.len() implies loose(#[trigger] nl.kids[j], (h - 2) as nat) by {
+            assert(nl.kids[j] == l.kids[j]);
+        }
+        assert forall|j: int| 0 <= j < nr.kids.len() implies loose(#[trigger] nr.kids[j], (h - 2) as nat) by {
+            if j == 0 { assert(nr.kids[j] == l.kids[l.count as int]); } else { assert(nr.kids[j] == r.kids[j - 1]); }
+        }
+    }
+    assert(loose(nl, (h - 1) as nat) && loose(nr, (h - 1) as nat));
+    assert forall|j: int| 0 <= j < u.kids.len() implies loose(#[trigger] u.kids[j], (h - 1) as nat) by {
+        if j != i && j != i + 1 { assert(u.kids[j] == p.kids[j]); }
+    }
+}
+
+pub proof fn steal_right_keeps_loose(p: Tree, h: nat, i: nat)
+    requires
+        loose(p, h), h > 0, i < p.count,
+        p.kids[i as int].count < 11, p.kids[i + 1 as int].count > 0,
+    ensures loose(m_steal_right(p, i), h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let u = m_steal_right(p, i);
+    let nl = u.kids[i as int];
+    let nr = u.kids[i + 1 as int];
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        assert forall|j: int| 0 <= j < nl.kids.len() implies loose(#[trigger] nl.kids[j], (h - 2) as nat) by {
+            if j < l.kids.len() { assert(nl.kids[j] == l.kids[j]); } else { assert(nl.kids[j] == r.kids[0]); }
+        }
+        assert forall|j: int| 0 <= j < nr.kids.len() implies loose(#[trigger] nr.kids[j], (h - 2) as nat) by {
+            assert(nr.kids[j] == r.kids[j + 1]);
+        }
+    }
+    assert(loose(nl, (h - 1) as nat) && loose(nr, (h - 1) as nat));
+    assert forall|j: int| 0 <= j < u.kids.len() implies loose(#[trigger] u.kids[j], (h - 1) as nat) by {
+        if j != i && j != i + 1 { assert(u.kids[j] == p.kids[j]); }
+    }
+}
+
+/// The abstraction after an operation: the named children take their new
+/// snapshots, every other address keeps its subtree.
+pub open spec fn upd(sub: spec_fn(usize) -> Tree, a: usize, t: Tree) -> spec_fn(usize) -> Tree {
+    |x: usize| if x == a { t } else { sub(x) }
+}
+
+/// `spec_merge_post` implies `m_merge` on the abstracted nodes. Beside the
+/// statement the lemma takes only that the abstraction names the two merged
+/// children by their snapshots. The subtrees of the other siblings are kept
+/// because their addresses differ from the merged child's: the statement has
+/// the node-local condition of the new parent, whose children are pairwise
+/// distinct (item 7).
+pub proof fn merge_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree)
+    requires
+        spec_merge_post(op, ol, or, np, nl, i, internal),
+        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
+    ensures abs(np, true, upd(sub, ol.id, abs(nl, internal, sub))) == m_merge(abs(op, true, sub), i as nat),
+{
+    let sub2 = upd(sub, ol.id, abs(nl, internal, sub));
+    let p = abs(op, true, sub);
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    assert(l == abs(ol, internal, sub) && r == abs(or, internal, sub));
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    assert(abs(nl, internal, sub).kids =~= l.kids + r.kids);
+    assert(abs(nl, internal, sub) == m);
+    let want = p.kids.update(i as int, m).remove(i + 1 as int);
+    assert forall|j: int| 0 <= j <= np.count implies #[trigger] sub2(np.kids[j]) == want[j] by {
+        if j < i {
+            assert(np.kids[j] == op.kids[j]);
+            assert(np.kids[j] != np.kids[i as int]);
+        } else if j > i {
+            assert(np.kids[j] == op.kids[j + 1]);
+            assert(np.kids[j] != np.kids[i as int]);
+        }
+    }
+    assert(abs(np, true, sub2).kids =~= want);
+}
+
+/// `spec_steal_left_post` implies `m_steal_left`, as in `merge_refines`.
+pub proof fn steal_left_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree)
+    requires
+        spec_steal_left_post(op, ol, or, np, nl, nr, i, internal),
+        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
+    ensures abs(np, true, upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub)))
+        == m_steal_left(abs(op, true, sub), i as nat),
+{
+    let sub2 = upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub));
+    let p = abs(op, true, sub);
+    assert(np.kids[i as int] != np.kids[i + 1 as int]);
+    assert(p.kids[i as int] == abs(ol, internal, sub) && p.kids[i + 1 as int] == abs(or, internal, sub));
+    let m = m_steal_left(p, i as nat);
+    assert(abs(nl, internal, sub).kids =~= m.kids[i as int].kids);
+    assert(abs(nr, internal, sub).kids =~= m.kids[i + 1 as int].kids);
+    assert forall|j: int| 0 <= j <= np.count implies #[trigger] sub2(np.kids[j]) == m.kids[j] by {
+        if j != i && j != i + 1 {
+            assert(np.kids[j] == op.kids[j]);
+            assert(np.kids[j] != np.kids[i as int] && np.kids[j] != np.kids[i + 1 as int]);
+        }
+    }
+    assert(abs(np, true, sub2).kids =~= m.kids);
+}
+
+/// `spec_steal_right_post` implies `m_steal_right`, as in `merge_refines`.
+pub proof fn steal_right_refines(op: Node, ol: Node, or: Node, np: Node, nl: Node, nr: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree)
+    requires
+        spec_steal_right_post(op, ol, or, np, nl, nr, i, internal),
+        sub(ol.id) == abs(ol, internal, sub), sub(or.id) == abs(or, internal, sub),
+    ensures abs(np, true, upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub)))
+        == m_steal_right(abs(op, true, sub), i as nat),
+{
+    let sub2 = upd(upd(sub, ol.id, abs(nl, internal, sub)), or.id, abs(nr, internal, sub));
+    let p = abs(op, true, sub);
+    assert(np.kids[i as int] != np.kids[i + 1 as int]);
+    assert(p.kids[i as int] == abs(ol, internal, sub) && p.kids[i + 1 as int] == abs(or, internal, sub));
+    let m = m_steal_right(p, i as nat);
+    assert(abs(nl, internal, sub).kids =~= m.kids[i as int].kids);
+    assert(abs(nr, internal, sub).kids =~= m.kids[i + 1 as int].kids);
+    assert forall|j: int| 0 <= j <= np.count implies #[trigger] sub2(np.kids[j]) == m.kids[j] by {
+        if j != i && j != i + 1 {
+            assert(np.kids[j] == op.kids[j]);
+            assert(np.kids[j] != np.kids[i as int] && np.kids[j] != np.kids[i + 1 as int]);
+        }
+    }
+    assert(abs(np, true, sub2).kids =~= m.kids);
+}
+
+// Part C, solver-checked half: a node snapshot is abstracted to a model node
+// by naming the subtree below each child address. The node-local statements
+// that the Kani harnesses assert imply the model operations.
+pub open spec fn abs(n: Node, internal: bool, sub: spec_fn(usize) -> Tree) -> Tree {
+    Tree {
+        count: n.count as nat,
+        kids: if internal { Seq::new((n.count + 1) as nat, |i: int| sub(n.kids[i])) } else { Seq::empty() },
+    }
+}
+
+pub proof fn split_refines(old: Node, left: Node, right: Node, mid: usize, internal: bool, sub: spec_fn(usize) -> Tree)
+    requires spec_split_post(old, left, right, mid, internal),
+    ensures
+        abs(left, internal, sub) == m_split(abs(old, internal, sub), mid as nat).0,
+        abs(right, internal, sub) == m_split(abs(old, internal, sub), mid as nat).1,
+{
+    let t = abs(old, internal, sub);
+    if internal {
+        assert(abs(left, internal, sub).kids =~= t.kids.subrange(0, mid + 1 as int));
+        assert(abs(right, internal, sub).kids =~= t.kids.subrange(mid + 1 as int, 12));
+    }
+}
+
+pub proof fn insert_refines(old: Node, new: Node, i: usize, right: usize, right_count: usize, internal: bool, sub: spec_fn(usize) -> Tree)
+    requires spec_insert_post(old, new, i, right, right_count, internal),
+    ensures
+        abs(new, internal, sub) == m_insert(abs(old, internal, sub), i as nat,
+            if internal { Some(sub(right)) } else { None }),
+{
+    let t = abs(old, internal, sub);
+    if internal {
+        assert(abs(new, internal, sub).kids =~= t.kids.insert(i + 1 as int, sub(right)));
+    }
+}
+
+/// The node-local condition is the node part of the model invariant.
+pub proof fn node_ok_is_model_node(n: Node, internal: bool, sub: spec_fn(usize) -> Tree)
+    requires spec_node_ok(n, internal),
+    ensures abs(n, internal, sub).count <= 11,
+        internal ==> abs(n, internal, sub).kids.len() == abs(n, internal, sub).count + 1,
+        !internal ==> abs(n, internal, sub).kids.len() == 0,
+{
+}
+
+}

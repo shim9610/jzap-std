@@ -157,8 +157,43 @@ unsafe fn pairs<K, V>(src: Link<K, V>, from: usize, dst: Link<K, V>, to: usize, 
         ptr::copy(val(src, from), val(dst, to), n);
     }
 }
+/// The twelve edge words of `node` (issue #16 unit 3, the contract of `edges`).
+#[cfg(kani)]
+unsafe fn contract_edge_words<K, V>(node: Link<K, V>) -> [usize; 12] {
+    let mut out = [0usize; 12];
+    let mut i = 0;
+    while i < 12 {
+        out[i] = unsafe { edge(node, i).cast::<usize>().read() };
+        i += 1;
+    }
+    out
+}
+/// The `n` edge words of `dst` from `to` equal the words `from..from + n` of `old`.
+#[cfg(kani)]
+unsafe fn contract_edges_copied<K, V>(
+    old: &[usize; 12],
+    from: usize,
+    dst: Link<K, V>,
+    to: usize,
+    n: usize,
+) -> bool {
+    let mut j = 0;
+    while j < n {
+        if unsafe { edge(dst, to + j).cast::<usize>().read() } != old[from + j] {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
 /// # Safety
 /// Internal live nodes and bounded initialized source/writable destination ranges.
+// Issue #16 unit 3, owner decision of 2026-12-09 item 1: a Kani function
+// contract, compiled only under `cfg(kani)`; `contract_proofs` proves it
+// against this body, and the merge samples use it through `stub_verified`.
+#[cfg_attr(kani, kani::requires(from <= 12 && n <= 12 - from && to <= 12 && n <= 12 - to))]
+#[cfg_attr(kani, kani::modifies(core::ptr::slice_from_raw_parts_mut(unsafe { edge(dst, to) }.cast::<usize>(), n)))]
+#[cfg_attr(kani, kani::ensures(|_| unsafe { contract_edges_copied(&old(unsafe { contract_edge_words(src) }), from, dst, to, n) }))]
 unsafe fn edges<K, V>(src: Link<K, V>, from: usize, dst: Link<K, V>, to: usize, n: usize) {
     // SAFETY: bounded, potentially overlapping child moves.
     unsafe { ptr::copy(edge(src, from), edge(dst, to), n) };
@@ -508,4 +543,28 @@ pub(super) unsafe fn destroy<K, V, P: AllocationPolicy>(
         children: if height == 0 { 0 } else { add(n, 1) },
         policy,
     });
+}
+
+/// The `proof_for_contract` harness of the contract of `edges`: two real
+/// internal nodes, the source and destination the same node (overlapping
+/// copies) or different nodes, every span word free.
+#[cfg(kani)]
+mod contract_proofs {
+    use super::*;
+    use crate::budget::Unmetered;
+    #[kani::proof_for_contract(edges)]
+    #[kani::unwind(14)]
+    fn edges_meets_its_contract() {
+        let Ok(a) = allocate::<(), (), _>(1, &Unmetered) else {
+            return;
+        };
+        let Ok(b) = allocate::<(), (), _>(1, &Unmetered) else {
+            return;
+        };
+        let dst = if kani::any() { a } else { b };
+        let from: usize = kani::any();
+        let to: usize = kani::any();
+        let n: usize = kani::any();
+        unsafe { edges(a, from, dst, to, n) };
+    }
 }

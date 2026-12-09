@@ -3510,4 +3510,104 @@ class VecLocalPremiseTests(unittest.TestCase):
                     check_trusted(root)
 
 
+class BTreeLocalTests(unittest.TestCase):
+    """Issue #16 unit 3: the connection of node-local Kani steps to the Verus tree model."""
+    def test_connection_holds_and_every_text_defect_is_refused(self):
+        import btree_local
+        report = btree_local.check(ROOT)
+        self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link', 'merge-leaves', 'steal-left-leaves', 'steal-right-leaves'])
+        self.assertEqual([row['refines'] for row in report['statements'][3:]], ['merge_refines', 'steal_left_refines', 'steal_right_refines'])
+        self.assertEqual(report['pins'], btree_local.PINS)
+        self.assertEqual(sorted(report['open']), ['merge-internal', 'steal-left-internal', 'steal-right-internal'])
+        self.assertTrue(all('out-of-memory' in text or 'not run' in text for text in report['open'].values()))
+        self.assertFalse(set(btree_local.OPEN) & set(btree_local.STATEMENTS))
+        controls = btree_local.text_controls(ROOT)
+        self.assertEqual([row['name'] for row in controls],
+                         ['statement-file-changed', 'harness-assertion-dropped', 'harness-assumption-added',
+                          'model-hypothesis-widened', 'model-reads-another-statement-file', 'product-kernel-changed',
+                          'projected-body-changed', 'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
+        self.assertTrue(all(row['refused'] for row in controls))
+
+    def test_a_statement_without_its_refinement_lemma_is_refused(self):
+        import btree_local
+        statements = {**btree_local.STATEMENTS,
+                      'split': {**btree_local.STATEMENTS['split'], 'requires': 'spec_node_ok(left,internal)'}}
+        with self.assertRaisesRegex(AssertionError, 'model lemma hypothesis is not exactly the statement'):
+            btree_local.check(ROOT, btree_local.PINS, statements)
+        statements = {**btree_local.STATEMENTS,
+                      'insert': {**btree_local.STATEMENTS['insert'], 'assumes': []}}
+        with self.assertRaisesRegex(AssertionError, 'harness assumptions changed'):
+            btree_local.check(ROOT, btree_local.PINS, statements)
+
+    def test_the_draft_grants_no_basis(self):
+        # The rule text awaits the owner: no disposition, no row and no count may change.
+        import btree_local
+        from premise_status import DISPOSITIONS, STATED_NOT_PROVED, disposition, premise
+        self.assertFalse(any('local' in name and 'projection' in name for name in DISPOSITIONS))
+        for name in ('btree_actual_insert', 'btree_actual_split', 'btree_commit_split_caller', 'btree_edge_index'):
+            self.assertEqual(premise(name)['status'], 'stated-not-proved')
+            self.assertEqual(disposition(name, {name}), STATED_NOT_PROVED)
+        import inspect
+        self.assertNotIn('premise_status', inspect.getsource(btree_local))
+
+
+class BTreeCampaignTests(unittest.TestCase):
+    """Issue #16 unit 3: the prepared exhaustive campaign and the samples of the internal-children forms."""
+    def test_case_range_is_exact_and_a_missing_case_is_refused(self):
+        import btree_campaign
+        listed = btree_campaign.cases()
+        self.assertEqual(btree_campaign.check_cases(listed), 3388)
+        with self.assertRaisesRegex(AssertionError, 'case list is not the range'):
+            btree_campaign.check_cases(listed[:100] + listed[101:])
+        with self.assertRaisesRegex(AssertionError, 'a case is listed twice'):
+            btree_campaign.check_cases(listed + listed[:1])
+        changed = dict(listed[0], right=listed[0]['right'] + 1)
+        with self.assertRaisesRegex(AssertionError, 'case words changed'):
+            btree_campaign.check_cases([changed] + listed[1:])
+
+    def test_samples_are_admitted_cases_and_the_range_text_is_pinned(self):
+        import btree_local
+        self.assertEqual(len(btree_local.SAMPLES), 7)
+        for kind, index, left, right in btree_local.SAMPLES.values():
+            self.assertTrue(btree_local.case_admitted(kind, index, left, right))
+        facts = (btree_local.ROOT / btree_local.FACTS).read_text()
+        self.assertTrue(btree_local.strip(btree_local.item(facts, 'pub fn case_admitted(')).endswith(
+            '{' + btree_local.CASE_RANGE + '}'))
+        self.assertFalse(btree_local.case_admitted(0, 0, 5, 6))
+        self.assertTrue(btree_local.case_admitted(0, 0, 5, 5))
+        self.assertTrue(btree_local.case_admitted(1, 10, 11, 0))
+
+    def test_outcomes_and_summary_never_count_a_failure_as_a_pass(self):
+        import btree_campaign
+        ok = 'VERIFICATION:- SUCCESSFUL\n ** 1 of 2 cover properties satisfied\nComplete - 1 successfully verified harnesses, 0 failures, 1 total.'
+        self.assertEqual(btree_campaign.outcome(0, ok, False), 'pass')
+        self.assertEqual(btree_campaign.outcome(0, ok.replace('1 of 2', '0 of 2'), False), 'tool-error')
+        self.assertEqual(btree_campaign.outcome(0, ok, True), 'timeout')
+        self.assertEqual(btree_campaign.outcome(1, 'CBMC appears to have run out of memory', False), 'out-of-memory')
+        self.assertEqual(btree_campaign.outcome(1, 'VERIFICATION:- FAILED', False), 'fail')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'r.jsonl'
+            first = btree_campaign.cases()[0]
+            path.write_text(json.dumps(dict(first, outcome='pass', source='other')) + '\n')
+            report = btree_campaign.summary([path], 'current')
+            self.assertEqual(report['passed'], 0)
+            self.assertFalse(report['complete'])
+            self.assertEqual(report['other']['stale source'], 1)
+
+
+class BTreeRowMapTests(unittest.TestCase):
+    """Issue #16 unit 3: the mapping of the stated B-tree rows covers exactly the stated contracts."""
+    def test_mapping_covers_the_stated_contracts_and_refuses_gaps(self):
+        import btree_rowmap
+        rows = [(name, 'stated-not-proved') for name in btree_rowmap.MAP] + [('btree_initial_state', 'established')]
+        report = btree_rowmap.check(rows)
+        self.assertEqual(report['contracts'], 53)
+        with self.assertRaisesRegex(AssertionError, 'mapping does not cover'):
+            btree_rowmap.check(rows + [('btree_unknown_caller', 'stated-not-proved')])
+        with self.assertRaisesRegex(AssertionError, 'mapping does not cover'):
+            btree_rowmap.check(rows[1:])
+        statuses = {row['status'] for row in btree_rowmap.MAP.values()}
+        self.assertLessEqual(statuses, {'candidate', 'needs-map-word', 'needs-model', 'needs-local-step', 'needs-callers'})
+
+
 if __name__=='__main__':unittest.main()

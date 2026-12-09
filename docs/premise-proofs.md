@@ -14447,3 +14447,38 @@ Limits printed with the result:
 - The other single-slot harnesses cover `k <= 46`.
 - The 104 hash rows are not yet mapped to model functions. Nothing is wired
   into the certificate, and no row has moved.
+
+#### Owner decision of 2026-12-09: the hash basis `model-projection@kani-k46`, closed as a follow-up and not as completion
+
+The owner was given the three parts of the hash evidence:
+
+1. actual-Rust Kani on the single-slot writers, for tables of at most `2^46`
+   buckets;
+2. a Verus model of the whole-table loops at every size;
+3. a reviewed projection from the model to the product loops.
+
+The owner was then asked whether these rows block completion, which decision
+1 of the fourth set of 2026-11-30 says they do, or take a temporary exception
+like the B-tree bases. The owner's answer, in the owner's words: "완료는 아님
+후속 과제로 하고 일단은 닫아" (not completion; make it a follow-up task, and
+close it for now).
+
+Recorded as follows. If the owner meant otherwise, this subsection is to be
+corrected.
+
+- **Basis.** The name is `model-projection@kani-k46`. It is reported under its
+  own name and count and is never merged into another basis. Each row is
+  printed with "relies on a reviewed projection; Kani covers tables of at most
+  2^46 buckets, not 2^47 or more; the model covers every size".
+- **Closed.** A row that the hash row checker grants leaves
+  `premise-stated-not-proved` and takes this basis.
+- **Not completion.** These rows still block completion, under decision 1 of
+  the fourth set, which is unchanged. Unlike the B-tree bases, they get no
+  non-blocking exception. The certificate lists them in a separate
+  "follow-up" group: the reviewed projection is to be replaced by a proof.
+  The count of this group is never added to a proved or completed count.
+- **Limits.** A row that relies on `IntoIter::fold` for tables of more than
+  `2^4` buckets, or on `Drain::fold`, does not take the basis. It stays stated
+  until those are covered.
+- **Rows.** A row moves only through the hash row checker, with its controls
+  detected and with the coordinator's verification.

@@ -761,7 +761,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Not started |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Stopped at the design on 2026-12-08 ("Unit 5: hash table" at the end of this document). One row closed without a new rule: the literal of `RawTable::empty`, rebound to the new contract `hash_empty_owner` (`no-premise`). The table invariant is over the control bytes on the heap, not over words alone; no approved basis establishes it for every mask, and the storage pairing of a table is not the pairing of rule B. 110 rows stayed stated and six decisions were put to the owner. Owner decisions of 2026-12-08 applied since: the 7 entropy rows are `trust-boundary` under the new item for the entropy source calls, and the 2 NEON rows are `trust-boundary` under the compiler and `core` item; the 12 `Send`/`Sync` rows and the `into_iter` row are rebound to `hash_auto_trait_owner` and stay stated, with a draft rule (auto-trait shadow) awaiting confirmation. 101 rows of the unit are stated. No file under `src/` changed |
-| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 31 `instantiated-kani+local`; 82 rows moved in all, 45 unit rows stay stated. Third step (composition of the credit and allocation closures, owner decisions `699434f`, `07fe4e4`, `cffb6b5`): 12 rows `pinned-handle-induction+trust`; 94 rows moved in all, 33 unit rows stay stated |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 31 `instantiated-kani+local`; 82 rows moved in all, 45 unit rows stay stated. Third step (composition of the credit and allocation closures, owner decisions `699434f`, `07fe4e4`, `cffb6b5`): 12 rows `pinned-handle-induction+trust`; then the 9 typed-transfer and Rc macro rows (owner decision of 2026-12-09, `10142d6`); 103 rows moved in all, 24 unit rows stay stated |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -11629,3 +11629,88 @@ approved).
    - A row that is not covered stays stated and is reported.
    - The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
      twice) are not in this decision: the Arc counter rows stay stated.
+
+### The typed-transfer and Rc macro rows (owner decision of 2026-12-09, item 2)
+
+Record: "Owner decisions of 2026-12-09", item 2, on `claude/busy-turing-9o50cg`
+(`10142d6`). The rows may take `pinned-handle-induction+trust` when each row's
+credit transfer across the type change is covered by a listed harness or pin
+of the composition. The decision names `downcast`, the two `assume_init`,
+`try_into_array`, `try_default`, `rc_unsize`, `rc_weak_unsize` and
+`pin_rc_unsize` twice: 9 rows. (My report before the decision called them 8;
+that was a miscount.) No product file changed.
+
+**Coverage, per row** (`handle_closure.TRANSFER`, checked by
+`check_transfers`): the cast the row performs is a question-B pin
+(`TRANSFER_PINS` into `FROM_RAW`), and every harness listed with the row
+contains the call of the row's function (`TRANSFER_RUNS`).
+
+| Row function | Question-B pin of its cast | Handle harness (payload through the new handle) | Credit harness (the words across the transfer) |
+| --- | --- | --- | --- |
+| `try_into_array` | `try_into_array` | `handle_slice_casts_keep_the_payload_place` | `credit_converting_constructors_start_with_one_strong_credit` |
+| `try_default` (`Strong<[T], C>`) | the slice `assume_init` | `handle_assume_init_keeps_the_payload_place` | none: the handle harness asserts `strong_count == 1` and `weak_count == 0` of the result |
+| `downcast` | `downcast` | `handle_unsizing_and_raw_casts_keep_the_payload_place` | `credit_unsizing_and_downcast_keep_the_credit` |
+| `rc_unsize` | `rc_unsize` | the same | the same |
+| `rc_weak_unsize` | `rc_weak_unsize` | the same | the same |
+| `pin_rc_unsize` (2 rows) | `pin_rc_unsize` (its cast is `rc_unsize`'s) | the same | the same |
+| `assume_init` (`Strong<MaybeUninit<T>>`) | `assume_init` | `handle_assume_init_keeps_the_payload_place` | `credit_sized_constructors_start_with_one_strong_credit` |
+| `assume_init` (`Strong<[MaybeUninit<T>]>`) | the slice `assume_init` | the same | `credit_slice_constructors_start_with_one_strong_credit` |
+
+`try_default` was run by no harness before this step. One call was added to
+`handle_assume_init_keeps_the_payload_place` (`cfg(kani)` only):
+`<Rc<[u64]> as TryDefault>::try_default()`, with its length and its two counts
+asserted. No credit harness runs it; its credit words are the two count
+assertions in the handle harness, and its cast is the pinned slice
+`assume_init` cast. Every row is covered; no row of the list stays stated.
+
+The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize` twice)
+are not in the decision and stay stated; the unit test checks that no Arc
+macro row has the basis.
+
+**Rows moved** (9; every old disposition premise-stated-not-proved):
+
+| Contract | Site | Function | New disposition | Instantiation |
+| --- | --- | --- | --- | --- |
+| `shared_payload_extent` | `src/shared/convert.rs:114` | `try_into_array` | `pinned-handle-induction+trust` | [u64] of length 1 and 2, N = 2; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/convert.rs:242` | `try_default` | `pinned-handle-induction+trust` | [u64] of length 0; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/traits.rs:93` | `downcast` | `pinned-handle-induction+trust` | u64 as dyn Any; Rc, Unmetered |
+| `shared_header_caller` | `src/shared/unsize.rs:9` | `rc_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/unsize.rs:36` | `rc_weak_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/unsize.rs:60` | `pin_rc_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any, pinned; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/unsize.rs:61` | `pin_rc_unsize` | `pinned-handle-induction+trust` | u64 as dyn Any, pinned; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/value.rs:160` | `assume_init` | `pinned-handle-induction+trust` | u64; Rc, Unmetered |
+| `shared_typed_transfer` | `src/shared/value.rs:318` | `assume_init` | `pinned-handle-induction+trust` | [u64] of length 0 and 2; Rc, Unmetered |
+
+**Controls added** (`handle_closure.py --controls`, 14 now): a transfer row
+whose harness does not run its function (`try_default` given the `get_mut`
+harness) and a transfer row whose cast has no question-B pin are refused. The
+12 Kani product-defect controls of the composition already include one per
+cast these rows perform.
+
+**Checks** (this tree, one at a time; a first full run was lost to a
+container restart and was rerun from the start):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/handle_closure.py --controls --kani --kani-controls` | 21 rows; 7 of 7 harnesses, 9 covers; 14 controls refused; 12 Kani controls detected | 2 min 13 s |
+| `python3 scripts/verify_shared.py --kani --mutations` | PASS, exit 0: 187 bindings; Kani 52 of 52, 2 of 2 budget, 6 of 6 reduced-count; credit 15, allocation 10 and 1, handle 7 again by exact name; Kani controls 8, 9 and 12 detected; 34 Verus and compiled controls detected | 21 min 21 s |
+| `python3 scripts/test_verify.py` | 114 tests OK | 6 min |
+| `bash scripts/verify.sh` (quick) | PASS | 6 min 24 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | |
+| machine code, 8 executables, `336ef86` against this tree | 691/834/706/645/573/844/723/705 function bodies, 0 different; this tree rebuilt in the base directory byte-identical for all eight | |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri, `owner_closure.py
+--controls`, `verify_deque.py`.
+
+**Unit counts now** (shared bindings under `src/shared.rs` and
+`src/shared/`): solver-and-source-connected 21, `trust-boundary` 10,
+`pinned-credit-induction+trust` 26, `instantiated-kani` 1,
+`instantiated-kani+local` 31, `pinned-handle-induction+trust` 21,
+premise-stated-not-proved 24; total 134. 103 rows moved against `336ef86`
+(97 under `src/shared*`, 6 under `src/budget*`).
+
+**Rows left stated (24):** the 14 `AtomicCount` bodies (owner decision on
+question 3); the 7 `shared_source_retirement` rows (no approved rule for the
+layout size at retirement); the 4 Arc macro rows. (14 + 7 + 4 = 25 includes
+`AtomicCount::retire`, which is both an `AtomicCount` body and a retirement
+row: 24 rows.)

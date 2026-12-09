@@ -13808,3 +13808,23 @@ mapped, no gaps):
 
 No row has moved. Item 5 waits for the owner; no row is moved until then,
 including the tree-only candidates.
+
+#### Coordinator verification of the B-tree merge (claude/i16-btree `e5710a6`, merged as `3273307`)
+
+Runs on the merged tree, one at a time, with nothing else running.
+
+| Check | Result |
+| --- | --- |
+| rule F machine-code identity, base `35bb20d` (just before the `edges` contract) against the merged tree, release, v0 mangling, seven executables including `btree` and `btree_set` | all seven byte-identical. `codegen_diff`: 691/834/706/645/573/749/833 the same, 0 different |
+| `scripts/btree_local.py --kani --verus --controls` | `status: pass`, `complete: true` |
+| — Kani local steps | split 137 s, insert 158 s, root-link 15 s, merge of leaves 174 s, left and right steals of leaves 99 s and 97 s. Every cover is satisfied, and peak child RSS is at most 4.5 GB |
+| — Verus tree model (`--no-cheating`) | 45 verified, 0 errors |
+| — controls | 9 of 9 text controls refused; 18 of 18 solver controls detected (7 Kani product mutations, 11 Verus weakenings, the two distinctness controls among them) |
+| `scripts/btree_local.py --samples` | `status: pass`, `complete: false`, because the internal-children forms stay sampled |
+| — `edges` contract proof | verified, 48 s |
+| — the 7 samples | all verified: merge (0,0,10) 421 s, 3/3 covers; merge (10,10,0) 388 s, 1/3; merge (5,4,5) 384 s, 2/3; steal-left (10,11,0) 568 s, 1/2; steal-left (0,1,10) 700 s, 2/2; steal-right (0,0,11) 718 s, 2/2; steal-right (10,10,1) 645 s, 1/2. Peak child RSS about 11.8 GB (a running maximum) |
+| `scripts/test_verify.py` | 125 tests OK |
+
+No row moved: item 5 awaits the owner. Not run on the merged tree:
+`verify_btree.py --kani`, `verify_direct_verus.py`, `source_certificate.py`,
+Miri, and the 3,388-case campaign.

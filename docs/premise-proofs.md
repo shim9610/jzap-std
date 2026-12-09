@@ -14088,3 +14088,45 @@ Found while building the model:
   It was corrected before any result was recorded.
 - `usize::MAX` is not fixed in Verus, so the size bound is
   `buckets <= usize::MAX / 2` rather than a 64-bit constant.
+
+#### Hash table, local-plus-model step 3: the pinned projection (2026-12-09)
+
+`scripts/hash_local.py`, `PROJECTION` and `PINS`. There are 34 product
+bodies, each located by a unique anchor (its `impl` header or its own
+signature) followed by the first function with the given signature. Each body
+is pinned whole: comments and whitespace removed, then hashed with SHA-256.
+Each row is listed with its model function(s) in
+`tools/direct-verus/hash-table-model.rs`:
+
+- `raw.rs`: `set_control`, `groups`, `find`, `find_insert`, `vacant`,
+  `insert_at`, `erase`, `clear`, `rehash`, `try_clone_copy`, `Clear::run`;
+- `geometry.rs`: `mirror`, `probe_next`;
+- `group.rs`: `matching`, `vacant`, `any_empty`, `first_vacant`,
+  `Vacancy::load`, `first`, `clear_first`;
+- `iter.rs`: `Scan::new`, `fill_group`, `take_cached`, `next`,
+  `fold_indices`; `IntoIter` and `Drain` `next` and `fold`;
+  `ExtractIf::try_next`;
+- `hash_map.rs`: `try_retain`, `resize`, `try_clone`, `try_clone_in`.
+
+`check_projection` refuses three things:
+
+- a changed body;
+- a row naming a model function that does not exist;
+- a model loop function (`MODEL_LOOPS`) that no pinned body maps to.
+
+This is a reviewed projection: the match between a product body and its model
+function is checked by review of the pinned text, not by a solver. Under
+decision 1 of the fourth set of 2026-11-30, rows that rely on it block
+completion unless the owner decides otherwise. The group functions are
+modelled in their portable form, which Kani builds. The x86-64 SSE2 and
+AArch64 NEON forms are the same functions, related to the portable form by
+the existing Kani group harness and the NEON trust items.
+
+Text controls (`--controls`), all refused:
+
+| Control | Change | Refused because |
+| --- | --- | --- |
+| `scan-half-group` | `Scan::fill_group` steps by 8 | pinned product body changed |
+| `find-insert-stride-bound` | `find_insert` stride bound `mask + 16` | pinned product body changed |
+| `clear-run-len-kept` | `Clear::run` keeps `len` in the group loop | pinned product body changed |
+| `model-function-renamed` | `fill_group` renamed in the model | projection names a missing model function |

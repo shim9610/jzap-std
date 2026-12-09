@@ -122,13 +122,189 @@ def model_controls(names=None):
     return rows
 
 
+# Part C: the reviewed projection. (file, anchor, signature prefix, model
+# functions). The anchor is unique in its file; the body is the first function
+# with the signature after it, pinned whole (comments and whitespace removed).
+R = 'src/collections/hash_map/raw.rs'
+G = 'src/collections/hash_map/geometry.rs'
+P = 'src/collections/hash_map/group.rs'
+I = 'src/collections/hash_map/iter.rs'
+H = 'src/collections/hash_map.rs'
+TABLE = 'impl<K, V> RawTable<K, V> {'
+PROJECTION = [
+    (R, TABLE, 'pub(crate) unsafe fn set_control(', ['set_control', 'set_slot_counts']),
+    (R, TABLE, 'fn groups(&self)', ['groups']),
+    (R, TABLE, 'pub(crate) fn find(', ['find']),
+    (R, TABLE, 'pub(crate) fn find_insert(', ['find_insert']),
+    (R, TABLE, 'pub(crate) fn vacant(', ['vacant']),
+    (R, TABLE, 'pub(crate) unsafe fn insert_at(', ['insert_keeps_table']),
+    (R, TABLE, 'pub(crate) unsafe fn erase(', ['erase_keeps_table']),
+    (R, TABLE, 'pub(crate) fn clear(', ['clear_run']),
+    (R, TABLE, 'pub(crate) fn rehash(', ['rehash']),
+    (R, TABLE, 'pub(crate) fn try_clone_copy(', ['try_clone_copy']),
+    (R, "impl<K, V> Clear<'_, K, V> {", 'fn run(', ['clear_run']),
+    (G, 'pub(crate) fn mirror(', 'pub(crate) fn mirror(', ['mirror', 'set_control']),
+    (G, 'pub(crate) fn probe_next(', 'pub(crate) fn probe_next(', ['probe_next']),
+    (P, 'pub(crate) unsafe fn matching(', 'pub(crate) unsafe fn matching(', ['read_group']),
+    (P, 'pub(crate) unsafe fn vacant(', 'pub(crate) unsafe fn vacant(', ['read_vacant', 'read_group']),
+    (P, 'pub(crate) unsafe fn any_empty(', 'pub(crate) unsafe fn any_empty(', ['read_group']),
+    (P, 'pub(crate) unsafe fn first_vacant(', 'pub(crate) unsafe fn first_vacant(', ['read_vacant', 'first']),
+    (P, 'impl Vacancy {', 'pub(crate) unsafe fn load(', ['read_vacant']),
+    (P, 'pub(crate) fn first(', 'pub(crate) fn first(', ['first']),
+    (P, 'pub(crate) fn clear_first(', 'pub(crate) fn clear_first(', ['clear']),
+    (I, 'impl Scan {', 'pub(super) fn new<', ['scan_new']),
+    (I, 'impl Scan {', 'fn fill_group(', ['fill_group']),
+    (I, 'impl Scan {', 'fn take_cached(', ['take_cached']),
+    (I, 'impl Scan {', 'pub(super) fn next(', ['scan_next']),
+    (I, 'impl Scan {', 'fn fold_indices<', ['fold_indices']),
+    (I, 'impl<K, V, P: AllocationPolicy> Iterator for IntoIter<K, V, P> {', 'fn next(', ['retire_next']),
+    (I, 'impl<K, V, P: AllocationPolicy> Iterator for IntoIter<K, V, P> {', 'fn fold<', ['retire_fold']),
+    (I, "impl<K, V, S, P: AllocationPolicy> Iterator for Drain<'_, K, V, S, P> {", 'fn next(', ['retire_next']),
+    (I, "impl<K, V, S, P: AllocationPolicy> Iterator for Drain<'_, K, V, S, P> {", 'fn fold<', ['retire_fold']),
+    (I, 'fn try_next(&mut self) -> Result<Option<Self::Item>, E> {\n        while let Some(index) = self.scan.next() {',
+     'fn try_next(', ['extract_if_next']),
+    (H, 'pub fn try_retain<E>(', 'pub fn try_retain<E>(', ['try_retain']),
+    (H, 'fn resize(', 'fn resize(', ['resize']),
+    (H, 'TryClone for HashMap<K, V, S, P> {', 'fn try_clone(&self)', ['try_clone']),
+    (H, "fn try_clone_in(&self, budget: Budget<'a>)", "fn try_clone_in(&self, budget: Budget<'a>)", ['try_clone_in', 'insert_one']),
+]
+# Model loop functions every one of which some pinned body maps to.
+MODEL_LOOPS = ['fill_group', 'take_cached', 'scan_next', 'fold_indices', 'clear_run', 'find', 'find_insert', 'vacant',
+               'try_retain', 'extract_if_next', 'retire_next', 'retire_fold', 'try_clone', 'try_clone_copy',
+               'try_clone_in', 'insert_one', 'resize', 'rehash']
+
+# Compacted-body hashes of the reviewed product bodies.
+PINS = {
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) unsafe fn set_control(": "1bc182c464a6b8251512212d596e5f31baa27fb76d15288d0f5f2243d636d938",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::fn groups(&self)": "9e39e116170c1ac442d5f893eedd89e79adcccabb32ec0e8297af997474568c8",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) fn find(": "c49b95c417b7df3f11e6f8c2a53928108c71538d4cf4e4bd9d51f089ea4e9fab",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) fn find_insert(": "f9febb33c2781f26f0f4dfe7aba1dabf08780f5e57ef2d52cb90ca81c590e1b7",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) fn vacant(": "84b7352f1cd2b76bf6e27f082c40d99f24bbab176db6ce9d710caeb695ba98ba",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) unsafe fn insert_at(": "ab748ab0e92fd56f9f084682fd79b356c63feab61aa8cfd0db7038ff8da3c67a",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) unsafe fn erase(": "1c03ca3ebf1fdef1c5491ea176f628b9b8ee3609cd7ea8c4416e49b06de5a296",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) fn clear(": "da1bb4f312f07b132db36ac502a12d0156bf706c31270f335b9d56a6934639cd",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) fn rehash(": "55ed0cbd6ea6287821fa6629b0f8ad8ec2f6f467613b24b4518880500fb28e02",
+    "src/collections/hash_map/raw.rs::impl<K, V> RawTable<K, V> {::pub(crate) fn try_clone_copy(": "2c3041565e1d3c446f75299fb43d032f5a07b60f02b934b6964610a49d4e25d8",
+    "src/collections/hash_map/raw.rs::impl<K, V> Clear<'_, K, V> {::fn run(": "dfb86a9be61b0093e687b26dfbf1db31abb8d588cf70ad0a829732778c8af8d8",
+    "src/collections/hash_map/geometry.rs::pub(crate) fn mirror(::pub(crate) fn mirror(": "d13ec4f0bbc3d12b62e6a2fe7daeb5bd959650105394a04c914eba706d10b366",
+    "src/collections/hash_map/geometry.rs::pub(crate) fn probe_next(::pub(crate) fn probe_next(": "2f58680a66204be6711c417181e24517f1dda749737df64c42cee483819034c8",
+    "src/collections/hash_map/group.rs::pub(crate) unsafe fn matching(::pub(crate) unsafe fn matching(": "24d92f75dcea0f060a29e7ef18c985195f15c254331abb64d7538ad91b9622e7",
+    "src/collections/hash_map/group.rs::pub(crate) unsafe fn vacant(::pub(crate) unsafe fn vacant(": "ab90c1d645e7b01b90e9b23ff3d639f030474676a80b6ebaec4850bbfc05532c",
+    "src/collections/hash_map/group.rs::pub(crate) unsafe fn any_empty(::pub(crate) unsafe fn any_empty(": "a16237a8d2e65e026ec6161d1a35a9969b854c612eed7ef26afd7bce37efb6fd",
+    "src/collections/hash_map/group.rs::pub(crate) unsafe fn first_vacant(::pub(crate) unsafe fn first_vacant(": "16cf059cff4105c93b1a541cf61062de2b87f2f7a22639cf2b6ed7c0871040a1",
+    "src/collections/hash_map/group.rs::impl Vacancy {::pub(crate) unsafe fn load(": "63b0f8a5c912f6375d973196f68540729623be6ae95f841d136a4521a532db04",
+    "src/collections/hash_map/group.rs::pub(crate) fn first(::pub(crate) fn first(": "9052c9309d06a73b0c5a73f099c7d41fce2b4f46b59026cc1b525b39c8d07027",
+    "src/collections/hash_map/group.rs::pub(crate) fn clear_first(::pub(crate) fn clear_first(": "c14a436422545015157a06e41425e5e1958603a354ba3a5af24c1265362e2e49",
+    "src/collections/hash_map/iter.rs::impl Scan {::pub(super) fn new<": "cc5fa4ce055c6c018dd628a1e4094462ceb091e898698b47b42b03a67424e9d4",
+    "src/collections/hash_map/iter.rs::impl Scan {::fn fill_group(": "177c6a3b3db4941308e7efbfe10d8906e943c293c4372cd8cd4d51570cae7613",
+    "src/collections/hash_map/iter.rs::impl Scan {::fn take_cached(": "0b8906f0a66c809240504e8ab36fc530e6e804b207522caae88857a50d716703",
+    "src/collections/hash_map/iter.rs::impl Scan {::pub(super) fn next(": "01a560d1279a7b3aa2bf67ef21d06532bd2dda90c3b16fe5b650e15812765ef6",
+    "src/collections/hash_map/iter.rs::impl Scan {::fn fold_indices<": "a85d7116ea6c02aaa45bb193e1680059376713f18a3dad103720daabe62d7a5b",
+    "src/collections/hash_map/iter.rs::impl<K, V, P: AllocationPolicy> Iterator for IntoIter<K, V, P> {::fn next(": "fa58eff928f150d3acde8e6f215c4e3ca2b984840485328651ae819e6f5d00ad",
+    "src/collections/hash_map/iter.rs::impl<K, V, P: AllocationPolicy> Iterator for IntoIter<K, V, P> {::fn fold<": "3810f80f2932b0f992fab69be48bd462ba019cd9aa1fd579bbe4559517e090d1",
+    "src/collections/hash_map/iter.rs::impl<K, V, S, P: AllocationPolicy> Iterator for Drain<'_, K, V, S, P> {::fn next(": "fa58eff928f150d3acde8e6f215c4e3ca2b984840485328651ae819e6f5d00ad",
+    "src/collections/hash_map/iter.rs::impl<K, V, S, P: AllocationPolicy> Iterator for Drain<'_, K, V, S, P> {::fn fold<": "3810f80f2932b0f992fab69be48bd462ba019cd9aa1fd579bbe4559517e090d1",
+    "src/collections/hash_map/iter.rs::fn try_next(&mut self) -> Result<Option<Self::Item>, E> {::fn try_next(": "4f68ae070ac2ff48f440b8050d5791aa78af9c81cd1d78071afe23b2b6cc1c8c",
+    "src/collections/hash_map.rs::pub fn try_retain<E>(::pub fn try_retain<E>(": "484dcbf1b27ffc09b8cf382a4590277c833e3750f116ca05dd2b6fb3a7d339a5",
+    "src/collections/hash_map.rs::fn resize(::fn resize(": "738dd136bef98843328ed82a35c76b86b190f28ed2891fc56faa553d37d62644",
+    "src/collections/hash_map.rs::TryClone for HashMap<K, V, S, P> {::fn try_clone(&self)": "c04185b370930f90b469f98d030c6c32f73ed02044d09fe144f1461221634494",
+    "src/collections/hash_map.rs::fn try_clone_in(&self, budget: Budget<'a>)::fn try_clone_in(&self, budget: Budget<'a>)": "7f4993b9a562f4b91025e8a302488357c3d67598d91c178d05476a436d22092b"
+}
+
+
+def compact(text):
+    return re.sub(r'\s+', '', strip_comments(text))
+
+
+def body(text, anchor, signature):
+    assert text.count(anchor) == 1, ('projection anchor not unique', anchor[:60])
+    start = text.index(anchor)
+    at = text.index(signature, start)
+    brace = text.index('{', at)
+    depth, k = 0, brace
+    while True:
+        if text[k] == '{':
+            depth += 1
+        elif text[k] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[at:k + 1]
+        k += 1
+
+
+def projection(root=ROOT):
+    rows = []
+    texts = {}
+    for file, anchor, signature, model in PROJECTION:
+        text = texts.setdefault(file, (Path(root) / file).read_text())
+        b = compact(body(text, anchor, signature))
+        rows.append(dict(key=file + '::' + anchor.splitlines()[0] + '::' + signature, file=file, function=signature,
+                         model=model, sha256=hashlib.sha256(b.encode()).hexdigest()))
+    return rows
+
+
+def model_functions(root=ROOT):
+    text = (Path(root) / MODEL).read_text()
+    return set(re.findall(r'\bfn (\w+)', text))
+
+
+def check_projection(root=ROOT, pins=None):
+    """Every pinned body has its recorded hash and existing model functions;
+    every model loop function is the image of some pinned body."""
+    pins = PINS if pins is None else pins
+    rows = projection(root)
+    names = model_functions(root)
+    for row in rows:
+        key = row['key']
+        assert key in pins, ('projection row without a pin', key)
+        assert pins[key] == row['sha256'], ('pinned product body changed', key)
+        for m in row['model']:
+            assert m in names, ('projection names a missing model function', m)
+    mapped = {m for row in rows for m in row['model']}
+    missing = [m for m in MODEL_LOOPS if m not in mapped]
+    assert not missing, ('model loop functions without a pinned body', missing)
+    assert len(rows) == len(pins), 'pins without a projection row'
+    return rows
+
+
+# Part C: text defects; each must make `check_projection` refuse.
+TEXT_CONTROLS = [
+    ('scan-half-group', I, '            self.group = add(self.group, group::WIDTH);', '            self.group = add(self.group, 8);'),
+    ('find-insert-stride-bound', R, '            if stride > self.mask {', '            if stride > add(self.mask, 16) {'),
+    ('clear-run-len-kept', R, '                    self.table.set_control(index, EMPTY);\n                    self.table.len = Checked::new(sub(self.table.len.get(), 1));\n                    ptr::drop_in_place(self.table.slot(index));\n                }\n            }\n            self.index = add(base, WIDTH);',
+     '                    self.table.set_control(index, EMPTY);\n                    ptr::drop_in_place(self.table.slot(index));\n                }\n            }\n            self.index = add(base, WIDTH);'),
+    ('model-function-renamed', MODEL, 'fn fill_group(c: &Vec<u8>', 'fn fill_group_renamed(c: &Vec<u8>'),
+]
+
+
+def text_controls():
+    rows = []
+    for name, file, old, new in TEXT_CONTROLS:
+        with tempfile.TemporaryDirectory(prefix='jzap-hash-text-') as tmp:
+            work = Path(tmp)
+            shutil.copytree(ROOT / 'src', work / 'src')
+            (work / MODEL).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / MODEL, work / MODEL)
+            path = work / file
+            text = path.read_text()
+            assert text.count(old) == 1, ('text control not unique', name)
+            path.write_text(text.replace(old, new))
+            try:
+                check_projection(work)
+                refused, reason = False, None
+            except AssertionError as e:
+                refused, reason = True, str(e.args[0][0]) if e.args and isinstance(e.args[0], tuple) else str(e)
+        rows.append(dict(control=name, refused=refused, reason=reason))
+    return rows
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--verus', action='store_true')
     p.add_argument('--controls', action='store_true')
     a = p.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    report = dict(model_text=check_model_text())
+    report = dict(model_text=check_model_text(), projection=len(check_projection()))
     if a.verus:
         report['verus'] = run_verus()
         print('verus', json.dumps(report['verus']), flush=True)
@@ -136,9 +312,13 @@ def main():
         report['model_controls'] = model_controls()
         for c in report['model_controls']:
             print('control', json.dumps(c), flush=True)
+        report['text_controls'] = text_controls()
+        for c in report['text_controls']:
+            print('text control', json.dumps(c), flush=True)
     (OUT / 'summary.json').write_text(json.dumps(report, indent=1) + '\n')
     ok = report['model_text'] and (not a.verus or report['verus']['success']) and \
-        all(c['detected'] for c in report.get('model_controls', []))
+        all(c['detected'] for c in report.get('model_controls', [])) and \
+        all(c['refused'] for c in report.get('text_controls', []))
     return 0 if ok else 1
 
 

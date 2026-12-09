@@ -265,6 +265,11 @@ def controls(rcpt):
     bad['hash_map']['status'] = 'fail'
     r = evaluate(rcpt=bad)
     rows.append(dict(name='i3-receipt-failed', detected=count(r) == 0 and len(moving) > 0))
+    # 6b. A hash_local receipt without the step-6 caller check.
+    bad = copy.deepcopy(rcpt)
+    bad['local'].pop('callers', None)
+    r = evaluate(rcpt=bad)
+    rows.append(dict(name='caller-check-missing', detected=count(r) == 0 and len(moving) > 0))
     # 6. The limit of d2be10c dropped: the fold rows would then move.
     r = evaluate(rcpt=rcpt, limited={})
     rows.append(dict(name='fold-limit-dropped', detected=count(r) > len(moving)))

@@ -11348,6 +11348,282 @@ Scope and conditions:
 - Rows still close only with (E), (O) and (W) together. Hash rows need (O),
   which waits on the hash table's own decisions; types that already have an
   owner closure or ownership induction may close first.
+### Auto-trait rows: the draft rule and the hash probe (owner decision of 2026-12-08, item 1)
+
+Authority: "Owner decisions of 2026-12-08: `Send`/`Sync` direction and the
+B-tree internal-children forms", item 1 (coordinator branch, `6860804`).
+Status: (E) built and checked for the six hash types; (W) stopped (below);
+not extended to the other 30 impl lines, because the method does not hold yet.
+No row moved. No file under `src/` changed (`git diff 336ef86 -- src` is
+empty).
+
+#### Draft rule text (awaiting owner confirmation)
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` of a
+> type has this basis only when all three of the following hold for the type,
+> each established by its checker on the pinned source, and each checker's
+> deliberate-defect controls are detected.
+>
+> (E) *Equivalence.* `scripts/auto_trait_shadow.py` generates a shadow of
+> every struct of the domain from the census, field by field, replacing only
+> the fields of the pinned table `REPLACE` (each with its reading: owner,
+> shared borrow, exclusive borrow, index or marker, and a reason); a raw
+> pointer field without a reading, and a reading without its field, refuse.
+> For every impl, a generic assertion with exactly the impl's generics and
+> `where` clause compiles (a compiler proof for every type argument), and for
+> each `Send`/`Sync` bound of the impl the assertion without it fails to
+> compile, unless the bound is listed in `CONSERVATIVE` with its reason, when
+> it must compile. The borrow readings rest on pinned constructor signatures
+> (`CONSTRUCTORS`), and a field read through one sub-field only on an access
+> pin (`ACCESS`).
+>
+> (O) *Ownership.* The type's owner closure or ownership induction already in
+> this document is cited on the row, with its instantiations; a type without
+> one does not get the basis.
+>
+> (W) *No shared write.* A checker shows that no function reached from a
+> `&self` method writes through a raw pointer of the type (raw writes, copy
+> destinations, drops and frees, `&mut` made through a dereference,
+> interior-mutability calls), with deliberate-defect controls.
+>
+> Types whose `&self` methods write through the pointer on purpose (the
+> atomic counters of `Strong` and `Weak` over `AtomicCount`) do not fit (W)
+> and stay stated. Trusted and stated with every row: the compiler item of
+> the fixed trust list (auto-trait derivation and the `Send`/`Sync` impls of
+> `Box`, references and `PhantomData`).
+
+#### (E) for the hash types: built, passes
+
+`scripts/auto_trait_shadow.py` (domain `hash`: `hash_map.rs`,
+`hash_map/iter.rs`, `hash_map/raw.rs`). The generated shadow is written to
+`target/verification/auto-trait-shadow/hash/positive.rs`, compiled with
+`rustc` 1.95.0 against the library built as an rlib.
+
+| Table | Entries |
+| --- | --- |
+| `REPLACE` | `RawTable.ctrl` -> `Box<[(K, V)]>` (owner); `Iter.scan` -> `&'a RawTableShadow<K, V>` (shared); `IterMut.scan` -> `&'a mut RawTableShadow<K, V>` (exclusive); `IterMut.marker` -> `PhantomData<&'a mut (K, V)>` (marker; the product marker `(&'a K, &'a mut V)` would need `K: Sync`, the impl has `K: Send` as std's `IterMut`); `IntoIter.scan`, `Drain.scan`, `ExtractIf.scan` -> `usize` (index into the owned or borrowed table); `Drain.map`, `ExtractIf.map` -> `&'a mut RawTableShadow<K, V>` (exclusive, with the access pin) |
+| `CONSTRUCTORS` | `Iter::new(table: &'a RawTable<K, V>)`, `IterMut::new(table: &'a mut RawTable<K, V>)`, `Drain::new(map: &'a mut HashMap<K, V, S, P>)`, `ExtractIf::new(map: &'a mut HashMap<K, V, S, P>, predicate: F)` |
+| `ACCESS` | `Drain.map` and `ExtractIf.map` are reached only as `.map.table` (every root in the census of the domain) |
+| `CONSERVATIVE` | the `P: Send` and `P: Sync` bounds of `Drain` and `ExtractIf` (4): the shadow does not need them; the product keeps them |
+
+Shadow structs that no longer name a type parameter (`S` and `P` of `Drain`
+and `ExtractIf`) carry `PhantomData<fn() -> (S, P,)>`, which is `Send` and
+`Sync` for every argument.
+
+| Check (2026-12-08) | Result | Time |
+| --- | --- | ---: |
+| positive assertions, 12 impls | compile | 8 s with the library build |
+| negative variants, one per needed `Send`/`Sync` bound | 32 of 32 fail to compile | |
+| conservative variants | 4 of 4 compile | |
+| controls (`--controls`) | 7 of 7 detected: a raw pointer field added to `Iter` (refused); `V: Send` removed from the `HashMap` impl (positive fails); the `Iter` reading changed to exclusive (positive fails); `self.map.hasher` read in `Drain::drop` (access pin refuses); `IterMut::new` taking a shared borrow (constructor pin refuses); a reading without its field (refused); a needed bound listed as conservative (its variant fails) | 21 s |
+| `test_verify.py`, new test `test_auto_trait_shadow_generation_refuses_unread_pointers_and_stale_readings` | OK | under 1 s |
+
+What (E) does not establish: that each raw pointer is used only as its
+reading says ((O)), and that no shared method writes through it ((W)).
+
+#### (O) for the hash types: no owner closure
+
+The hash table has no owner closure or ownership induction in this document
+(unit 5 questions 1 and 2 are undecided). Under the draft rule the 12 hash
+rows cannot close, whatever (E) and (W) give.
+
+#### (W): stopped
+
+The owner asked for "the same kind of pinned writer-set scanner as the
+existing ones". A syntactic census was built for it
+(`tools/panic-audit/src/bin/shared_access.rs`: per function the receiver,
+parameters, output type, calls with their receiver chains, bindings, returns
+and every write with the roots of its destination) and a forward taint check
+over it (`scripts/shared_writes.py`: taint from every `&self` method,
+field-sensitive roots, return summaries, freshness of constructors, type
+inference from struct fields and outputs). Neither is wired into any check;
+both are exploratory and committed as such (`ffc5a20`).
+
+It does not hold. On the whole crate, and then limited to the hash files,
+the check reports findings that are not real; on the hash files, after the
+refinements, 6 violation candidates and 100 boundary entries remain. Every
+one traced so far comes from a method call whose receiver type the text
+cannot infer (a closure parameter, an iterator adapter, a `Formatter`
+builder chain, a call through a generic bound), so the call is resolved by
+name to every crate method of that name: for example `Iter::fold` resolved
+to `Drain::fold`, which reaches `RawTable::set_control`. Each further
+heuristic (cutting generic or external receivers, typing external results,
+module scoping) would be a new approximation that the rule would have to
+trust; together they are not "the same kind of" scanner as the existing
+writer-set scanners, which pin a closed set of sites rather than resolve
+calls.
+
+A precise check needs the types and the resolved callees, which the
+compiler has. Options, for the owner:
+
+1. a (W) checker over the compiler's MIR (the pinned nightly toolchain that
+   Kani already uses, `-Zunpretty=mir`): every call is resolved, every local
+   has its type, and taint follows only pointer- and reference-typed values;
+   still a pinned text scanner, of the compiler's output instead of the
+   source;
+2. the syntactic check with the approximations named above made explicit
+   rule text, and a pinned, reviewed list of the sites it cannot resolve;
+3. another form the owner prefers.
+
+#### Not done
+
+The other 30 impl lines (`boxed.rs`, `boxed/slice.rs`, `btree_map*`,
+`deque.rs`, `shared.rs`, `string/edit.rs`, `vec.rs`) were not shadowed and
+their rows were not touched: the coordinator's instruction extends the
+method only if it holds for the hash types.
+
+### Auto-trait rows: (W) on MIR, and (E) and (W) for the owners with (O) (2026-12-08)
+
+Authority: "Auto-trait rows: owner decision on the form of (W)" (coordinator
+branch, `baad73c`, option a). Status: (E) and (W) are built and pass for the
+six hash types and for the four types that already have (O); the rule text
+below is a draft for the owner. No row moved. This step changed no file
+under `src/`: `git diff baad73c -- src` is empty (the `src/` changes since
+`336ef86` are other units' proof files merged from the coordinator branch).
+
+#### Rule text (draft, awaiting owner confirmation)
+
+> `auto-trait-shadow`. A row that is an `unsafe impl Send` or `Sync` of a
+> type has this basis only when (E), (O) and (W) hold for the type, each
+> established by its checker on the pinned source and toolchain, and every
+> deliberate-defect control of each checker is detected.
+>
+> (E) *Equivalence* (`scripts/auto_trait_shadow.py`, a domain per group of
+> types). The shadow of every struct of the domain is generated from the
+> census field by field; only the fields of the domain's pinned table
+> `replace` are replaced, each with a reading (owner, shared borrow,
+> exclusive borrow, index or marker) and a reason. A raw pointer field
+> without a reading, and a reading without its field, refuse. For every impl,
+> a generic assertion with exactly the impl's generics and `where` clause
+> compiles (the compiler decides it for every type argument); for each
+> `Send`/`Sync` bound, the assertion without it fails to compile unless the
+> bound is listed as conservative with a reason, when it must compile.
+> Borrow readings rest on pinned constructor signatures, and a field read
+> through one sub-field only on an access pin.
+>
+> (O) *Ownership.* The row cites the type's owner closure
+> (`scripts/owner_closure.py`) or ownership induction
+> (`scripts/charge_closure.py`), with its instantiations. A type without one
+> does not get the basis.
+>
+> (W) *No shared write* (`scripts/shared_writes_mir.py`). On the MIR text of
+> the unchanged product source, produced by the pinned nightly toolchain with
+> the recorded flags, no function reached from a method whose `self` is `&T`
+> writes through a value derived from a raw pointer field of `T`. Taint kinds:
+> ROOT (a reference to the shared object or to a sub-struct of it that holds a
+> raw pointer; its other fields are not sources), PTR (a pointer or reference
+> into the pointed-to memory), HOLDER (a local value holding copies, such as
+> an iterator or closure), INT (an address laundered through a transmute or a
+> provenance cast; back to PTR when cast or transmuted to a pointer). A write
+> is a store through a dereference of PTR or ROOT, a `&mut` made through one,
+> a `copy_nonoverlapping` destination, a `drop` in place, or a call of the
+> pinned table `CORE_WRITES` (raw writes, copies, drops, frees, `Cell`,
+> atomics) on such a value. Calls are followed by their resolved callee
+> (crate functions, closures with type-parameter substitution, trait impls by
+> self type, trait and receiver form, every crate impl of a sealed crate
+> trait, and the receiver-compatible trait methods of a crate type that core
+> calls back). A call of a crate trait that users can implement, or of a core
+> impl on a type parameter or a slice of one, with a tainted argument is
+> recorded as `parameter-code`: the value is the type parameter's own, and
+> its writes are bounded by the impl's bound on that parameter ((E)). Any
+> other call that receives a tainted value (an external function outside the
+> pinned tables `CORE_WRITES`, `CORE_READS` and `CORE_PASS`, a function
+> pointer, a trait object, or a path that does not resolve) is `unresolved`
+> and fails the check.
+>
+> Types whose `&self` methods write through the pointer on purpose (the
+> counters of `Strong` and `Weak`) fail (W) and stay stated. Trusted and
+> stated with every row: the compiler item of the fixed trust list (auto-trait
+> derivation; the MIR the pinned compiler prints for the source; the
+> documented behaviour of the `core` and `alloc` functions of the three
+> tables).
+
+#### Results
+
+| Type | Impl lines | (E) | (W) entries / contexts | (W) | `parameter-code` | (O) |
+| --- | --- | --- | --- | --- | ---: | --- |
+| `HashMap` | `hash_map.rs:51`, `52` | pass | 18 / 53 | pass | 11 | none |
+| hash `Iter` | `hash_map/iter.rs:191`, `192` | pass | 6 / 6 | pass | 0 | none |
+| hash `IterMut` | `193`, `194` | pass | 6 / 6 | pass | 0 | none |
+| hash `IntoIter` | `259`, `260` | pass | 6 / 6 | pass | 0 | none |
+| hash `Drain` | `432`, `433` | pass | 6 / 6 | pass | 0 | none |
+| hash `ExtractIf` | `478`, `482` | pass | 2 / 2 | pass | 0 | none |
+| `Vec` | `vec.rs:93`, `94` | pass | 29 / 50 | pass | 15 | owner closure (`owner_closure.py`, `Vec`), charge closure (`Vec`) |
+| `VecDeque` | `deque.rs:36`, `40` | pass | 36 / 58 | pass | 12 | owner closure (`VecDeque`), charge closure (`VecDeque`) |
+| `Box` | `boxed.rs:229`, `232` | pass | 39 / 51 | pass | 6 | charge closure (`Box`) |
+| boxed slice `IntoIter` | `boxed/slice.rs:275`, `277` | pass | 4 / 4 | pass | 0 | charge closure (`IntoIter`) |
+| `Strong` over `AtomicCount` | `shared.rs:572`, `578` | not built | 32 / 63 | **fail**: `fetch_add`, `fetch_sub`, `compare_exchange` on the counters, `Cell::set` of `LocalCount` (the method is generic in the counter), `core::ptr::addr_eq` unresolved | 19 | (stays stated) |
+| `Weak` over `AtomicCount` | `shared.rs:584`, `590` | not built | 9 / 21 | **fail**: `compare_exchange`, `Cell::set`, `addr_eq` | 0 | (stays stated) |
+
+The `parameter-code` entries are, for the collections, the user's `Eq`,
+`Hash`, `Borrow`, `Debug`, `TryClone` and `TryCloneIn` of `K`, `V` and `T`,
+and the user's closures (`fold`, `partition_point`, `binary_search_by`),
+each given a reference into the storage. The failure of `Strong` and `Weak`
+on product code that does write through `&self` is the expected outcome and a
+check of the checker on real code.
+
+If the owner confirms the rule, the 8 impl lines of `Vec`, `VecDeque`, `Box`
+and the boxed slice `IntoIter` meet (E), (O) and (W). The 12 hash lines meet
+(E) and (W) but not (O). Those rows are bound by other units' binding
+scripts; they were not rebound here.
+
+#### Controls
+
+(W), each in a scratch copy of the product, its MIR rebuilt, the type
+expected to fail (9 of 9 detected):
+
+| Control | Defect | Detected as |
+| --- | --- | --- |
+| `hash-direct-write` | `HashMap::len` writes through `self.table.ctrl` | violation in `len` |
+| `hash-helper-write` | `HashMap::capacity` passes `self.table.ctrl` to a helper that writes | violation in the helper `poke` |
+| `hash-unresolved-call` | `HashMap::is_empty` passes the pointer to `core::ptr::addr_eq` (not in the tables) | unresolved |
+| `hash-integer-round-trip` | `HashMap::len` transmutes the pointer to `usize`, casts it back and writes | violation in `len` |
+| `iter-direct-write` | hash `Iter::size_hint` writes through `self.scan.ctrl` | violation |
+| `vec-direct-write` | `Vec::capacity` writes through `self.ptr` | violation |
+| `vec-closure-write` | `Vec::is_empty` writes through `self.ptr` inside a closure it calls | violation in the closure |
+| `deque-helper-drop` | `VecDeque::len` passes `self.ptr` to a helper that drops in place | violation in the helper |
+| `box-direct-write` | `Box::deref` writes through `self.ptr` | violation |
+
+(E): hash domain 7 of 7 (above), owner domain 3 of 3: a raw pointer field
+added to `VecDeque` (refused), `T: Sync` removed from the `Vec` `Sync` impl
+(positive fails), the `Vec` reading changed to a shared borrow (positive
+fails). Owner domain: 8 positive assertions compile; 20 of 20 negative
+variants fail to compile; no conservative bound.
+
+#### What the checks do not establish
+
+- (W) reads the MIR of the host target (`x86_64-unknown-linux-gnu`) with the
+  default features; code under other `cfg`s (the aarch64 NEON group kernels,
+  the Windows, Apple and BSD entropy sources) is not in this MIR. Their
+  `&self` paths are the same group loads and calls; they were not checked.
+- The analysis is flow-insensitive within a function (a local is tainted if
+  any assignment taints it) and keys function contexts by the tainted
+  parameters; it over-approximates and has passed only after the refinements
+  recorded above.
+- `parameter-code` is not a pass of the type parameter's code; it is where
+  the rule relies on the impl's bounds.
+- A value read out of the memory by `ptr::read` and dropped is a copy; its
+  ownership is (O), not (W).
+
+The exploratory source-text tools (`tools/panic-audit/src/bin/shared_access.rs`,
+`scripts/shared_writes.py`) are superseded by the MIR check and are not wired
+into any check.
+
+#### Checks (2026-12-08, this tree, one at a time)
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/shared_writes_mir.py --controls` (fresh MIR; `rustc 1.100.0-nightly (8925ea358 2026-08-20)`, toolchain `nightly-2026-08-21`, flags `-Zunpretty=mir -Ztrim-diagnostic-paths=no`; 3,268 functions) | 10 types pass; 9 of 9 controls detected | 1 min 6 s |
+| the same MIR, `--types shared::Strong shared::Weak` | both fail (counter writes, `addr_eq`), as expected | under 10 s |
+| `python3 scripts/auto_trait_shadow.py --domain hash --controls` | pass; 12 positive, 32 of 32 negative, 4 of 4 conservative; 7 of 7 controls | 15 s |
+| `python3 scripts/auto_trait_shadow.py --domain owned --controls` | pass; 8 positive, 20 of 20 negative; 3 of 3 controls | 9 s |
+| `python3 scripts/test_verify.py` | 115 tests OK (new: `test_shared_writes_mir_finds_a_shared_write_through_the_pointer`) | 6 min 35 s |
+| `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy all features and core) | 7 min 8 s |
+| `bash scripts/verify.sh --check docs` | PASS (run before this table was added) | under 1 min |
+
+Not run: `scripts/source_certificate.py` (no row changed), Miri, the link
+profiles.
+
 
 ### Composition of the credit and allocation closures (owner decisions of 2026-12-08)
 
@@ -11553,6 +11829,91 @@ before any row moves:
 
 Rows of types without (O) (the hash types today) do not take the basis. The
 `Strong`/`Weak` rows stay stated.
+
+#### Auto-trait rows: the two conditions of the owner's acceptance, implemented (2026-12-09)
+
+Branch `claude/i16-hash`. Checker `scripts/shared_writes_mir.py`. No product
+file changes by this step (`git diff 7fbd2dc -- src` is empty; `7fbd2dc` is the merge of the coordinator head). No row moved: condition
+2 flags one current site, reported below before any row moves.
+
+**Condition 1 (targets).** `TARGETS` lists the host `x86_64-unknown-linux-gnu`
+and `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`,
+`aarch64-apple-darwin`. Each target's MIR is built with `--target` on the
+pinned nightly. A target that is not run (`--targets` leaves it out) or that
+produces no MIR is printed as `UNVERIFIED`, together with every checked type.
+All four targets were installed and produced MIR in this run.
+
+**Condition 2 (`drop` of a value read out of the memory).** A value is
+*read out* when it comes from memory reached through the pointer (taint kind
+`PTR`), or from a whole-object read of the shared object (`ROOT`), on a path
+from `&self`. Three forms count:
+
+- a call in the pinned table `READ_OUT` (`ptr::read`, `read_unaligned`,
+  `read_volatile` in all three spellings, `MaybeUninit::assume_init_read`,
+  `ManuallyDrop::take`, `mem::transmute_copy`);
+- a `copy` or `move` of a dereference of a `PTR` local (the inlined form of a
+  read);
+- a `COPY_INTO` call (`copy`, `copy_nonoverlapping`, `copy_to*`) from a
+  tainted source into a local.
+
+A *consuming use* of such a value is a violation. That is a `move` or `copy`
+operand of it (optimized MIR prints a last use as `copy`), a `drop` of it, or
+returning it in `_0`. It is a violation only when the value's type may own a
+resource (`may_drop`). Types that may not own one: primitives, references, raw
+pointers, `NonNull`, `NonZero`, `MaybeUninit`, `ManuallyDrop`, `PhantomData`,
+`Layout`, and crate types that are `Copy` (derived or implemented, scanned
+from the source). Type parameters and unknown types count as owning.
+`core::mem::drop` and `core::mem::forget` are consuming uses like any other
+call.
+
+Controls for condition 2, detected: `vec-read-drop` (a `ptr::read` of an
+element passed to `mem::drop` in `Vec::len`) and `deque-read-scope-drop` (a
+`ptr::read` bound in `VecDeque::is_empty` and dropped at scope end). Control
+detection is now relative to the unchanged source. A control counts as
+detected only when it adds a violation or unresolved call that the unchanged
+source does not have, compared without positions and local numbers. All 11
+controls were detected. The unit test
+`test_shared_writes_mir_condition_two_flags_consumed_read_out_values` covers
+the forms above and the non-violations: a `Copy` element, a copy of a field
+of the shared object itself, and an unconsumed read.
+
+**Site flagged (reported before rows move).** `boxed.rs:152`, in
+`TryClone for Box<T, P>::try_clone(&self)`, does
+`ptr.as_ptr().write(self.ptr.as_ptr().read())` under `T::copy_witness()`. A
+`T` read out of the shared allocation is moved into the new allocation. The
+rule flags this on all four targets, so `Box` fails (W).
+
+Not flagged by the rule's wording, and reported with it: `Vec::try_clone`
+(`vec.rs:574`-`583`) and `VecDeque::try_clone` (`deque/traits.rs:92`) make
+the same bitwise duplication under the copy witness. They do it with
+`copy_nonoverlapping` straight into the new allocation, so no value is read
+out into a local and consumed on the `&self` path.
+
+| Type | x86_64 Linux | aarch64 Linux | x86_64 Windows MSVC | aarch64 Apple |
+| --- | --- | --- | --- | --- |
+| `Vec` | PASS | PASS | PASS | PASS |
+| `VecDeque` | PASS | PASS | PASS | PASS |
+| boxed slice `IntoIter` | PASS | PASS | PASS | PASS |
+| `Box` | FAIL (condition 2, `boxed.rs:152`) | FAIL (same) | FAIL (same) | FAIL (same) |
+| `HashMap` | PASS | FAIL: 11 unresolved NEON intrinsics (`core::arch::aarch64`) | PASS | FAIL: same as aarch64 Linux |
+| hash iterators (5 types) | PASS | PASS | PASS | PASS |
+
+The hash types have no (O), so they do not take the basis whatever the (W)
+result.
+
+Checks run for this step (source at the merge `7fbd2dc`, checker at this
+commit):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/shared_writes_mir.py --controls` (4 targets, 11 controls) | ran; table above; 11/11 controls detected |
+| `python3 scripts/auto_trait_shadow.py --domain owned --controls` | PASS (8 positive, 20 negative, 3 controls) |
+| `python3 -m unittest test_verify` (in `scripts/`) | 117 OK |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS |
+| `bash scripts/verify.sh` (quick) on the shell's default `stable` 1.97 | FAIL in `clippy-all` (`question_mark` in `btree_map/view/bplus/fixed.rs`, unchanged file): not the pinned toolchain, recorded, not counted |
+
+Not run: `scripts/source_certificate.py` (no row changed), Kani, Verus, Miri,
+the link profiles.
 
 #### Auto-trait rows: the copy-witness exemption of condition 2 accepted by the owner (2026-12-09)
 
@@ -11779,3 +12140,123 @@ taken. The hash unit is asked for a trial only:
    product bodies for part (3). Don't build the full model.
 3. Report and stop. No row moves, and no new basis name is granted, until the
    owner decides on the trial result.
+
+#### Auto-trait rows: the copy-witness exemption implemented and the eight rows wired (2026-12-09)
+
+Branch `claude/i16-hash`, after merging `7492d77` as `b6760af`. This step
+changes no product file (`git diff b6760af -- src` is empty).
+
+**Exemption (owner decision `7492d77`).** `scripts/shared_writes_mir.py`
+now parses basic blocks, their successors and `switchInt` terminators.
+`witness_guards` finds each `<X as TryClone>::copy_witness()` call and the
+block entered only on `Some`. Two guard shapes are recognised: `is_some(&w)`
+switched with arms `0` and `otherwise`, and `discriminant(w)` with arm `1`.
+`dominators` computes the dominator sets from `bb0`. A consumed read-out
+value is reported as `exempt`, not a violation, only when all of the
+following hold:
+
+1. the use is the value argument (index 1) of a raw write
+   (`ptr::write`, `write_unaligned`, in the three spellings);
+2. the write's destination is not tainted, so it is not reached from the
+   shared object;
+3. the value's type is the witness type `X`;
+4. the guarded block dominates both the read and the write.
+
+Any other consumption of the same value is still a violation, a drop
+included.
+
+Every exempted site is printed with the row. Today there is one:
+`boxed::<impl at src/boxed.rs:118>::try_clone`, guard `bb3`, on all four
+targets. `Vec::try_clone` and `VecDeque::try_clone` duplicate with
+`copy_nonoverlapping` into the new allocation. They are not flagged, so they
+are not exempted either.
+
+Controls for the exemption's edge, both detected:
+
+- `box-unguarded-read-write`: the same read and write into exclusive storage
+  (`MaybeUninit::as_mut_ptr`) in `Box::deref`, without a witness guard;
+- `box-guarded-read-drop`: a value read inside the guard of `Box::try_clone`
+  and dropped.
+
+The unit test covers a guarded write (exempt), an unguarded write, a write
+through the shared pointer, a witness of another type, and a read in the
+`None` arm (all violations). All 13 (W) controls were detected.
+
+**The eight rows.** `scripts/auto_trait_basis.py` lists them in `ROWS`,
+pinned by file and impl text (whitespace removed) and checked present at
+their lines: `vec.rs:93`, `94`, `deque.rs:36`, `40`, `boxed.rs:229`, `232`,
+`boxed/slice.rs:275`, `277`. A row takes the disposition `auto-trait-shadow`
+(added to `premise_status.DISPOSITIONS` and `NAMED_BASES`, hook
+`auto_trait_basis`, called after `handle_basis`) only while all of the
+following hold:
+
+- (E) domain `owned` passes, every row's bounds are among its negatives, and
+  its controls are detected (`auto-trait-shadow:E:owned`);
+- (W) passes for the row's type on the host MIR, and no other target that
+  ran failed for it;
+- every (W) control is detected (`auto-trait-shadow:W:controls`);
+- the charge closure is checked (`charge-closure:checked`) and lists the type;
+- for `Vec` and `VecDeque`, the certificate's owner closure report has the
+  owner closed.
+
+The basis is selected by site, like `handle_closure.basis`, so the rows'
+contracts were not rebound. `source_certificate.py` runs
+`auto_trait_basis.run`, adds its tokens, records the report under
+`auto_trait`, and prints every row with each of the four targets (pass, FAIL
+or unverified), its exempted sites and the stated limits.
+
+Standalone run of `python3 scripts/auto_trait_basis.py`:
+
+| Row | (E) | x86_64 Linux | aarch64 Linux | x86_64 Windows MSVC | aarch64 Apple | Exempted sites |
+| --- | --- | --- | --- | --- | --- | --- |
+| `vec.rs:93`, `94` | pass | pass | pass | pass | pass | none |
+| `deque.rs:36`, `40` | pass | pass | pass | pass | pass | none |
+| `boxed.rs:229`, `232` | pass | pass | pass | pass | pass | `Box::try_clone` (`boxed.rs:118` impl), guard `bb3` |
+| `boxed/slice.rs:275`, `277` | pass | pass | pass | pass | pass | none |
+
+Rows moved: none yet in a certificate run. The eight rows move from
+`premise-stated-not-proved` to `auto-trait-shadow` when
+`source_certificate.py` runs with the closures checked. That run was not done
+here; the coordinator verifies it on merge.
+
+#### Auto-trait rows: the coordinator's review of `a324865` (2026-12-09)
+
+The coordinator's review of `scripts/shared_writes_mir.py` (by reading, not
+by running) named two gaps in condition 2. Three controls were added for them
+before any certificate run. Run on the code as it was, two were missed and one
+was detected only as an unresolved call, not through condition 2:
+
+| Control | Defect | Before the fix | After the fix |
+| --- | --- | --- | --- |
+| `vec-maybeuninit-assume-init` | read as `MaybeUninit<T>`, `assume_init()`, dropped | detected only as unresolved `assume_init` | detected (consumes a read-out value) |
+| `vec-manuallydrop-into-inner` | read as `ManuallyDrop<T>`, `into_inner()`, dropped | missed | detected |
+| `vec-copy-name-collision` | a non-`Copy` `vec::Cursor` (with `Drop`) named like the `Copy` `btree_map::iter::Cursor`, read and dropped | missed | detected |
+
+Fixes, with nothing else weakened:
+
+1. A value is also read out when a `move` or `copy` of a read-out value, or a
+   call given a read-out value by value, produces it. This covers
+   `assume_init`, `into_inner`, casts, fields and aggregates. It applies only
+   when the source operand carries ownership bits (`latent`): a type that may
+   own a resource, or a `MaybeUninit`, `ManuallyDrop`, `Option`, tuple or
+   array of one. Propagation from every value was tried first and flagged
+   results of calls on references and `Copy` values (for example the `Result`
+   of `try_clone_into_in` called with a read-out `&T`), so it was narrowed to
+   ownership-carrying sources.
+2. The type of a consumed operand is the outermost projection's type
+   (`((_4.1: ManuallyDrop<T>).0: T)` is a `T`).
+3. `Copy` types are matched by full MIR path, formed from the file's module
+   path (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). The hand list of bare
+   names is removed. A type in an inline module is not listed, so it counts as
+   owning.
+
+Checks after the review fixes (product source unchanged since `b6760af`):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/auto_trait_basis.py` | exit 0; (E) pass (20 negatives, 3/3 controls); (W) all four targets ran, `Vec`, `VecDeque`, `Box`, boxed slice `IntoIter` pass on each, one exempt site (`Box::try_clone`) per target; 16/16 (W) controls detected |
+| `python3 -m unittest test_verify` (1.95.0) | 118 OK (one expected-count dict gained the `auto-trait-shadow` key) |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS |
+
+Not run: `scripts/source_certificate.py` (the run that moves the eight rows),
+Kani, Verus, Miri, the link profiles.

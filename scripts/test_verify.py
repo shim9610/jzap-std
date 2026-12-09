@@ -527,6 +527,247 @@ class ReplayTests(unittest.TestCase):
             premise_status.TRUST_BOUNDARY.clear()
             premise_status.TRUST_BOUNDARY.update(saved)
 
+    def test_auto_trait_shadow_generation_refuses_unread_pointers_and_stale_readings(self):
+        # Issue #16 unit 5, draft rule auto-trait-shadow, condition (E): the
+        # shadow is generated from the census; a raw pointer field without a
+        # reading, a reading without its field and a broken access pin refuse.
+        import copy
+        import auto_trait_shadow as ats
+        data = ats.census(ROOT, ats.DOMAINS['hash']['files'])
+        text = ats.generate(data, 'hash')
+        self.assertIn('ctrl: Box<[(K, V)]>,', text)
+        self.assertIn("scan: &'a RawTableShadow<K, V>,", text)
+        self.assertIn('__unused: PhantomData<fn() -> (S, P,)>,', text)
+        self.assertEqual(len(ats.impls(data, 'hash')), 12)
+        ats.check_pins(data, 'hash')
+        bad = copy.deepcopy(data)
+        next(s for s in bad['structs'] if s['name'] == 'Iter')['fields'].append(dict(name='spare', type='NonNull < u8 >', cfg=[]))
+        with self.assertRaisesRegex(AssertionError, 'raw pointer field without a reading'):
+            ats.generate(bad, 'hash')
+        with self.assertRaisesRegex(AssertionError, 'replacement without its field'):
+            ats.generate(data, 'hash', {**ats.REPLACE, ('Iter', 'gone'): ('usize', 'index', 'test')})
+        bad = copy.deepcopy(data)
+        drop = next(f for f in bad['functions'] if f['function'] == 'drop' and 'Drain' in f['context']
+                    and f['file'].endswith('hash_map/iter.rs'))
+        drop['returns'] = list(drop['returns']) + ['self.map.hasher']
+        with self.assertRaisesRegex(AssertionError, 'access pin'):
+            ats.check_pins(bad, 'hash')
+        self.assertEqual(ats.auto_bounds(dict(generics="K:Send,V:Send,S,P:AllocationPolicy+Send")),
+                         [('K', 'Send'), ('V', 'Send'), ('P', 'Send')])
+
+    def test_shared_writes_mir_finds_a_shared_write_through_the_pointer(self):
+        # Issue #16 unit 5, draft rule auto-trait-shadow, condition (W) on MIR
+        # (owner decision of 2026-12-08): a `&self` method that writes through
+        # the raw pointer field fails, a read passes, and a pointer handed to
+        # an external function outside the tables is unresolved.
+        import shared_writes
+        import shared_writes_mir as swm
+        self.assertEqual(swm.strip_generics('a::B::<K, V>::f::<T>'), 'a::B::f')
+        self.assertEqual(swm.strip_generics('core::ptr::mut_ptr::<impl *mut u8>::write'),
+                         'core::ptr::mut_ptr::<impl *mut u8>::write')
+        self.assertEqual(swm.Checker.core_write('core::ptr::mut_ptr::<impl *mut u8>::write'), (0,))
+        self.assertTrue(swm.Checker.core_read('core::ptr::NonNull::<u8>::as_ptr'))
+        template = """fn demo::<impl at src/demo.rs:1:1: 1:10>::poke(_1: &demo::T) -> () {
+    debug self => _1;
+    let mut _0: ();
+    let mut _2: core::ptr::NonNull<u8>;
+    let mut _3: *mut u8;
+
+    bb0: {
+        _2 = copy ((*_1).0: core::ptr::NonNull<u8>);
+        _3 = core::ptr::NonNull::<u8>::as_ptr(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _0 = CALL -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        return;
+    }
+}
+"""
+        census = shared_writes.census(ROOT)
+        cases = {'core::ptr::mut_ptr::<impl *mut u8>::write(move _3, const 0_u8)': 'violation',
+                 'core::ptr::mut_ptr::<impl *mut u8>::read(move _3)': None,
+                 'core::ptr::addr_eq(move _3, move _3)': 'unresolved'}
+        for call, expected in cases.items():
+            checker = swm.Checker(swm.parse(template.replace('CALL', call)), census)
+            r = checker.run('demo::T')
+            self.assertEqual(r['entries'], 1)
+            kinds = {f['kind'] for f in r['findings']}
+            if expected is None:
+                self.assertFalse(kinds & {'violation', 'unresolved'}, call)
+            else:
+                self.assertIn(expected, kinds, call)
+
+    def test_shared_writes_mir_condition_two_flags_consumed_read_out_values(self):
+        # Owner's acceptance of auto-trait-shadow (2026-12-09), condition 2: a
+        # value read out of the pointed memory on a `&self` path and then
+        # dropped, moved or returned is a violation; a read of a `Copy` value,
+        # a copy of a field of the shared object itself and an unconsumed read
+        # are not. Condition 1: every target not run is reported unverified.
+        import shared_writes
+        import shared_writes_mir as swm
+        self.assertTrue(swm.may_drop('T'))
+        self.assertTrue(swm.may_drop('(K, V)'))
+        self.assertFalse(swm.may_drop('usize'))
+        self.assertFalse(swm.may_drop('&T'))
+        self.assertFalse(swm.may_drop('core::ptr::NonNull<T>'))
+        self.assertFalse(swm.may_drop('budget::Budget<\'_>'))
+        # Copy types by full path (coordinator review of a324865): a crate type
+        # named like a Copy one in another module may own.
+        self.assertFalse(swm.may_drop('collections::btree_map::iter::Cursor<K, V>'))
+        self.assertTrue(swm.may_drop('vec::Cursor'))
+        self.assertTrue(swm.may_drop('Budget'))
+        # A no-drop wrapper of an owning type carries ownership bits.
+        self.assertFalse(swm.may_drop('core::mem::MaybeUninit<T>'))
+        self.assertTrue(swm.latent('core::mem::MaybeUninit<T>'))
+        self.assertTrue(swm.latent('core::mem::ManuallyDrop<(K, V)>'))
+        self.assertFalse(swm.latent('core::mem::MaybeUninit<usize>'))
+        self.assertFalse(swm.latent('&T'))
+        self.assertEqual(swm.TARGETS[0], swm.HOST)
+        self.assertTrue({'aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc',
+                         'aarch64-apple-darwin'} <= set(swm.TARGETS))
+        template = """fn demo::<impl at src/demo.rs:1:1: 1:10>::peek(_1: &demo::T) -> RET {
+    debug self => _1;
+    let mut _0: RET;
+    let mut _2: core::ptr::NonNull<ELEM>;
+    let mut _3: *mut ELEM;
+    let _4: ELEM;
+
+    bb0: {
+        _2 = copy ((*_1).0: core::ptr::NonNull<ELEM>);
+        _3 = core::ptr::NonNull::<ELEM>::as_ptr(move _2) -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        READ
+    }
+
+    bb2: {
+        USE
+    }
+
+    bb3: {
+        return;
+    }
+}
+"""
+        census = shared_writes.census(ROOT)
+        read = '_4 = core::ptr::mut_ptr::<impl *mut ELEM>::read(move _3) -> [return: bb2, unwind continue];'
+        inlined = '_4 = copy (*_3);\n        goto -> bb2;'
+        cases = [
+            ('X', '()', read, '_0 = core::mem::drop::<X>(copy _4) -> [return: bb3, unwind continue];', True),
+            ('X', '()', inlined, '_0 = core::mem::drop::<X>(move _4) -> [return: bb3, unwind continue];', True),
+            ('X', '()', read, 'drop(_4) -> [return: bb3, unwind continue];', True),
+            ('X', 'X', read, '_0 = move _4;\n        goto -> bb3;', True),
+            ('usize', '()', read, '_0 = core::mem::drop::<usize>(copy _4) -> [return: bb3, unwind continue];', False),
+            ('X', '()', read, '_0 = const ();\n        goto -> bb3;', False),
+        ]
+        for elem, ret, r, use, expected in cases:
+            text = template.replace('READ', r).replace('USE', use).replace('ELEM', elem).replace('RET', ret)
+            checker = swm.Checker(swm.parse(text), census)
+            res = checker.run('demo::T')
+            self.assertEqual(res['entries'], 1)
+            found = [f for f in res['findings'] if f['kind'] == 'violation']
+            self.assertEqual(bool(found), expected, (elem, ret, r, use, found))
+        # A copy of a field of the shared object itself is not a read-out value.
+        own = template.replace('READ', '_4 = copy ((*_1).1: X);\n        goto -> bb2;').replace(
+            'USE', '_0 = core::mem::drop::<X>(copy _4) -> [return: bb3, unwind continue];').replace(
+            'ELEM', 'X').replace('RET', '()')
+        res = swm.Checker(swm.parse(own), census).run('demo::T')
+        self.assertFalse([f for f in res['findings'] if f['kind'] == 'violation'])
+        # The copy-witness exemption (owner, 2026-12-09): only a read and its
+        # write into storage not reached from the shared object, both inside
+        # the `Some` arm of a witness of the read type; printed as `exempt`.
+        dup = """fn demo::<impl at src/demo.rs:1:1: 1:10>::dup(_1: &demo::T) -> () {
+    debug self => _1;
+    let mut _0: ();
+    let mut _2: core::ptr::NonNull<X>;
+    let mut _3: *mut X;
+    let _4: X;
+    let mut _5: core::option::Option<clone::CopyWitness<X>>;
+    let mut _6: &core::option::Option<clone::CopyWitness<X>>;
+    let mut _7: bool;
+    let mut _8: *mut X;
+
+    bb0: {
+        _5 = <GUARD_TY as clone::TryClone>::copy_witness() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _6 = &_5;
+        _7 = core::option::Option::<clone::CopyWitness<X>>::is_some(move _6) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        BRANCH
+    }
+
+    bb3: {
+        _2 = copy ((*_1).0: core::ptr::NonNull<X>);
+        _3 = core::ptr::NonNull::<X>::as_ptr(move _2) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _4 = core::ptr::mut_ptr::<impl *mut X>::read(copy _3) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _0 = core::ptr::mut_ptr::<impl *mut X>::write(DEST, move _4) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+"""
+        guarded = 'switchInt(move _7) -> [0: bb6, otherwise: bb3];'
+        dup_cases = [
+            ('X', guarded, 'copy _8', 'exempt'),
+            ('X', 'goto -> bb3;', 'copy _8', 'violation'),
+            ('X', guarded, 'copy _3', 'violation'),
+            ('Y', guarded, 'copy _8', 'violation'),
+            ('X', 'switchInt(move _7) -> [0: bb3, otherwise: bb6];', 'copy _8', 'violation'),
+        ]
+        for wit, switch, dest, expected in dup_cases:
+            text = dup.replace('GUARD_TY', wit).replace('BRANCH', switch).replace('DEST', dest)
+            res = swm.Checker(swm.parse(text), census).run('demo::T')
+            kinds = {f['kind'] for f in res['findings']}
+            self.assertIn(expected, kinds, (wit, switch, dest, res['findings']))
+            if expected == 'exempt':
+                self.assertNotIn('violation', kinds)
+
+    def test_auto_trait_basis_gates_the_eight_rows(self):
+        # Owner decisions a31ffad and 7492d77: the eight unsafe impl Send/Sync rows of
+        # auto_trait_basis.ROWS take auto-trait-shadow only with (E), (W) on the host and
+        # its controls, the charge closure and, for Vec/VecDeque, the owner closure.
+        import auto_trait_basis as atb
+        import premise_status as ps
+        import shared_writes_mir as swm
+        self.assertEqual(atb.check_rows(ROOT), 8)
+        self.assertIn(ps.AUTO_TRAIT, ps.DISPOSITIONS)
+        self.assertIn(ps.AUTO_TRAIT, ps.NAMED_BASES)
+        self.assertEqual({(r['file'], r['line']) for r in atb.ROWS},
+                         {('src/vec.rs', 93), ('src/vec.rs', 94), ('src/deque.rs', 36), ('src/deque.rs', 40),
+                          ('src/boxed.rs', 229), ('src/boxed.rs', 232), ('src/boxed/slice.rs', 275), ('src/boxed/slice.rs', 277)})
+        closure = {'Vec': dict(closed=True), 'VecDeque': dict(closed=True)}
+        for r in atb.ROWS:
+            site = dict(file=r['file'], line=r['line'], kind='unsafe_impl', expression=r['impl'], context='', function='')
+            full = set(atb.needed(r))
+            self.assertEqual(atb.basis('c', site, full, closure), ps.AUTO_TRAIT, r)
+            for x in atb.needed(r):
+                self.assertIsNone(atb.basis('c', site, full - {x}, closure), (r, x))
+            self.assertIsNone(atb.basis('c', site, full | {'auto-trait-shadow:W-failed:%s:%s' % (r['mir'], swm.TARGETS[1])}, closure))
+            self.assertIsNone(atb.basis('c', dict(site, expression=r['impl'].replace('Send>', '>').replace('Sync>', '>')), full, closure))
+            self.assertIsNone(atb.basis('c', dict(site, kind='unsafe_block'), full, closure))
+            if r['owner']:
+                self.assertIsNone(atb.basis('c', site, full, {r['owner']: dict(closed=False)}))
+        # A row outside ROWS (a hash impl) never takes the basis.
+        hash_site = dict(file='src/collections/hash_map.rs', line=51, kind='unsafe_impl', expression='unsafe impl<K: Send> Send for HashMap<K> {}')
+        self.assertIsNone(atb.basis('c', hash_site, set().union(*(atb.needed(r) for r in atb.ROWS)), closure))
+
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
         # must not change the selection or count of the four scratch model harnesses.
@@ -1075,7 +1316,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):

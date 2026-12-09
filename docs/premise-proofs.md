@@ -12372,3 +12372,32 @@ question 3); the 7 `shared_source_retirement` rows (no approved rule for the
 layout size at retirement); the 4 Arc macro rows. (14 + 7 + 4 = 25 includes
 `AtomicCount::retire`, which is both an `AtomicCount` body and a retirement
 row: 24 rows.)
+
+#### Coordinator verification of the typed-transfer merge (claude/i16-shared `f897d62`, merged as `c4c9daf`)
+
+**Correction of the decision record.** Item 2 of "Owner decisions of
+2026-12-09" says "the 8 typed-transfer and Rc macro rows". Its own list names
+9 sites: `downcast`, `assume_init` twice, `try_into_array`, `try_default`,
+`rc_unsize`, `rc_weak_unsize`, and `pin_rc_unsize` twice. The decision covers
+these 9.
+
+**`try_default`.** Before this step, no harness ran this function. The unit
+added one call to the handle harness `handle_assume_init_keeps_the_payload_place`.
+That harness is `cfg(kani)` only, and the call asserts `len 0`,
+`strong_count 1` and `weak_count 0`. No credit-closure harness runs it. The
+row's cast is covered by the question-B pin of the slice `assume_init`. The
+decision's condition is "a listed harness or pin", and that holds. The row is
+recorded as covered by the handle harness and the pin, not by a credit
+harness.
+
+Runs on the merged tree, one at a time:
+
+| Check | Result |
+| --- | --- |
+| `scripts/handle_closure.py --controls --kani --kani-controls` | exit 0: 21 rows, 7 of 7 harnesses (9 covers), 14 of 14 text controls refused, 12 of 12 Kani controls detected. Its standalone `status` prints `blocked`, because it lists the tokens of the other closures that only the certificate run supplies; this is not a failure |
+| `scripts/verify_shared.py --kani --mutations` | exit 0: 187 bindings, `Kani=True`, controls detected |
+| `scripts/test_verify.py` | 118 tests OK |
+| machine-code identity (`bytecheck.sh` against `72c1872`) | same in every profile, 0 different |
+| recount | `pinned-handle-induction+trust`: 12 → **21**; `premise-stated-not-proved`: 585 → **576** |
+
+Not run on the merged tree: the full `source_certificate.py`, Loom and Miri.

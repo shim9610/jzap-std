@@ -14506,3 +14506,34 @@ corrected.
   53, the 4 fold rows of `hash_retire_caller` now stay under the limit, and 2
   rows were added by the `Drain::fold` harness. No row counts until the
   coordinator has verified it.
+
+#### Coordinator verification of the hash follow-up wiring (claude/i16-hash `998a5cb`, merged as `ef31a42`)
+
+Runs on the merged tree, one at a time.
+
+| Check | Result |
+| --- | --- |
+| rule F identity, base `02cc31c`, `--features hash-map,hash-set` (`hash_map`, `hash_set`, `deque`, `string`) | 800/835/691/706 functions the same, 0 different |
+| `scripts/hash_local.py --verus --controls` | exit 0 |
+| `scripts/hash_slot_trial.py --controls` | 7 of 7 harnesses pass, `Drain::fold` at `k <= 4` among them; 9 of 9 product controls detected |
+| `scripts/verify_hash_map.py --kani --mutations` | `complete=True` |
+| `scripts/hash_rowcheck.py --controls` | 104 stated hash rows: 51 granted, 53 stay; 6 of 6 controls detected (a failed Kani harness, a missed model control, an unpinned body, a missing model function, a failed I3 receipt, the fold limit dropped) |
+| `scripts/test_verify.py` | 129 tests OK |
+| recount on the same inputs as the certificate, with the hash row-checker tokens | `model-projection@kani-k46`: **51**; `premise-stated-not-proved`: 576 → **525** |
+
+The 51 rows are in the blocking follow-up group. They are not a proved or
+completed count; under the owner decision `d2be10c` they still block
+completion.
+
+The 53 rows that stay, by first reason:
+- 13 auto-trait rows (the hash types have no owner closure);
+- 4 fold rows (the owner's limit);
+- 3 `get_disjoint_mut` duplicate-index rows;
+- 3 `replace_key` rows;
+- 2 `buckets_for` rows;
+- the rest are rows in functions whose bodies are not yet pinned: the
+  `HashMap` lookups, the `Entry` methods, `Iter`/`IterMut`, and the
+  `RawTable` accessors and drops.
+
+Not run on the merged tree: the full `source_certificate.py`, Miri, the link
+profiles.

@@ -14617,3 +14617,34 @@ its release archive, and Rust 1.95.0 was used.
 | `hash_rowcheck.py --controls` | 104 stated hash rows: 85 would take the basis, 19 stay; 7 of 7 controls detected |
 | `test_verify.py` | 129 tests; the one failure (this unit's own test fixture lacked the `callers` key) was fixed and the test reruns OK |
 | `verify.sh` quick | PASS |
+
+#### Coordinator verification of Hash step 6 (merge `3e06164`, 2026-12-09)
+
+The coordinator merged `65792fb` into `3e06164` and reran each check on that
+tree, one job at a time. No product file changed in the merge. Kani 0.68,
+Verus `0.2026.11.02`, Rust 1.95.0. Not run: the full `source_certificate.py`,
+Miri, Loom and the link profiles.
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `hash_local.py --verus --controls` | exit 0; 157 verified, 0 errors; 14 of 14 model controls and 11 of 11 text controls detected; the receipt has the `callers` key (15 call groups) | 90 s |
+| `hash_slot_trial.py --controls` | exit 0; 7 of 7 harnesses pass; 9 of 9 controls detected | 827 s |
+| `verify_hash_map.py --kani --mutations` | exit 0; status `pass`, `complete=True`, source unchanged; Kani 7 of 7; 63 controls | 1450 s |
+| `hash_rowcheck.py --controls` | exit 0; 104 stated hash rows: 85 would take the basis, 19 stay (13 auto-trait, 4 fold per `d2be10c`, 2 `get_disjoint_unchecked_mut`); 7 of 7 controls detected | |
+| `test_verify.py` | 129 tests, OK | 373 s |
+| `verify.sh` quick | PASS | |
+
+Review notes:
+
+- The three `replace_key` rows bind the Kani contract
+  `hash_set_replace_preserves_slot_class_length_and_credit`, whose stated
+  premise is a FULL index supplied by the occupied search. The `occupied`
+  model function gives exactly that. The hash and equality class of the new
+  key is not claimed; it stays the `HashSet` caller's `Eq`/`Hash` contract.
+- The two `get_disjoint_unchecked_mut` rows stay. No trust item was added for
+  them.
+
+Recount on this tree: `model-projection@kani-k46` 51 → 85; stated
+525 → 491. The 34 newly granted rows are hash rows; the hash area now has 19
+stated rows. The basis keeps its status as a blocking follow-up group
+(`d2be10c`).

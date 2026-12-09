@@ -1541,11 +1541,453 @@ def controls(root=ROOT, out=None):
     return results
 
 
+
+# ---------------------------------------------------------------------------
+# Issue #16 unit 3, owner decision of 2026-12-09 (item 5, option (a)): the map
+# words of `BTreeMap` (`root`, `height`, `len`) by model theorem and pinned
+# projection, and the coordinator decision of the same day (rule A) on the
+# same-named fields of other structs.
+#
+# This closure is separate from `report()`: `BTreeMap` is not an entry of
+# OWNERS, it is never an instantiated-kani owner, and its result grants no
+# basis by itself. The per-row checker of the two B-tree bases reads it.
+#
+# A site is a store to a word: a field write `x.w = ..` (state_sites kind
+# `write`), a struct literal of `BTreeMap`, or a call of a mutating method on
+# the word (`x.root.take()`; found by a text scan here because the state_sites
+# inventory has no kind for it). Every site in the files that can reach the
+# private fields (`btree_map.rs`, `btree_map/**`) needs an entry:
+#
+# - `model-theorem`: the stored expression is pinned (it is part of the key),
+#   the whole body of the function is pinned (BTREE_BODIES), the entry names
+#   the tree-model function the store is read as, and the Verus theorems of
+#   tools/direct-verus/btree-tree-model.rs that give the word's condition after
+#   it. The theorem statements are pinned (MAP_THEOREM_PINS), the model file has
+#   no `assume`, `admit` or `external_body`, and Verus `--no-cheating` must pass
+#   when `verus=True`. Trust: the reviewed projection of the two B-tree bases,
+#   extended to the map words; not a solver proof of the product.
+# - `not-owner-word`: the store is to a field of another struct with the same
+#   name. For `self.w` the enclosing impl's self type is not `BTreeMap` and its
+#   own struct definition has the field `w` (so no auto-deref reaches
+#   `BTreeMap`); otherwise the whole body and the signature are pinned. Grants
+#   nothing.
+# - `uncovered`: no theorem yet; the owner is not closed while one remains.
+# ---------------------------------------------------------------------------
+import hashlib
+
+BTREE_STRUCT = ('src/collections/btree_map.rs', 'BTreeMap')
+BTREE_WORDS = ('root', 'height', 'len')
+BTREE_MODEL = 'tools/direct-verus/btree-tree-model.rs'
+# Methods on a word that only read it (`Checked::get`, `Option<Link>` is Copy).
+BTREE_READ_METHODS = {'get', 'is_none', 'is_some', 'map', 'checked_sub', 'ok_or'}
+MAP_WORDS_NOTE = 'map words by model projection'
+
+
+def btree_file(file):
+    return file == 'src/collections/btree_map.rs' or file.startswith('src/collections/btree_map/')
+
+
+def mt(model, theorems, note=None, callers=()):
+    # `callers`: (file, context, function) whose pinned bodies give the stored
+    # value (e.g. `new_len` passed into `commit_fit`).
+    return dict(disposition='model-theorem', model=model, theorems=list(theorems), note=note, callers=list(callers))
+
+
+def nw(how, reason):
+    return dict(disposition='not-owner-word', how=how, reason=reason)
+
+
+BM = 'src/collections/btree_map.rs'
+BULK = 'src/collections/btree_map/bulk.rs'
+OPS = 'src/collections/btree_map/operations.rs'
+ITER = 'src/collections/btree_map/iter.rs'
+NO_REMOVAL = d('uncovered', 'no removal model yet (the rebalance loop of remove_at); the len store needs it')
+NO_SPLIT_OFF = d('uncovered', 'no split_off model yet')
+NO_CLONE = d('uncovered', 'no clone model yet (clone_node read as a copy of the tree is not modelled)')
+NO_MOVE = d('uncovered', "a move of the other map's words; no model theorem is listed for a move")
+NO_PACKED_HEIGHT = d('uncovered', 'no height bound of packed construction yet (the new root of bulk_push has no refusal)')
+INSERT = (('src/collections/btree_map.rs', 'BTreeMap', 'try_insert_at'),
+          ('src/collections/btree_map/entry.rs', 'VacantEntry', 'try_insert_with'))
+PLAN = (('src/collections/btree_map.rs', 'BTreeMap', 'plan_insert'),)
+
+# (kind, file, context, function, expression, occurrence) -> entry
+BTREE_SITES = {
+    ('constructor', BM, 'BTreeMap', 'new_in', 'Self{root,height,len,policy,marker}', 1):
+        mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('write', BM, 'BTreeMap', 'clear', 'self.len=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('write', BM, 'BTreeMap', 'clear', 'self.height=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('method', BM, 'BTreeMap', 'clear', 'self.root.take()', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('write', BM, 'BTreeMap', 'remove_at', 'self.len=Checked::new(sub(self.len(),1))', 1): NO_REMOVAL,
+    ('write', BM, 'BTreeMap', 'shrink_root', 'self.root=Some(child)', 1): mt('m_shrink_root', ['shrink_root_words']),
+    ('write', BM, 'BTreeMap', 'shrink_root', 'self.height=Checked::new(sub(self.height.get(),1))', 1):
+        mt('m_shrink_root', ['shrink_root_words']),
+    ('write', BM, 'BTreeMap', 'commit_fit', 'self.len=new_len', 1):
+        mt('insert_root', ['insert_root_words'], note='the fit at a leaf: ins is Fit', callers=INSERT),
+    ('write', BM, 'BTreeMap', 'plan_insert', 'plan.root=Some(node::allocate(plan.new_height.get(),&self.policy)?)', 1):
+        mt('insert_root', ['insert_root_words', 'insert_height_below'],
+           note='the new root of a root split; planned only below usize::BITS - 1 (the refusal in this pinned body)'),
+    ('write', BM, 'BTreeMap', 'commit_insert', 'self.root=plan.root.take()', 1):
+        mt('m_insert', ['first_pair_words'], note='the first pair of an empty map', callers=PLAN),
+    ('method', BM, 'BTreeMap', 'commit_insert', 'plan.root.take()', 1):
+        mt('m_insert', ['first_pair_words'], note='the first pair of an empty map', callers=PLAN),
+    ('write', BM, 'BTreeMap', 'commit_insert', 'self.len=plan.new_len', 1):
+        mt('m_insert', ['first_pair_words'], note='the first pair of an empty map', callers=PLAN),
+    ('method', BM, 'BTreeMap', 'commit_insert', 'plan.root.take()', 2):
+        mt('insert_root', ['insert_root_words', 'insert_height_below'], callers=PLAN),
+    ('write', BM, 'BTreeMap', 'commit_insert', 'self.root=Some(root)', 1):
+        mt('insert_root', ['insert_root_words', 'insert_height_below'], callers=PLAN),
+    ('write', BM, 'BTreeMap', 'commit_insert', 'self.height=plan.new_height', 1):
+        mt('insert_root', ['insert_root_words', 'insert_height_below'], callers=PLAN),
+    ('write', BM, 'BTreeMap', 'commit_insert', 'self.len=plan.new_len', 2):
+        mt('insert_root', ['insert_root_words'], callers=PLAN),
+    ('method', BM, 'InsertPlan', 'drop', 'self.root.take()', 1): nw('self-field', 'InsertPlan.root'),
+    ('write', BULK, 'BTreeMap', 'pillar_from_pool', 'map.root=Some(pool.take(0)?)', 1):
+        mt('pillar', ['pillar_words'], note='len stays 0 from new_in'),
+    ('write', BULK, 'BTreeMap', 'pillar_from_pool', 'map.root=Some(n)', 1):
+        mt('pillar', ['pillar_words'], note='len stays 0 from new_in'),
+    ('write', BULK, 'BTreeMap', 'pillar_from_pool', 'map.height=Checked::new(add(map.height.get(),1))', 1):
+        mt('pillar', ['pillar_words'], note='the loop stops at the height argument'),
+    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.root=Some(n)', 1): mt('m_insert', ['first_pair_words']),
+    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.len=Checked::new(1)', 1): mt('m_insert', ['first_pair_words']),
+    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.root=Some(parent)', 1): mt('push_root', ['push_root_words']),
+    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.height=Checked::new(target_height)', 1): NO_PACKED_HEIGHT,
+    ('method', BULK, 'BTreeMap', 'bulk_push', 'right.root.take()', 1):
+        mt('pillar', ['pillar_words'], note='the pillar map is left without a root and no pair'),
+    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.len=Checked::new(add(self.len(),1))', 1):
+        mt('push_root', ['push_root_words']),
+    ('write', BULK, 'BTreeMap', 'try_append', 'self.root=other.root.take()', 1): NO_MOVE,
+    ('method', BULK, 'BTreeMap', 'try_append', 'other.root.take()', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('write', BULK, 'BTreeMap', 'try_append', 'self.height=other.height', 1): NO_MOVE,
+    ('write', BULK, 'BTreeMap', 'try_append', 'self.len=other.len', 1): NO_MOVE,
+    ('write', BULK, 'BTreeMap', 'try_append', 'other.height=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('write', BULK, 'BTreeMap', 'try_append', 'other.len=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('method', ITER, 'BTreeMap', 'into_iter', 'self.root.take()', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('write', ITER, 'BTreeMap', 'into_iter', 'self.len=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
+    ('write', 'src/collections/btree_map/node.rs', '', 'set_len', '(*node.as_ptr()).len=Count(nasu16)', 1):
+        nw('pinned-signature', 'Node.len through the pinned signature `node: Link<K, V>`'),
+    ('write', 'src/collections/btree_map/view.rs', 'Lookup', 'provide',
+     'self.height=Checked::new(super::sub(self.height.get(),1))', 1): nw('self-field', 'view::Lookup.height'),
+    ('write', 'src/collections/btree_map/view/bplus.rs', 'Lookup', 'descend', 'self.height=height', 1):
+        nw('self-field', 'bplus::Lookup.height'),
+    ('write', 'src/collections/btree_map/view/bplus/partial.rs', 'PartialLookup', 'descend', 'self.height=height', 1):
+        nw('self-field', 'partial::PartialLookup.height'),
+}
+for _f in ('try_split_off',):
+    for _e, _o in [('right.root=Some(node::allocate(0,&self.policy)?)', 1), ('right.root=Some(parent)', 1),
+                   ('right.height=Checked::new(add(right.height.get(),1))', 1), ('self.len=Checked::new(count)', 1),
+                   ('right.len=Checked::new(sub(old,count))', 1), ('right.len=Checked::new(count)', 1),
+                   ('self.len=Checked::new(sub(old,count))', 1)]:
+        BTREE_SITES[('write', OPS, 'BTreeMap', _f, _e, _o)] = NO_SPLIT_OFF
+# The clone root stores are keyed by their first characters (the call is long).
+BTREE_CLONE_ROOTS = {'try_clone': 'result.root=Some(unsafe{clone_node(root,self.height.get(),&r',
+                     'try_clone_from': 'replacement.root=Some(unsafe{clone_node(root,source.height.g',
+                     'try_clone_in': 'result.root=Some(unsafe{clone_node(root,self.height.get(),&b'}
+for _f, _src in [('try_clone', 'self'), ('try_clone_from', 'source'), ('try_clone_in', 'self')]:
+    _dst = 'replacement' if _f == 'try_clone_from' else 'result'
+    for _w in ('height', 'len'):
+        BTREE_SITES[('write', OPS, 'BTreeMap', _f, f'{_dst}.{_w}={_src}.{_w}', 1)] = NO_CLONE
+    BTREE_SITES[('write', OPS, 'BTreeMap', _f, BTREE_CLONE_ROOTS[_f], 1)] = NO_CLONE
+# sha256 of the compacted body of each pinned function, (file, context, function).
+BTREE_BODIES = {
+    ('src/collections/btree_map.rs', 'BTreeMap', 'clear'): 'dd658251c7abf94e30360e9f4e4b6d90bd7b88e0eacd580540fae3693e00cbd7',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'commit_fit'): 'f7842e8a73b247726281fd29c161b3675e51bb2fc6ffc323e694e5163c36dcb9',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'commit_insert'): 'c904552476928fc86f3079b7eaf74717a23295baa3536c1d097537cfc61fdda6',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'new_in'): 'd66ab9e351613a17606dbe9e9fb18c3ee7ee3953df1c5ff9a36f77140a6f8112',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'plan_insert'): '0c99d768fc652aca5de355b29e852fc05012a46c0936c73b607ae065bce9ec31',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'shrink_root'): '18f4eeab878c9d60047ffb45af7254a68d83a6cf82b51419db1724a78277b26c',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'try_insert_at'): '46f9305e22a6e880548c7eeed635af65386c109b13f8a38a3a22549ac1a962de',
+    ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'bulk_push'): '977e7fda5c844d5e6474245dedb0ca1aef4bb580a4385a2d820a977f66ed9368',
+    ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'pillar_from_pool'): 'af0d3541dbb2edf7f2b04f1aa292c7f2b451df18760c49fd10cf7c08d111d539',
+    ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'try_append'): 'c9f028cf6ec6a3693df5c99158bdf2d5a93bd8f6c448439dd549551208c54665',
+    ('src/collections/btree_map/entry.rs', 'VacantEntry', 'try_insert_with'): '850b560b01796f735baf746405eb1401d086c3d941ee89468f3c67c297200c57',
+    ('src/collections/btree_map/iter.rs', 'BTreeMap', 'into_iter'): '9216584c9b98f13ca8052c1050baecac15c01e407871ee629689b473aa0770b4',
+    ('src/collections/btree_map/node.rs', '', 'set_len'): 'd0fc09b7eaeb015862c9dbeb5e48c650e6085bea0b604dab9b3dcedad90f5708',
+}
+# sha256 of the compacted statement (signature, requires, ensures) of each theorem.
+MAP_THEOREM_PINS = {
+    'empty_map_words': '95e717d1a07538634dabaa9e71f208a35123f5dc99655ad541557132a480a6e6',
+    'first_pair_words': 'dc256083efbf187e0ef9697f58b069c1748dfcf821cf4fbe0f2397b268c5b8fc',
+    'insert_root_words': 'a7bfccabf9d7c1457076dc3617f84a435806e56c101cd354819f9b9794c5c036',
+    'insert_height_below': '950bedbdb4ed4019eec4df801f1249e31af547e573077414b299cfd9bc4fd0db',
+    'shrink_root_words': '7e82a2752e855ddf920ef0d0d882c5880231b3f3e17bbda45d1dba74dd823a48',
+    'pillar_words': 'fc3de7aad6aafcf49bf963becd891fb2aaffa9abffff0e0183a8ebb2414f757b',
+    'push_root_words': '4206e382c99297c1e39ab50cbef6f25c198fccb8742ff97fecf9ff061e2090db',
+}
+# Pinned signatures of `pinned-signature` sites.
+BTREE_SIGNATURES = {('src/collections/btree_map/node.rs', 'set_len'): 'pub(super)unsafefnset_len<K,V>(node:Link<K,V>,n:usize)'}
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def btree_bodies(rows):
+    """(file, context, function) -> compacted body, the outermost body row."""
+    found = {}
+    for r in rows:
+        if r['kind'] == 'body' and btree_file(r['file']):
+            key = (r['file'], compact(r['context']).split('<')[0], r['function'])
+            span = (r['line'], r['end_line'])
+            found.setdefault(key, []).append((span, compact(r['expression'])))
+    out = {}
+    for key, items in found.items():
+        outer = [x for x in items if not any(o[0][0] <= x[0][0] and x[0][1] <= o[0][1] and o != x for o in items)]
+        assert len(outer) == 1, ('two bodies under one key', key)
+        out[key] = outer[0]
+    return out
+
+
+def btree_kani_regions(text):
+    """Line ranges of `#[cfg(kani)]` / `#[cfg(test)]` modules (not in the inventory)."""
+    regions = []
+    for m in re.finditer(r'#\[cfg\((?:kani|test)\)\]\s*mod\s+\w+\s*\{', text):
+        inner = block(text, m.end() - 1)
+        start = text.count('\n', 0, m.start()) + 1
+        regions.append((start, start + inner.count('\n') + 1))
+    return regions
+
+
+def btree_sites(root, out):
+    from caller_bindings import inventory
+    rows = inventory(root, out)
+    bodies = btree_bodies(rows)
+    found = []
+    ctor = {}
+    for r in rows:
+        if r['kind'] == 'field' and btree_file(r['file']):
+            context = compact(r['context']).split('<')[0]
+            c = compact(r['detail']['constructor'])
+            if c == 'BTreeMap' or (c == 'Self' and context == 'BTreeMap'):
+                ctor.setdefault((r['file'], context, r['function'], c), []).append(r)
+        if r['kind'] == 'field' and not btree_file(r['file']):
+            assert compact(r['detail']['constructor']) != 'BTreeMap', ('BTreeMap built outside its module', r['file'])
+    for (file, context, function, c), items in ctor.items():
+        fields = ','.join(compact(x['detail']['field']) for x in items)
+        found.append(dict(kind='constructor', file=file, context=context, function=function,
+                          expression=c + '{' + fields + '}', line=items[0]['line']))
+    for r in rows:
+        if not btree_file(r['file']):
+            continue
+        if r['kind'] in ('write', 'compound_write'):
+            target = compact(r['detail'].get('target', r['expression'].split('=')[0]))
+            parts = target.lstrip('*').split('.')
+            if parts[-1] in BTREE_WORDS and (len(parts) > 1 or target.startswith('*')):
+                found.append(dict(kind='write', file=r['file'], context=compact(r['context']).split('<')[0],
+                                  function=r['function'], expression=compact(r['expression']), line=r['line']))
+        if r['kind'] in ('field_borrow', 'field_pattern'):
+            members = r['detail'].get('members', [r['detail'].get('member')])
+            assert not set(members) & set(BTREE_WORDS), ('borrow or pattern of a map word name', r['file'], r['line'])
+    # Mutating method calls on a word: a text scan, placed in its function by the body rows.
+    by_file = {}
+    for (file, context, function), (span, _) in bodies.items():
+        by_file.setdefault(file, []).append((span, context, function))
+    files = sorted({r['file'] for r in rows if btree_file(r['file'])})
+    for file in files:
+        text = strip_comments((Path(root) / file).read_text())
+        skip = btree_kani_regions(text)
+        for m in re.finditer(r'([A-Za-z_][\w.]*)\.(root|height|len)\.(\w+)\s*\(', text):
+            if m.group(3) in BTREE_READ_METHODS:
+                continue
+            line = text.count('\n', 0, m.start()) + 1
+            if any(a <= line <= b for a, b in skip):
+                continue
+            inside = [x for x in by_file.get(file, []) if x[0][0] <= line <= x[0][1]]
+            assert inside, ('method call on a word outside any scanned body', file, line)
+            span, context, function = min(inside, key=lambda x: x[0][1] - x[0][0])
+            found.append(dict(kind='method', file=file, context=context, function=function,
+                              expression=compact(m.group(0)) + ')', line=line))
+    count = {}
+    for s in sorted(found, key=lambda s: (s['file'], s['line'])):
+        if s['kind'] == 'write' and s['function'] in BTREE_CLONE_ROOTS and s['expression'].startswith(BTREE_CLONE_ROOTS[s['function']]):
+            s['expression'] = BTREE_CLONE_ROOTS[s['function']]
+        base = (s['kind'], s['file'], s['context'], s['function'], s['expression'])
+        count[base] = count.get(base, 0) + 1
+        s['occurrence'] = count[base]
+        s['key'] = base + (count[base],)
+    return found, bodies
+
+
+def btree_struct_fields(root, file, name):
+    """The field names of each struct `name` defined in `file` (the impl's file)."""
+    text = strip_comments((Path(root) / file).read_text())
+    names = []
+    for m in re.finditer(r'\bstruct\s+' + name + r'\b[^{;(]*\{', text):
+        fields = [f.strip() for f in block(text, m.end() - 1).split(',') if f.strip()]
+        names.append({re.sub(r'^pub(\([^)]*\))?\s*', '', f).split(':')[0].strip() for f in fields})
+    return names
+
+
+def theorem_statements(root):
+    text = strip_comments((Path(root) / BTREE_MODEL).read_text())
+    out = {}
+    for m in re.finditer(r'\bpub\s+proof\s+fn\s+(\w+)\s*\(', text):
+        out[m.group(1)] = compact(text[m.start():text.index('{', m.end())])
+    return out, text
+
+
+def check_model(root, verus=False):
+    statements, text = theorem_statements(root)
+    for word in ('assume(', 'admit(', 'external_body', 'assume_specification'):
+        assert word not in text, ('the model uses ' + word,)
+    from btree_local import MAP_WORD_THEOREMS
+    for name in MAP_WORD_THEOREMS:
+        assert name in statements, ('map-word theorem missing', name)
+        assert sha(statements[name]) == MAP_THEOREM_PINS[name], ('map-word theorem statement changed', name)
+    assert set(MAP_THEOREM_PINS) == set(MAP_WORD_THEOREMS), 'map-word theorem pin table changed'
+    run = None
+    if verus:
+        from btree_local import run_verus
+        run = run_verus(Path(root) / 'target/verification/map-words', Path(root) / BTREE_MODEL, 'map-words')
+        assert run['success'], ('Verus did not verify the model', run)
+    return statements, run
+
+
+def map_word_report(root=ROOT, out=None, table=None, verus=False):
+    root = Path(root)
+    out = Path(out or ROOT / 'target/verification/map-words')
+    out.mkdir(parents=True, exist_ok=True)
+    table = BTREE_SITES if table is None else table
+    # The words are private fields of BTreeMap.
+    text = strip_comments((root / BM).read_text())
+    m = re.search(r'\bstruct\s+BTreeMap\s*<', text)
+    assert m, 'BTreeMap struct missing'
+    fields = [f.strip() for f in block(text, m.end()).split(',') if f.strip()]
+    assert not [f for f in fields if f.startswith('pub')], ('BTreeMap field not private', fields)
+    assert {f.split(':')[0].strip() for f in fields} >= set(BTREE_WORDS), ('BTreeMap words changed', fields)
+    statements, run = check_model(root, verus=verus)
+    model_text = strip_comments((root / BTREE_MODEL).read_text())
+    found, bodies = btree_sites(root, out)
+    keys = [s['key'] for s in found]
+    assert len(keys) == len(set(keys)), 'duplicate site key'
+    missing = [s['key'] + (s['line'],) for s in found if s['key'] not in table]
+    assert not missing, ('site without an entry', missing)
+    stale = sorted(set(table) - set(keys))
+    assert not stale, ('entry without a site', stale)
+    pinned = {}
+    rows = []
+    for s in found:
+        entry = table[s['key']]
+        row = dict(kind=s['kind'], file=s['file'], line=s['line'], context=s['context'], function=s['function'],
+                   expression=s['expression'], occurrence=s['occurrence'], disposition=entry['disposition'])
+        if entry['disposition'] == 'model-theorem':
+            for key in [(s['file'], s['context'], s['function'])] + [tuple(c) for c in entry['callers']]:
+                assert key in bodies, ('pinned body missing', key)
+                assert sha(bodies[key][1]) == BTREE_BODIES.get(key), ('pinned body changed', key)
+                pinned[key] = BTREE_BODIES[key]
+            name = entry['model'].split('(')[0]
+            assert re.search(r'\bspec\s+fn\s+' + name + r'\s*\(', model_text), ('model function missing', entry['model'])
+            from btree_local import MAP_WORD_THEOREMS
+            for t in entry['theorems']:
+                assert t in MAP_WORD_THEOREMS and t in statements, ('not a map-word theorem', t)
+            row.update(model=entry['model'], theorems=entry['theorems'], note=entry.get('note'),
+                       callers=entry['callers'], basis_note=MAP_WORDS_NOTE)
+        elif entry['disposition'] == 'not-owner-word':
+            if entry['how'] == 'self-field':
+                word = s['expression'].split('.')[1].split('=')[0]
+                assert s['expression'].startswith('self.' + word), ('not a store through self', s['key'])
+                assert s['context'] and s['context'] != 'BTreeMap', ('the self type is BTreeMap', s['key'])
+                # The self type is defined in the file of its impl, once.
+                defs = btree_struct_fields(root, s['file'], s['context'])
+                assert len(defs) == 1, ('struct definition of the self type not in the impl file once', s['context'], len(defs))
+                assert word in defs[0], ('the self type has no such field', s['context'], word)
+            else:
+                assert entry['how'] == 'pinned-signature', entry
+                key = (s['file'], s['context'], s['function'])
+                assert sha(bodies[key][1]) == BTREE_BODIES.get(key), ('pinned body changed', key)
+                source = compact(strip_comments((root / s['file']).read_text()))
+                assert source.count(BTREE_SIGNATURES[(s['file'], s['function'])]) == 1, ('pinned signature changed', key)
+                pinned[key] = BTREE_BODIES[key]
+            row.update(reason=entry['reason'], grants='nothing')
+        else:
+            assert entry['disposition'] == 'uncovered', ('unknown map-word disposition', s['key'], entry['disposition'])
+            row.update(reason=entry['reason'])
+        rows.append(row)
+    stale_bodies = sorted(set(BTREE_BODIES) - set(pinned))
+    assert not stale_bodies, ('pinned body without a site', stale_bodies)
+    blocking = [r for r in rows if r['disposition'] == 'uncovered']
+    result = dict(owner='BTreeMap', words=list(BTREE_WORDS), closed=not blocking, sites=rows,
+                  counts={k: sum(r['disposition'] == k for r in rows) for k in sorted({r['disposition'] for r in rows})},
+                  blocking=[dict(file=r['file'], line=r['line'], function=r['function'], expression=r['expression'],
+                                 reason=r['reason']) for r in blocking],
+                  verus=run, trust='reviewed projection of the two B-tree bases, extended to the map words; '
+                  'not a solver proof of the product', basis_note=MAP_WORDS_NOTE, grants='nothing by itself')
+    (out / 'map-words.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result
+
+
+
+# Defects of the map-word closure; each must be refused with the named reason.
+# The copies need not compile: the closure reads text and the scanner inventory.
+MAP_WORD_CONTROLS = [
+    ('changed-store-expression', 'src/collections/btree_map.rs', '        self.len = new_len;\n        at\n',
+     '        self.len = new_len.min(new_len);\n        at\n', 'site without an entry'),
+    ('changed-pinned-body', 'src/collections/btree_map.rs', '        let mut right_child = None;\n',
+     '        let mut right_child: Option<_> = None;\n', 'pinned body changed'),
+    ('unmapped-writer', 'src/collections/btree_map.rs', '        self.height = Checked::new(0);\n        if let Some(root) = root {',
+     '        self.height = Checked::new(0);\n        self.len = Checked::new(0);\n        if let Some(root) = root {',
+     'site without an entry'),
+    ('unmapped-method-store', 'src/collections/btree_map/bulk.rs', '            other.len = Checked::new(0);\n',
+     '            other.len = Checked::new(0);\n            let _ = other.root.replace(None);\n', 'site without an entry'),
+    ('weakened-theorem', 'tools/direct-verus/btree-tree-model.rs',
+     '        insert_root(t, h, path).1 == if ins(t, h, path) is Split { h + 1 } else { h },\n', '',
+     'map-word theorem statement changed'),
+    ('model-drops-the-height-refusal', 'tools/direct-verus/btree-tree-model.rs',
+     '        ins(t, h, path) is Split ==> h < bits - 1,\n', '', 'map-word theorem statement changed'),
+    ('word-store-in-a-not-owner-impl', 'src/collections/btree_map/view/bplus.rs', '        self.height = height;\n',
+     '        self.height = height;\n        self.height = height;\n', 'site without an entry'),
+    ('changed-pinned-signature', 'src/collections/btree_map/node.rs',
+     'pub(super) unsafe fn set_len<K, V>(node: Link<K, V>, n: usize) {', 'pub(super) unsafe fn set_len<K, V>(node: *mut Node<K, V>, n: usize) {',
+     'pinned signature changed'),
+    ('struct-loses-the-field', 'src/collections/btree_map/view/bplus.rs', '    height: usize,\n', '    levels: usize,\n',
+     'the self type has no such field'),
+]
+
+
+def map_word_controls(root=ROOT, out=None):
+    import shutil
+    import tempfile
+    out = Path(out or ROOT / 'target/verification/map-words') / 'controls'
+    out.mkdir(parents=True, exist_ok=True)
+    results = []
+    for name, file, old, new, expected in MAP_WORD_CONTROLS:
+        work = Path(tempfile.mkdtemp(prefix='map-words-', dir=out))
+        shutil.copytree(Path(root) / 'src', work / 'src')
+        shutil.copytree(Path(root) / 'tools/direct-verus', work / 'tools/direct-verus')
+        path = work / file
+        text = path.read_text()
+        assert text.count(old) == 1, ('control anchor', name, file)
+        path.write_text(text.replace(old, new))
+        try:
+            map_word_report(work, out / name)
+            results.append(dict(name=name, detected=False))
+        except AssertionError as error:
+            results.append(dict(name=name, detected=expected in str(error), error=str(error)[:300]))
+        shutil.rmtree(work)
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'target/verification/owner-closure')
     parser.add_argument('--controls', action='store_true', help="Also run the defect controls")
+    parser.add_argument('--map-words', action='store_true',
+                        help='Only the BTreeMap map-word closure (model-theorem), with Verus; with --controls, its controls')
     args = parser.parse_args()
+    if args.map_words:
+        result = map_word_report(ROOT, args.output / 'map-words', verus=True)
+        print(f"BTreeMap map words: closed={str(result['closed']).lower()}; sites by disposition {result['counts']}; "
+              f"Verus verified {result['verus']['verified']}, errors {result['verus']['errors']}")
+        for site in result['sites']:
+            evidence = ', '.join(site.get('theorems', [])) or site.get('reason', '')
+            print(f"  {site['disposition']:<15} {site['kind']:<11} {site['file']}:{site['line']} {site['function']} "
+                  f"`{site['expression']}`#{site['occurrence']}: {evidence}")
+        if args.controls:
+            results = map_word_controls(ROOT, args.output / 'map-words')
+            for row in results:
+                print(f"control {row['name']}: {'detected' if row['detected'] else 'NOT DETECTED'}")
+            assert all(row['detected'] for row in results), 'a map-word control was not detected'
+        print(args.output / 'map-words' / 'map-words.json')
+        return
     result = report(ROOT, args.output)
     for owner, row in result.items():
         print(f"{owner}: closed={str(row['closed']).lower()} at the {row['instantiation']}; sites by disposition {row['counts']}"

@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'c1b6e02cb39f672cfc0cdb5df5716513590ef1843ef0d682346dbfcffb40dac5',
     HARNESSES: '9fc7c8cc1a2a3cd91ca7f710009dbe5ba1fa5949f3b3783115a4e6f711451a8a',
-    MODEL: '3b1897b3752d5baf622b03d31e70c0a903719f30dfa9f23028b7e5a5c44ad7f9',
+    MODEL: '814b4616d9651bce0409bf09fc40112d30519b1cd6c849e24b50d951463ce2d4',
 }
 
 # One entry per node-local statement. `kernel` is the product function the

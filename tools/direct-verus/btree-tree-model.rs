@@ -871,9 +871,11 @@ pub proof fn insert_height_below(t: Tree, h: nat, path: Seq<nat>, bits: nat)
 
 /// `shrink_root`: an empty internal root is replaced by its only child one
 /// level down, with the same pairs.
+pub open spec fn m_shrink_root(t: Tree) -> Tree { t.kids[0] }
+
 pub proof fn shrink_root_words(t: Tree, h: nat)
     requires loose(t, h), h > 0, t.count == 0,
-    ensures pairs(t.kids[0], (h - 1) as nat) == pairs(t, h),
+    ensures pairs(m_shrink_root(t), (h - 1) as nat) == pairs(t, h),
 {
     kpairs_short(t.kids, (h - 1) as nat);
 }

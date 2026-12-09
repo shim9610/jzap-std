@@ -14421,3 +14421,29 @@ the only product-file changes are in the `cfg(kani)` files `proofs.rs` and
 
 Not run: `scripts/source_certificate.py` (nothing is wired), Miri, the link
 profiles, the Kani trial under `--object-bits 12`.
+
+#### Coordinator verification of the hash local-plus-model merge (claude/i16-hash `710d2f0`, merged as `48de302`)
+
+Runs on the merged tree, one at a time.
+
+| Check | Result |
+| --- | --- |
+| rule F machine-code identity, base `8208094` against the merged tree, release, v0 mangling, `--features hash-map,hash-set`; executables `hash_map`, `hash_set`, `deque`, `string` | all four byte-identical. `codegen_diff`: 800/835/691/706 functions the same, 0 different. Under `src/`, only the `cfg(kani)` file `scan_proofs.rs` changed |
+| `scripts/hash_local.py --verus --controls` | exit 0. Model weakenings detected, and the text and scanner controls refused, each with its named reason |
+| `scripts/hash_slot_trial.py --controls` | 6 of 6 harnesses pass, 8 of 8 product controls detected. `set_control`, `insert_at` and `erase` in 23 s to 50 s. `IntoIter::next` and `Drain::next` in 38 s, 1.5 GiB each. `IntoIter::fold` in 122 s, 9.7 GiB, close to the 11 GiB cap |
+| `scripts/verify_hash_map.py --kani --mutations` | `complete=True` |
+| `scripts/test_verify.py` | 128 tests OK |
+
+The coordinator checked the loop bounds. The trial passes `--unwindset <loop>:2`
+for each listed loop, with one flag per loop, and does not pass
+`--no-unwinding-checks`. Kani's unwinding assertions therefore stay on, and a
+reachable third pass of a bounded loop would fail the harness.
+
+Limits printed with the result:
+- `IntoIter::fold` is proved only for tables of at most 2^4 buckets. It checks
+  that the bytes are `EMPTY` before the callback, but not `len`, which cannot
+  be observed after `fold`.
+- `Drain::fold` is not covered.
+- The other single-slot harnesses cover `k <= 46`.
+- The 104 hash rows are not yet mapped to model functions. Nothing is wired
+  into the certificate, and no row has moved.

@@ -340,7 +340,7 @@ PIN_ITEMS = {
     'credit_raw_pointer_keeps_the_credit': 'e346ad8014b587cc003e0ee4ada7cc20bde48f025da96ed30221e72113f6a06c',
     'credit_weak_of_a_live_block': '7212b038d8d335d3e00cd268ef76fa3635894c9a4da22ee320fb0914b104c5eb',
     'credit_weak_of_a_retired_block': 'c48650a78b3c898ba01065d06fd13e90960687a92fe2affae00cc79798f18ee3',
-    'credit_cyclic_constructors_publish_one_strong_credit': '415c7ad0cb9bc09e4d22292350b553cc1f055e619b937b6ffb964dc931c82807',
+    'credit_cyclic_constructors_publish_one_strong_credit': '94768c3503e8e985e85b676b2532c3dfda58f92c489a6fb98440384ab3127580',
     'credit_make_mut_moves_exactly_one_strong_credit': 'dbe2febf252382be4b68a1dc275889f5018bce56c2a4f1794e5ed2dca7b9f5ae',
     'credit_unsizing_and_downcast_keep_the_credit': 'ad9a3ce495e06eebf2eefb9353bf9e0967645654fa95ed4426318b55d9c436cd',
 }

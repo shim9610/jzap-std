@@ -820,6 +820,29 @@ class ReplayTests(unittest.TestCase):
         result = hr.evaluate(ROOT, rows=rows, rcpt=rcpt, limited={})
         self.assertTrue(all(r['would_move'] for r in result['rows']), result['rows'])
 
+    def test_hash_trust_row_binds_only_get_disjoint_unchecked_mut(self):
+        # Owner decision 5957efd: a hash-only trust-row check, item public-unsafe-caller; the
+        # credit trust-row table and TRUST_DOCS are unchanged and do not hold this row.
+        import charge_closure as cc
+        import hash_trust_row as htr
+        import premise_status as ps
+        self.assertNotIn(htr.KEY, ps.TRUST_BOUNDARY_ROWS)
+        self.assertNotIn((htr.FILE, htr.KEY[2]), cc.TRUST_DOCS)
+        self.assertIn(htr.ITEM, ps.TRUST_BOUNDARY_ITEMS)
+        self.assertTrue(htr.check(ROOT))
+        result, tokens = htr.run(ROOT)
+        self.assertEqual(tokens, {htr.TOKEN})
+        self.assertTrue(all(c['refused'] for c in result['controls']), result['controls'])
+        self.assertEqual({c['control'] for c in result['controls']},
+                         {'library-call', 'safety-without-sentence', 'body-changed', 'applied-to-other-function',
+                          'applied-to-other-file', 'applied-to-other-contract'})
+        site = dict(file=htr.FILE, context='HashMap < K , V , S , P >', function='get_disjoint_unchecked_mut')
+        c = 'hash_physical_duplicates'
+        self.assertEqual(ps.disposition(c, {c, htr.TOKEN}, {}, site), ps.TRUSTED)
+        self.assertEqual(ps.disposition(c, {c}, {}, site), ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.disposition(c, {c, htr.TOKEN}, {}, dict(site, function='try_get_disjoint_mut')),
+                         ps.STATED_NOT_PROVED)
+
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
         # must not change the selection or count of the four scratch model harnesses.

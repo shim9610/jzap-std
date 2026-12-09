@@ -934,6 +934,14 @@ def hash_basis(contract, site, verified):
     return hash_rowcheck.basis(contract, site, verified)
 
 
+# Issue #16 unit 5, owner decision 5957efd (option 1): a hash-only trust-row check for
+# HashMap::get_disjoint_unchecked_mut (scripts/hash_trust_row.py). Separate from
+# TRUST_BOUNDARY_ROWS / check_trusted_rows, which keep their meaning; item public-unsafe-caller.
+def hash_trust_row(contract, site, verified):
+    import hash_trust_row
+    return hash_trust_row.basis(contract, site, verified)
+
+
 TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
 
 
@@ -1530,6 +1538,8 @@ def disposition(contract, verified, closure=None, site=None):
     if basis == RELAXED:
         return RELAXED
     if basis is None and trust_row(contract, site, verified):
+        return TRUSTED
+    if basis is None and hash_trust_row(contract, site, verified):
         return TRUSTED
     if basis is None and kani_trust_row(contract, site, verified):
         return INSTANTIATED_TRUST

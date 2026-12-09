@@ -13876,3 +13876,37 @@ Recorded as follows:
 - **Rows.** None moves until the per-row checker and these controls are in
   place and the coordinator has verified them. A row that also needs a model
   theorem, caller coverage or a local step still waits for that.
+
+#### Coordinator decision under the owner's rule A: same-named fields of other structs in the B-tree writer scan (2026-12-09)
+
+The writer scan for option (a) matches 33 `BTreeMap` word stores, which are
+the writer set of item 5. It also matches 5 stores to fields of other structs
+that share a name:
+
+- `InsertPlan.root` at `btree_map.rs:510`;
+- `Node.len` in `set_len` at `node.rs:87`;
+- the view cursors' own `height` at `view.rs:265`, `view/bplus.rs:245` and
+  `view/bplus/partial.rs:1244`.
+
+The unit proposed three options: (i) a mechanical classification; (ii)
+narrowing the scanned files, which is unsound; (iii) leaving the sites
+uncovered, in which case the owner never closes.
+
+Option (i) adds no new kind of trust. It is a scanner classification that
+grants nothing, and it sits inside the owner's option (a). Under rule A ("act
+first, then report") the coordinator applied it and reported it to the
+owner:
+
+- **`not-owner-word`.**
+  - For `self.w`, the enclosing impl's self type `S` is not `BTreeMap`, and
+    `S`'s own struct definition has the field `w`, so no auto-deref reaches
+    `BTreeMap`.
+  - For `node.rs:87`, the whole body and the signature of `set_len` are
+    pinned (`node: Link<K, V>`).
+  - The classification grants no basis to any row.
+- **`plan.root`.** It is a `model-theorem` site of `plan_insert` and
+  `commit_insert`, because the value becomes the map root.
+- **Controls.** Each of these must be refused:
+  - a `BTreeMap` word store added inside such an impl;
+  - a changed pinned body or signature;
+  - a struct definition that loses the field.

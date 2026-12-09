@@ -11629,3 +11629,49 @@ approved).
    - A row that is not covered stays stated and is reported.
    - The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
      twice) are not in this decision: the Arc counter rows stay stated.
+
+#### Owner decision of 2026-12-09: the B-tree rule text (second version)
+
+The owner's answer, in the owner's words: "이름은 알아서 적당히 정해야할 사항
+5개는 권장대로 하면 될거같믄데" (choose suitable names; the five items as
+recommended). Recorded as follows, against the second draft version on
+`claude/i16-btree` at `80aa26b`:
+
+- **Names.** The draft names are kept. `local-induction@projection` is for
+  rows whose kernels are all covered exhaustively by Kani.
+  `model-projection@sampled-kani` is for rows whose function calls an
+  internal-children merge or steal. Neither name is merged into the other or
+  into any existing basis.
+- **Item 1 (conditions).** As drafted: condition 1 admits the pinned
+  exhaustive case split with its missing-case control, and every harness has
+  at least one satisfied cover. Condition 8 (samples) holds for
+  `model-projection@sampled-kani` only, and samples never count toward
+  condition 1. Condition 3 also pins the case predicate.
+- **Item 2 (completion).** Rows of both bases are reported under their own
+  names and counts and do not block completion. In the certificate summary,
+  each `model-projection@sampled-kani` row is flagged "sampled" and printed
+  with the campaign status (`not run`, `partial n of 3,388`, or
+  `complete on <digest>`). The campaign itself runs only on a separate
+  explicit owner go-ahead.
+- **Item 3 (instantiation).** `K = V = ()` suffices for these rows. The
+  existing `u8` kernel harnesses cover the moves of sized pairs. The
+  instantiation is printed with each row.
+- **Item 4 (level loops).** Each level loop is covered by three parts, each
+  listed with the row: the kernels its body calls, the existing Verus
+  maintained caller of one iteration with its whole-body pin, and the
+  caller's premises at every iteration as a model theorem. The loop body is
+  on the projection side.
+- **Item 5 (map words).** An owner closure of `BTreeMap` over `root`,
+  `height` and `len`, built in the existing closure mechanism.
+- **Item 7 (distinct children).** "The children `0..=count` of an internal
+  node are pairwise distinct" joins the node-local condition. It is an
+  executable predicate in the statement file, asserted by every harness, with
+  no product change.
+
+Still required before any row moves, as the draft states:
+- the mapping of each of the 221 rows to its kernels, maintained callers and
+  model theorem;
+- items 5 and 7 built and verified;
+- the checker extended to grant the basis per row, with its controls.
+
+No row has moved.

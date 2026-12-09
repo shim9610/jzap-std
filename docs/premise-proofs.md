@@ -12611,3 +12611,21 @@ head just before the contract:
 The check meets the condition as corrected. Earlier coordinator byte checks
 used only the five-executable wrapper. They covered changes outside the
 B-tree code only, and that is what they are cited for.
+
+#### Coordinator verification of the hash trial merge (claude/i16-hash `691564a`, merged as `4e7942c`)
+
+Runs on the merged tree, one at a time. A container restart interrupted the
+first attempt; its partial logs were discarded, and the runs below were
+started again from the beginning.
+
+| Check | Result |
+| --- | --- |
+| `scripts/hash_slot_trial.py --controls` | pass. The three trial harnesses verify: `set_control` in 22 s, `insert_at` in 12 s, `erase` in 31 s; peak RSS at most 641 MiB. Every reachability cover is satisfied, including tables of at least 2^40 buckets and tables smaller than one group. 5 of 5 product-defect controls are detected with a failed check |
+| `scripts/verify_hash_map.py --kani --mutations` | **fail (exit 1)**. Kani verified all 10 harnesses, with 0 failures. The script asserts "7 successfully verified harnesses", and its harness filter now also matches the 3 trial harnesses. The run stopped there, before its mutation controls. The unit has been asked to fix the expected set without weakening the check and to rerun |
+| `scripts/verify_hash_map.py --mutations` (without `--kani`) | pass, `complete=False` because Kani was not part of this run. Verus composition and 59 controls detected, among them `paired_table_offset_changed`, `paired_table_layout_changed` and `paired_table_dangling_live` |
+| `scripts/test_verify.py` | 118 tests OK |
+| machine-code identity (five-executable wrapper; the change is a `cfg(kani)` module only) | same in every profile, 0 different |
+
+The trial moves no row. Not run on the merged tree: `source_certificate.py`,
+Miri, the link profiles, and the Kani mutation controls of
+`verify_hash_map.py` (pending the fix above).

@@ -12641,3 +12641,15 @@ harnesses run only through `hash_slot_trial.py`.
 --kani --mutations`: exit 0 in 1175 s, `complete=True`. Kani ran 7/7
 harnesses with 0 failures. The summary lists 61 controls, each asserted
 detected by the script; they include the three pairing controls.
+
+#### Coordinator verification of the hash harness-list fix (claude/i16-hash `3c8b66d`, merged as `fc0b5e3`)
+
+The fix passes the seven names of `HARNESSES` to Kani with `--exact`. The
+assertion "Complete - 7 successfully verified harnesses, 0 failures, 7 total."
+is unchanged, so a missing or extra harness still fails. The coordinator read
+the diff: it changes only the harness selection, and no check is removed.
+
+`scripts/verify_hash_map.py --kani --mutations` on the merged tree: exit 0,
+`complete=True`, status `pass`, 61 controls detected (the three
+`paired_table` controls among them). This completes the verification left
+open in the previous subsection. The trial moves no row.

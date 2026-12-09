@@ -615,6 +615,17 @@ class ReplayTests(unittest.TestCase):
         self.assertFalse(swm.may_drop('&T'))
         self.assertFalse(swm.may_drop('core::ptr::NonNull<T>'))
         self.assertFalse(swm.may_drop('budget::Budget<\'_>'))
+        # Copy types by full path (coordinator review of a324865): a crate type
+        # named like a Copy one in another module may own.
+        self.assertFalse(swm.may_drop('collections::btree_map::iter::Cursor<K, V>'))
+        self.assertTrue(swm.may_drop('vec::Cursor'))
+        self.assertTrue(swm.may_drop('Budget'))
+        # A no-drop wrapper of an owning type carries ownership bits.
+        self.assertFalse(swm.may_drop('core::mem::MaybeUninit<T>'))
+        self.assertTrue(swm.latent('core::mem::MaybeUninit<T>'))
+        self.assertTrue(swm.latent('core::mem::ManuallyDrop<(K, V)>'))
+        self.assertFalse(swm.latent('core::mem::MaybeUninit<usize>'))
+        self.assertFalse(swm.latent('&T'))
         self.assertEqual(swm.TARGETS[0], swm.HOST)
         self.assertTrue({'aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc',
                          'aarch64-apple-darwin'} <= set(swm.TARGETS))

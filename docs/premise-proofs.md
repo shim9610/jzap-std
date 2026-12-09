@@ -12032,3 +12032,34 @@ Rows moved: none yet in a certificate run. The eight rows move from
 `premise-stated-not-proved` to `auto-trait-shadow` when
 `source_certificate.py` runs with the closures checked. That run was not done
 here; the coordinator verifies it on merge.
+
+#### Auto-trait rows: the coordinator's review of `a324865` (2026-12-09)
+
+The coordinator's review of `scripts/shared_writes_mir.py` (by reading, not
+by running) named two gaps in condition 2. Three controls were added for them
+before any certificate run. Run on the code as it was, two were missed and one
+was detected only as an unresolved call, not through condition 2:
+
+| Control | Defect | Before the fix | After the fix |
+| --- | --- | --- | --- |
+| `vec-maybeuninit-assume-init` | read as `MaybeUninit<T>`, `assume_init()`, dropped | detected only as unresolved `assume_init` | detected (consumes a read-out value) |
+| `vec-manuallydrop-into-inner` | read as `ManuallyDrop<T>`, `into_inner()`, dropped | missed | detected |
+| `vec-copy-name-collision` | a non-`Copy` `vec::Cursor` (with `Drop`) named like the `Copy` `btree_map::iter::Cursor`, read and dropped | missed | detected |
+
+Fixes, with nothing else weakened:
+
+1. A value is also read out when a `move` or `copy` of a read-out value, or a
+   call given a read-out value by value, produces it. This covers
+   `assume_init`, `into_inner`, casts, fields and aggregates. It applies only
+   when the source operand carries ownership bits (`latent`): a type that may
+   own a resource, or a `MaybeUninit`, `ManuallyDrop`, `Option`, tuple or
+   array of one. Propagation from every value was tried first and flagged
+   results of calls on references and `Copy` values (for example the `Result`
+   of `try_clone_into_in` called with a read-out `&T`), so it was narrowed to
+   ownership-carrying sources.
+2. The type of a consumed operand is the outermost projection's type
+   (`((_4.1: ManuallyDrop<T>).0: T)` is a `T`).
+3. `Copy` types are matched by full MIR path, formed from the file's module
+   path (`src/a/b.rs` and `src/a/b/mod.rs` give `a::b`). The hand list of bare
+   names is removed. A type in an inline module is not listed, so it counts as
+   owning.

@@ -224,19 +224,29 @@ def witness_guards(f):
 NO_DROP_HEADS = ('core::ptr::NonNull', 'core::num::NonZero', 'core::mem::MaybeUninit', 'core::mem::ManuallyDrop',
                  'core::marker::PhantomData', 'core::alloc::Layout', 'core::alloc::layout::Layout',
                  'core::sync::atomic::Ordering', 'core::cmp::Ordering')
-NO_DROP_CRATE = {'Checked', 'Capacity', 'Span', 'Count'}
+def module_path(src, root=ROOT):
+    """`src/a/b.rs` and `src/a/b/mod.rs` -> `a::b`; `src/lib.rs` -> ``."""
+    parts = list(Path(src).relative_to(Path(root) / 'src').with_suffix('').parts)
+    if parts and parts[-1] in ('mod', 'lib'):
+        parts = parts[:-1]
+    return '::'.join(parts)
 
 
 def copy_types(root=ROOT):
-    """Crate types that are `Copy` (derived or implemented): no drop glue."""
+    """Full MIR paths of crate types that are `Copy` (derived or implemented) at
+    the top level of their file's module. A type of an inline module, or one
+    whose path cannot be formed this way, is not listed (it counts as owning)."""
     out = set()
     for src in (Path(root) / 'src').rglob('*.rs'):
         text = src.read_text()
+        module = module_path(src, root)
+        names = set()
         for m in re.finditer(r'#\[derive\(([^)]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))? )?(?:struct|enum) (\w+)', text):
             if re.search(r'\bCopy\b', m.group(1)):
-                out.add(m.group(2))
+                names.add(m.group(2))
         for m in re.finditer(r'impl(?:<[^>]*>)? (?:core::marker::)?Copy for (\w+)', text):
-            out.add(m.group(1))
+            names.add(m.group(1))
+        out |= {(module + '::' + n) if module else n for n in names}
     return out
 
 
@@ -261,9 +271,26 @@ def may_drop(t):
     if m:
         return may_drop(m.group(1))
     head = re.match(r'^((?:\w+::)*(\w+))', t)
-    if head and (head.group(2) in NO_DROP_CRATE or head.group(2) in COPY_TYPES):
+    if head and head.group(1) in COPY_TYPES:
         return False
     return True
+
+
+def latent(t):
+    """`t` carries ownership bits: it may own a resource, or it is a
+    `MaybeUninit`/`ManuallyDrop` (or a tuple, array or `Option`) of such a type,
+    which can be unwrapped into an owning value."""
+    t = t.strip()
+    m = re.match(r'^core::mem::(?:maybe_uninit::)?(?:MaybeUninit|ManuallyDrop)<(.*)>$', t) or \
+        re.match(r'^core::mem::(?:manually_drop::)?ManuallyDrop<(.*)>$', t) or re.match(r'^core::option::Option<(.*)>$', t)
+    if m:
+        return latent(m.group(1))
+    if t.startswith('(') and t.endswith(')'):
+        return any(latent(x) for x in split_top(t[1:-1]))
+    m = re.match(r'^\[(.*?)(; .*)?\]$', t)
+    if m:
+        return latent(m.group(1))
+    return may_drop(t)
 
 
 # Condition 1 of the owner's acceptance (2026-12-09): the host target and at
@@ -698,6 +725,43 @@ class Checker:
                 m = re.fullmatch(r'(?:copy|move) _(\d+)(?: as .*)?', rhs.strip())
                 if kind == 'assign' and d and m and int(m.group(1)) in target:
                     target.setdefault(int(d.group(1)), target[int(m.group(1))])
+        def operands(text):
+            """(local, type) of each `move`/`copy` operand: the type of the
+            outermost projection (`((_4.1: ManuallyDrop<T>).0: T)` is a `T`),
+            else the local's own type."""
+            for m in re.finditer(r'(?:move|copy) ', text):
+                i = m.end()
+                if text.startswith('_', i):
+                    l = re.match(r'_(\d+)\b', text[i:])
+                    if l:
+                        yield int(l.group(1)), f.types.get(int(l.group(1)), '')
+                    continue
+                if not text.startswith('(', i):
+                    continue
+                depth, j = 0, i
+                while j < len(text):
+                    if text[j] in '(<[':
+                        depth += 1
+                    elif text[j] in ')>]' and not (text[j] == '>' and text[j - 1] == '-'):
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    j += 1
+                token = text[i:j + 1]
+                l = re.search(r'_(\d+)\b', token)
+                if not l:
+                    continue
+                inner, depth, cut = token[1:-1], 0, None
+                for k, ch in enumerate(inner):
+                    if ch in '(<[':
+                        depth += 1
+                    elif ch in ')>]' and not (ch == '>' and k and inner[k - 1] == '-'):
+                        depth -= 1
+                    elif depth == 0 and inner.startswith(': ', k):
+                        cut = k
+                t = inner[cut + 2:] if cut is not None else f.types.get(int(l.group(1)), '')
+                yield int(l.group(1)), t
+
         origin = {}  # read-out local -> block of its read
         for (dest, callee, args), bb in zip(f.calls, f.call_bb):
             path = strip_generics(callee)
@@ -729,8 +793,26 @@ class Checker:
                     out[b] = 'copy of a dereference'
                     origin[b] = bb
                     changed = True
-                elif any(int(x) in out for x in re.findall(r'copy \(*_(\d+)\b', r)):
-                    out[b] = 'copy of a read-out value'
+                elif any(x in out and latent(t) for x, t in operands(r)):
+                    # A value made from a read-out value that carries
+                    # ownership bits (a move, a copy, a field, a cast or an
+                    # aggregate of it) is read out too.
+                    src = next(x for x, t in operands(r) if x in out and latent(t))
+                    out[b] = 'derived from ' + out[src]
+                    origin[b] = origin.get(src, bb)
+                    changed = True
+            # The result of a call given a read-out value by value (for
+            # example `MaybeUninit::assume_init`, `ManuallyDrop::into_inner`,
+            # `transmute`) is read out too.
+            for (dest, callee, args), bb in zip(f.calls, f.call_bb):
+                b = base(dest)
+                if b is None or b in out:
+                    continue
+                srcs = [x for a in args for x, t in operands(a.strip()) if x in out and latent(t)
+                        and re.match(r'^(?:copy|move) ', a.strip())]
+                if srcs:
+                    out[b] = 'result of %s on %s' % (strip_generics(callee), out[srcs[0]])
+                    origin[b] = origin.get(srcs[0], bb)
                     changed = True
         if not out:
             return []
@@ -757,11 +839,9 @@ class Checker:
         def consumed(text, where, bb=None, callee=None, args=None):
             # Optimized MIR prints a value's last use as `copy _x` too; a
             # `copy` of a value that may own a resource is that move.
-            for m in re.finditer(r'(?:move|copy) (\(*_(\d+)\b[^,)]*\)*(?:: ([^)]*)\))?)', text):
-                x = int(m.group(2))
+            for x, t in operands(text):
                 if x not in out:
                     continue
-                t = m.group(3) if m.group(3) else f.types.get(x, '')
                 if may_drop(t):
                     index = None
                     if args is not None:
@@ -1094,6 +1174,20 @@ CONTROLS = [
     ('deque-read-scope-drop', 'deque::VecDeque', 'src/deque.rs',
      '    pub fn is_empty(&self) -> bool {\n        self.len() == 0',
      '    pub fn is_empty(&self) -> bool {\n        let _x = unsafe { core::ptr::read(self.ptr.as_ptr()) };\n        self.len() == 0'),
+    # Coordinator review of a324865: a value read through a no-drop wrapper
+    # and unwrapped, and a non-Copy crate type named like a Copy one.
+    ('vec-maybeuninit-assume-init', 'vec::Vec', 'src/vec.rs',
+     '    pub fn len(&self) -> usize {\n        self.len.get()',
+     '    pub fn len(&self) -> usize {\n        let x = unsafe { self.ptr.as_ptr().cast::<core::mem::MaybeUninit<T>>().read().assume_init() };\n'
+     '        core::mem::drop(x);\n        self.len.get()'),
+    ('vec-manuallydrop-into-inner', 'vec::Vec', 'src/vec.rs',
+     '    pub fn len(&self) -> usize {\n        self.len.get()',
+     '    pub fn len(&self) -> usize {\n        let x = core::mem::ManuallyDrop::into_inner(unsafe { self.ptr.as_ptr().cast::<core::mem::ManuallyDrop<T>>().read() });\n'
+     '        core::mem::drop(x);\n        self.len.get()'),
+    ('vec-copy-name-collision', 'vec::Vec', 'src/vec.rs',
+     '    pub fn len(&self) -> usize {\n        self.len.get()',
+     '    pub fn len(&self) -> usize {\n        let x = unsafe { self.ptr.as_ptr().cast::<Cursor>().read() };\n'
+     '        core::mem::drop(x);\n        self.len.get()'),
     # The copy-witness exemption does not extend: the same read and write
     # into exclusive storage without the witness guard, and a drop of the
     # value read inside the guard.
@@ -1108,6 +1202,8 @@ CONTROLS = [
 ]
 # Helper functions appended to a file for the helper controls.
 HELPERS = {
+    'vec-copy-name-collision': ('src/vec.rs',
+                                '\npub(crate) struct Cursor(u8);\nimpl Drop for Cursor {\n    fn drop(&mut self) {\n        self.0 = 0;\n    }\n}\n'),
     'hash-helper-write': ('src/collections/hash_map.rs',
                           '\nfn poke(p: core::ptr::NonNull<u8>) {\n    unsafe { p.as_ptr().write(0) }\n}\n'),
     'deque-helper-drop': ('src/deque.rs',

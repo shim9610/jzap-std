@@ -13910,3 +13910,41 @@ owner:
   - a `BTreeMap` word store added inside such an impl;
   - a changed pinned body or signature;
   - a struct definition that loses the field.
+
+#### Owner decision of 2026-12-09: the hash table proceeds in the local-plus-model direction
+
+The coordinator verified the trial result: three single-slot harnesses with
+`mask` free up to `k <= 46`, 5 of 5 product controls detected, and the storage
+pairing I3 with 3 controls detected. The owner was asked whether to proceed.
+The owner's answer, in the owner's words: "진행" (proceed).
+
+The work, under the existing approvals and with no product change:
+
+1. **Iterator retire step.** Add a `cfg(kani)` child proof module inside
+   `src/collections/hash_map/iter.rs` (precedent: the deque `guard_proofs`
+   module, decision `711ab1c`). It proves that the per-slot retire step of
+   `IntoIter` and `Drain` changes `len` and the slot byte together. A rule F
+   machine-code identity check must pass, with the hash-map executables
+   included (if no existing executable contains `HashMap` code, the unit
+   reports that and proposes one).
+2. **Loop model.** A Verus model of the control array at every size for the
+   loops listed in the trial (`find`, `find_insert`, `vacant`, `rehash`,
+   `Clear::run`, `Scan`, `ExtractIf`, `try_retain`, `resize`, `try_clone`,
+   `try_clone_in`, `try_clone_copy`). Part (1) is its one-slot update. The
+   model runs with `--no-cheating` and no `assume` or `external_body`.
+3. **Projection.** Pin the whole bodies of the product loops and list each
+   one with its model function. This is a reviewed projection and is not a
+   solver proof.
+4. **Pairing at the writers.** Establish I3 at every writer of `ctrl`.
+5. **Draft basis and controls.** Draft a basis name that says what the rows
+   rely on: actual-Rust Kani with `mask` up to `2^46`, the Verus model, and
+   the reviewed projection. Add controls in the manner of the B-tree bases:
+   - product mutations detected by Kani;
+   - model weakenings refused by Verus;
+   - text defects refused by the checker.
+
+The trial's limit, tables of `2^47` or more buckets, is printed with every
+row. Rows that rely on the projection block completion under decision 1 of
+the fourth set of 2026-11-30. Whether they get a temporary exception like the
+B-tree bases is asked when the work is ready. No row moves until the owner
+confirms the basis text and the coordinator has verified the work.

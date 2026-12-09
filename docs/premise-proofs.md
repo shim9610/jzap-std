@@ -11705,3 +11705,20 @@ Conditions:
 
 Questions 1 (fixed bucket counts) and 6 (the every-word shape closure) are
 still open.
+
+#### Correction: item 2 of the B-tree rule text is under owner re-review (2026-12-09)
+
+The coordinator put item 2 to the owner as the session's proposal ("rows of
+both bases do not block completion, as with the other named bases"). That
+framing omitted a recorded owner decision: the fourth set of 2026-11-30,
+decision 1. It says that a row which relies on anything built here that is
+not proved (such as a projection) blocks completion, and that there is no
+separate non-blocking class for it. Both B-tree bases rely on a reviewed
+projection (condition 4), and `model-projection@sampled-kani` also relies on
+samples.
+
+Until the owner decides again with this fact stated:
+- item 2 of the subsection above has no effect;
+- the rows of both bases block completion;
+- the certificate implements no non-blocking effect for them.
+The names and items 1, 3, 4, 5 and 7 stand.

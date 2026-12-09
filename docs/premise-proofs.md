@@ -11722,3 +11722,32 @@ Until the owner decides again with this fact stated:
 - the rows of both bases block completion;
 - the certificate implements no non-blocking effect for them.
 The names and items 1, 3, 4, 5 and 7 stand.
+
+#### Owner decision of 2026-12-09: B-tree item 2, a temporary non-blocking exception
+
+The owner was told the omitted fact: the fourth set of 2026-11-30, decision 1,
+makes a row that relies on an unproved projection block completion. The
+owner's answer, in the owner's words: "비트리는 일단 안막고 투영으로 유지해봐
+추후엔 막겠지만 지금 내쪽 리뷰가 한계점임 다른거 부터 잘 보는게 맞아보임"
+(for now, don't block the B-tree rows and keep them on the projection; they
+will block later, but my review is at its limit right now, and it seems right
+to look at the other units properly first).
+
+Recorded as follows:
+
+- **Scope.** Rows of `local-induction@projection` and
+  `model-projection@sampled-kani` do not block completion for now. This is a
+  temporary exception to decision 1 of the fourth set, for these two B-tree
+  bases only. Decision 1 stands for every other basis.
+- **Certificate labels.** The certificate prints every such row with
+  "temporary non-blocking exception (owner, 2026-12-09); relies on a reviewed
+  projection". A `model-projection@sampled-kani` row also gets "sampled" and
+  the campaign status.
+- **Summary.** The certificate summary prints the number of rows under the
+  exception separately. They are not folded into any proved count.
+- **End of the exception.** The owner has said these rows will block
+  completion later. The exception ends when the owner says so, and the
+  coordinator raises it again when the other units are settled.
+
+This supersedes the correction subsection above. Item 2 now has the effect
+stated here.

@@ -13679,3 +13679,59 @@ the statement. Not built.
 of each of the 221 rows to its kernels, maintained callers and model theorem
 (not built), items 5 and 7 built and verified, and the checker extended to
 grant the basis per row with its controls.
+
+#### Item 7 built and verified, and the 221-row mapping (2026-12-09)
+
+**Item 7.** The node-local condition `spec_node_ok` and its executable
+predicate `node_ok` now also require that the children `0..=count` of an
+internal node are pairwise distinct (`spec_kids_distinct` / `kids_distinct`,
+a nested loop with invariants, `ensures out == spec_kids_distinct(n)`). Every
+local harness asserts the condition on its snapshots, so the Kani steps now
+check distinctness after split, insert, root link, merge and the steals of
+leaves. The refinement lemmas `merge_refines`, `steal_left_refines` and
+`steal_right_refines` take only the statement plus the abstraction of the two
+children; the frame of the other children follows from the distinct children
+of the parent. The earlier extra hypothesis on the old parent was redundant
+and is removed. No product file changed in this step.
+
+Kani has no mutation control that removes distinctness alone: a linked child
+(parent pointer and index equal to its slot) is already distinct from the
+other linked children, so a kernel that duplicated a child would also break
+the link check. The two Verus controls below show that the predicate and the
+model use distinctness.
+
+**Runs (2026-12-09, tree at `8dacad0`, one heavy job at a time, nothing else
+running).** The pinned texts computed on the tree equal the pins the checker
+holds (`scripts/btree_local.py --pins`).
+
+| Check | Result |
+|---|---|
+| `btree_local.py --kani --verus --controls` | pass, complete |
+| Kani local steps (split, insert, root link, merge of leaves, steal left and right of leaves) | 6 of 6 pass, every cover satisfied (2/2, 2/2, 1/1, 3/3, 2/2, 2/2); 37 to 184 s each |
+| Verus model with `--no-cheating` | 45 verified, 0 errors, 21 s |
+| Text controls | 9 of 9 refused |
+| Kani mutation controls (part A) | 7 of 7 detected |
+| Verus controls (parts B and C) | 11 of 11 detected, including `predicate-ignores-distinct-children` (1 error) and `node-condition-without-distinct-children` (4 errors) |
+| `btree_local.py --samples` | `edges` contract proof pass (57 s); 7 of 7 internal-children samples pass with at least one satisfied cover; 425 to 836 s each |
+| `bash scripts/verify.sh` (quick) | pass (runner, format, tests, clippy-all, clippy-core) |
+
+The memory figures in the receipts are the running maximum over all child
+processes so far (`ru_maxrss` of children), not the peak of each run; the
+largest is 11.8 GB, reached by the merge samples. The samples summary reports
+`complete: false` because the internal-children forms stay open as before:
+the samples are samples, and the 3,388-case campaign is prepared and not run.
+Both summaries report `basis: none`, because no row is granted a basis yet.
+
+**The 221-row mapping** (`scripts/btree_rowmap.py`, 53 contracts, every row
+mapped, no gaps):
+
+| Status | Rows | What a row still needs |
+|---|---:|---|
+| candidate | 4 | the confirmed rule text and the per-row checker (`btree_actual_insert` 2, `btree_actual_split` 2) |
+| needs-map-word | 121 | item 5: the map words `height` and `len` (owner decision pending) |
+| needs-model | 62 | a model theorem for the operation the row states |
+| needs-callers | 30 | the maintained callers mapped to a harness or theorem |
+| needs-local-step | 4 | a Kani local step on the kernel the row names |
+
+No row has moved. Item 5 waits for the owner; no row is moved until then,
+including the tree-only candidates.

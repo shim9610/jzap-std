@@ -29,7 +29,7 @@ pub open spec fn mirror(i: int, buckets: int) -> int {
 
 /// Bucket counts of a live table: a power of two of at least four.
 pub open spec fn shape(buckets: int) -> bool {
-    buckets == 4 || buckets == 8 || (buckets >= 16 && buckets % 16 == 0 && buckets <= 0x4000_0000_0000_0000)
+    (buckets == 4 || buckets == 8 || (buckets >= 16 && buckets % 16 == 0)) && buckets <= usize::MAX / 2
 }
 
 pub open spec fn count(c: Seq<u8>, n: int, f: spec_fn(u8) -> bool) -> nat
@@ -332,6 +332,184 @@ proof fn pc_nonzero(bits: u16, n: int)
     decreases n,
 {
     if !lane(bits, n - 1) { pc_nonzero(bits, n - 1); }
+}
+
+// ---- Scan (`iter::Scan`): `fill_group`, `take_cached`, `next`,
+// `fold_indices`. A scan visits each full slot once, in increasing order.
+
+/// The scanned bytes end at the buckets, or at the end of the first group of
+/// a table smaller than a group (its padding is EMPTY).
+pub open spec fn upper(buckets: int) -> int { if buckets < 16 { 16 } else { buckets } }
+
+proof fn padding_not_full(c: Seq<u8>, buckets: int, n: int)
+    requires layout(c, buckets), buckets < 16, buckets <= n <= 16,
+    ensures count(c, n, is_full()) == count(c, buckets, is_full()),
+    decreases n,
+{
+    if n > buckets {
+        padding_not_full(c, buckets, n - 1);
+        assert(c[n - 1] == EMPTY);
+    }
+}
+proof fn count_mono(c: Seq<u8>, a: int, b: int, f: spec_fn(u8) -> bool)
+    requires 0 <= a <= b <= c.len(),
+    ensures count(c, a, f) <= count(c, b, f),
+    decreases b - a,
+{
+    if b > a { count_mono(c, a, b - 1, f); }
+}
+
+pub struct ScanState { pub group: usize, pub bits: u16, pub remaining: usize }
+
+/// The scanner frontier: the cached lanes are full slots below the buckets
+/// at or after `lo`; later groups start at or after `lo`; `remaining` counts
+/// the cached lanes and the full slots of the later groups.
+pub open spec fn frontier(c: Seq<u8>, buckets: int, s: ScanState, lo: int) -> bool {
+    s.group as int % 16 == 0 && s.group <= upper(buckets) && s.group >= lo
+        && (s.group == 0 ==> s.bits == 0)
+        && (forall|j: int| 0 <= j < 16 && #[trigger] lane(s.bits, j) ==>
+                full(c[s.group - 16 + j]) && lo <= s.group - 16 + j < buckets)
+        && s.remaining == pc(s.bits, 16) + count(c, upper(buckets), is_full()) - count(c, s.group as int, is_full())
+}
+
+/// `Scan::new`: group 0, no cached lanes, `remaining = len`.
+pub proof fn scan_new(c: Seq<u8>, buckets: int, len: int)
+    requires layout(c, buckets), len == count(c, buckets, is_full()),
+    ensures frontier(c, buckets, ScanState { group: 0, bits: 0, remaining: len as usize }, 0),
+{
+    if buckets < 16 { padding_not_full(c, buckets, 16); }
+    let z = 0u16;
+    assert forall|k: int| 0 <= k < 16 implies !lane(z, k) by { lane_zero_bv(k as u16); }
+    pc_zero(z, 16);
+    count_bound(c, buckets, is_full());
+    assert(count(c, buckets, is_full()) <= buckets);
+    assert(buckets <= usize::MAX / 2);
+    assert(0 <= len <= usize::MAX);
+}
+
+/// `Scan::fill_group` with `remaining > 0`: it finds cached lanes (the
+/// `remaining = 0; return false` branch is unreachable).
+fn fill_group(c: &Vec<u8>, buckets: usize, s: &mut ScanState, Ghost(lo): Ghost<int>) -> (found: bool)
+    requires layout(c@, buckets as int), frontier(c@, buckets as int, *old(s), lo), old(s).remaining > 0,
+    ensures found, frontier(c@, buckets as int, *final(s), lo), final(s).bits != 0, final(s).remaining == old(s).remaining,
+{
+    let mask = buckets - 1;
+    while s.bits == 0
+        invariant layout(c@, buckets as int), frontier(c@, buckets as int, *s, lo), s.remaining == old(s).remaining,
+            s.remaining > 0, mask == buckets - 1,
+        decreases upper(buckets as int) - s.group,
+    {
+        proof {
+            assert forall|k: int| 0 <= k < 16 implies !lane(s.bits, k) by { lane_zero_bv(k as u16); }
+            pc_zero(s.bits, 16);
+        }
+        if s.group > mask {
+            proof {
+                if buckets < 16 { padding_not_full(c@, buckets as int, 16); }
+                assert(s.group as int == upper(buckets as int));
+                assert(false);
+            }
+            s.remaining = 0;
+            return false;
+        }
+        let g = s.group;
+        proof {
+            if buckets < 16 { assert(g == 0); } else { assert(g + 16 <= buckets); }
+        }
+        let bits = read_group(c, g, Ghost(is_full()), 0, true);
+        proof {
+            pc_counts(bits, c@, g as int, 16, is_full());
+            if buckets < 16 { padding_not_full(c@, buckets as int, 16); }
+            assert forall|j: int| 0 <= j < 16 && #[trigger] lane(bits, j) implies
+                full(c@[g + j]) && lo <= g + j < buckets by {
+                if buckets < 16 && g + j >= buckets { assert(c@[g + j] == EMPTY); }
+            }
+        }
+        s.bits = bits;
+        s.group = g + 16;
+    }
+    true
+}
+
+/// `Scan::take_cached`: the lowest cached lane, cleared.
+fn take_cached(c: &Vec<u8>, buckets: usize, s: &mut ScanState, Ghost(lo): Ghost<int>) -> (i: usize)
+    requires layout(c@, buckets as int), frontier(c@, buckets as int, *old(s), lo), old(s).bits != 0,
+    ensures lo <= i < buckets, full(c@[i as int]), frontier(c@, buckets as int, *final(s), i + 1),
+        final(s).remaining == old(s).remaining - 1, final(s).group == old(s).group,
+{
+    let r = first(s.bits);
+    let i = s.group - 16 + r as usize;
+    let out = clear(s.bits, r);
+    proof {
+        pc_clear(s.bits, out, r as int, 16);
+        count_mono(c@, s.group as int, upper(buckets as int), is_full());
+    }
+    s.bits = out;
+    s.remaining = s.remaining - 1;
+    i
+}
+
+/// `Scan::next`.
+fn scan_next(c: &Vec<u8>, buckets: usize, s: &mut ScanState, Ghost(lo): Ghost<int>) -> (r: Option<usize>)
+    requires layout(c@, buckets as int), frontier(c@, buckets as int, *old(s), lo),
+    ensures match r {
+        Some(i) => lo <= i < buckets && full(c@[i as int]) && frontier(c@, buckets as int, *final(s), i + 1)
+            && final(s).remaining == old(s).remaining - 1,
+        None => old(s).remaining == 0 && *final(s) == *old(s),
+    },
+{
+    if s.remaining == 0 {
+        return None;
+    }
+    if !fill_group(c, buckets, s, Ghost(lo)) {
+        return None;
+    }
+    Some(take_cached(c, buckets, s, Ghost(lo)))
+}
+
+pub open spec fn increasing(v: Seq<int>) -> bool {
+    forall|a: int, b: int| 0 <= a < b < v.len() ==> v[a] < v[b]
+}
+
+/// `Scan::fold_indices`: the callback sees exactly `remaining` slots, each
+/// full, below the buckets, in strictly increasing order.
+fn fold_indices(c: &Vec<u8>, buckets: usize, s: &mut ScanState) -> (visits: Ghost<Seq<int>>)
+    requires layout(c@, buckets as int), frontier(c@, buckets as int, *old(s), 0),
+    ensures visits@.len() == old(s).remaining, increasing(visits@), final(s).remaining == 0,
+        forall|k: int| 0 <= k < visits@.len() ==> 0 <= #[trigger] visits@[k] < buckets && full(c@[visits@[k]]),
+{
+    let ghost mut seen: Seq<int> = Seq::empty();
+    let ghost mut lo: int = 0;
+    while s.remaining > 0
+        invariant layout(c@, buckets as int), frontier(c@, buckets as int, *s, lo),
+            seen.len() + s.remaining == old(s).remaining, increasing(seen),
+            forall|k: int| 0 <= k < seen.len() ==> 0 <= #[trigger] seen[k] < lo && seen[k] < buckets && full(c@[seen[k]]),
+            lo >= 0,
+        ensures s.remaining == 0,
+        decreases s.remaining,
+    {
+        let ghost start = s.remaining;
+        if !fill_group(c, buckets, s, Ghost(lo)) {
+            break;
+        }
+        while s.bits != 0
+            invariant layout(c@, buckets as int), frontier(c@, buckets as int, *s, lo),
+                seen.len() + s.remaining == old(s).remaining, increasing(seen),
+                s.remaining < start || s.bits != 0, s.remaining <= start,
+                forall|k: int| 0 <= k < seen.len() ==> 0 <= #[trigger] seen[k] < lo && seen[k] < buckets && full(c@[seen[k]]),
+                lo >= 0,
+            decreases pc(s.bits, 16),
+        {
+            let ghost before = pc(s.bits, 16);
+            let i = take_cached(c, buckets, s, Ghost(lo));
+            proof {
+                pc_bound(s.bits, 16);
+                seen = seen.push(i as int);
+                lo = i + 1;
+            }
+        }
+    }
+    Ghost(seen)
 }
 
 } // verus!

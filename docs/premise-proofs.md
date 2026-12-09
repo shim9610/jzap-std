@@ -11593,3 +11593,39 @@ that already pass (`vec.rs:93`, `94`; `deque.rs:36`, `40`;
 `boxed/slice.rs:275`, `277`) may be wired after the exemption, its printing
 and its control are in place. No row has moved yet. Coordinator verification
 follows the merge.
+
+#### Owner decisions of 2026-12-09: a `cfg(kani)` function contract on `node.rs`, and the remaining Rc typed transfers
+
+The owner's answer, in the owner's words: "1번2번 승인" (items 1 and 2
+approved).
+
+1. **B-tree, the `edges` function contract (approved).** The
+   cfg(kani)-annotation rule of the owner approval of 2026-11-26 (issue #16,
+   item 2) covers loop invariants. It is extended to one function contract on
+   a product file: the contract of `node::edges` in `src/collections/btree/node.rs`.
+   That contract is three `cfg_attr(kani, ..)` attributes, two `cfg(kani)`
+   helpers and a `cfg(kani)` proof module holding its `proof_for_contract`
+   harness. Conditions:
+   - No visibility change, and no change to any item outside `cfg(kani)`.
+   - The machine-code identity check (`bytecheck.sh` against `72c1872`) must
+     pass after the commit. A product build must be unchanged.
+   - The `proof_for_contract` harness must verify on its own before
+     `stub_verified(node::edges)` is used in a sample.
+   - The merge samples that use it stay samples under the draft basis
+     `model-projection@sampled-kani`. This decision does not confirm that
+     basis's rule text, which is still open.
+   The extension covers this one contract. Another function contract on a
+   product file is a new question.
+
+2. **Rc/Arc, the 8 typed-transfer and Rc macro rows (approved).** The rows
+   are `downcast`, the two `assume_init`, `try_into_array`, `try_default`,
+   `rc_unsize`, `rc_weak_unsize` and `pin_rc_unsize` twice. They may take
+   `pinned-handle-induction+trust`, as the 12 rows of group (a) did under
+   `699434f`, `07fe4e4` and `cffb6b5`. Conditions:
+   - Each row's credit transfer across the type change must be covered by a
+     listed harness or pin of the composition: the conversion harnesses of
+     `credit_converting_constructors_start_with_one_strong_credit` and the
+     question-B pins of the casts.
+   - A row that is not covered stays stated and is reported.
+   - The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
+     twice) are not in this decision: the Arc counter rows stay stated.

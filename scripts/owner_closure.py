@@ -1601,7 +1601,6 @@ BM = 'src/collections/btree_map.rs'
 BULK = 'src/collections/btree_map/bulk.rs'
 OPS = 'src/collections/btree_map/operations.rs'
 ITER = 'src/collections/btree_map/iter.rs'
-NO_SPLIT_OFF = d('uncovered', 'no split_off model yet')
 CLONE_LABEL = 'identity model; clone faithfulness is projection-only'
 MOVE_LABEL = 'identity model; move faithfulness is projection-only'
 CLONE_NODE = ('src/collections/btree_map/operations.rs', '', 'clone_node')
@@ -1676,12 +1675,16 @@ BTREE_SITES = {
     ('write', 'src/collections/btree_map/view/bplus/partial.rs', 'PartialLookup', 'descend', 'self.height=height', 1):
         nw('self-field', 'partial::PartialLookup.height'),
 }
-for _f in ('try_split_off',):
-    for _e, _o in [('right.root=Some(node::allocate(0,&self.policy)?)', 1), ('right.root=Some(parent)', 1),
-                   ('right.height=Checked::new(add(right.height.get(),1))', 1), ('self.len=Checked::new(count)', 1),
-                   ('right.len=Checked::new(sub(old,count))', 1), ('right.len=Checked::new(count)', 1),
-                   ('self.len=Checked::new(sub(old,count))', 1)]:
-        BTREE_SITES[('write', OPS, 'BTreeMap', _f, _e, _o)] = NO_SPLIT_OFF
+SPLIT_CALLERS = [(OPS, 'BTreeMap', 'fix_border'), (OPS, 'BTreeMap', 'count_subtree'), (BM, 'BTreeMap', 'shrink_root')]
+for _e in ('right.root=Some(node::allocate(0,&self.policy)?)', 'right.root=Some(parent)',
+           'right.height=Checked::new(add(right.height.get(),1))'):
+    BTREE_SITES[('write', OPS, 'BTreeMap', 'try_split_off', _e, 1)] = \
+        mt('pillar', ['pillar_words'], note='the right pillar, built up to the height of self (len 0 from new_in)')
+for _e in ('self.len=Checked::new(count)', 'right.len=Checked::new(sub(old,count))', 'right.len=Checked::new(count)',
+           'self.len=Checked::new(sub(old,count))'):
+    BTREE_SITES[('write', OPS, 'BTreeMap', 'try_split_off', _e, 1)] = \
+        mt('msplit', ['split_off_words'], note='count_subtree read as pairs; the other side takes the rest',
+           callers=SPLIT_CALLERS)
 # The clone root stores are keyed by their first characters (the call is long).
 BTREE_CLONE_ROOTS = {'try_clone': 'result.root=Some(unsafe{clone_node(root,self.height.get(),&r',
                      'try_clone_from': 'replacement.root=Some(unsafe{clone_node(root,source.height.g',
@@ -1710,6 +1713,9 @@ BTREE_BODIES = {
     ('src/collections/btree_map/entry.rs', 'VacantEntry', 'try_insert_with'): '850b560b01796f735baf746405eb1401d086c3d941ee89468f3c67c297200c57',
     ('src/collections/btree_map/iter.rs', 'BTreeMap', 'into_iter'): '9216584c9b98f13ca8052c1050baecac15c01e407871ee629689b473aa0770b4',
     ('src/collections/btree_map/node.rs', '', 'set_len'): 'd0fc09b7eaeb015862c9dbeb5e48c650e6085bea0b604dab9b3dcedad90f5708',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'try_split_off'): 'd73d7088a454b8989860c486f6e5b09629cda2b23d23ce7f6e6331baeced9734',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'fix_border'): '6eb3fa637348e7ddf609097dcb2faa46de704c2a1a4765a9a6f47471f877e87c',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'count_subtree'): '56340be8003bc7c1faf8be82111e8f87a6921a3842ef06110f892654efb13bd8',
     ('src/collections/btree_map/operations.rs', '', 'clone_node'): 'd3017d8f018e8b48e5c05cd68147d6a2fb12877b66eb99cdbfff62a2a08840f8',
     ('src/collections/btree_map/operations.rs', 'BTreeMap', 'try_clone'): 'a21410a385741b7de71227d28ff227030a968371c99d3733e946a512ff9e66c7',
     ('src/collections/btree_map/operations.rs', 'BTreeMap', 'try_clone_from'): '5e2a18d4e6b58beaa4870e45e55ac1bf359da5986d9887b274a212a2899d5500',
@@ -1730,6 +1736,7 @@ MAP_THEOREM_PINS = {
     'push_root_keeps_packed': 'aa6526e123df193c7ec2a9dfcefa9f3fe9cf417a9492e0da083d962bde06a0f5',
     'first_pair_is_packed': '987e0b1babb67b8e71559725e009c02ba35f32dac47c82851b76a4c6085ca4a2',
     'rem_root_words': '7f6c92c76f118a0988716a65d11c81d5a1afeb44c700a0d64cf2c6785cfa2067',
+    'split_off_words': '00c783b124e2225b875620546d6145e7c8930ba89460f30d69988f9a8ca89a24',
 }
 # Pinned signatures of `pinned-signature` sites.
 BTREE_SIGNATURES = {('src/collections/btree_map/node.rs', 'set_len'): 'pub(super)unsafefnset_len<K,V>(node:Link<K,V>,n:usize)'}
@@ -1967,6 +1974,8 @@ MAP_WORD_CONTROLS = [
      '        result.height = self.height;\n        result.len = self.len;\n        Ok(result)\n    }\n    fn try_clone_from',
      '        result.height = self.height;\n        result.len = Checked::new(0);\n        Ok(result)\n    }\n    fn try_clone_from',
      'site without an entry'),
+    ('count-subtree-skips-the-pairs', 'src/collections/btree_map/operations.rs',
+     '            let mut total = count;\n', '            let mut total = 0;\n', 'pinned body changed'),
     ('append-move-changed', 'src/collections/btree_map/bulk.rs', '            self.height = other.height;\n',
      '            self.height = other.height;\n            other.root = None;\n', 'site without an entry'),
 ]

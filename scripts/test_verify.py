@@ -3617,8 +3617,8 @@ class BTreeMapWordTests(unittest.TestCase):
     def test_every_word_store_has_an_entry_and_other_structs_grant_nothing(self):
         import owner_closure
         result = owner_closure.map_word_report(ROOT, ROOT / 'target/verification/test-map-words')
-        self.assertEqual(result['counts'], {'model-theorem': 42, 'not-owner-word': 5, 'uncovered': 7})
-        self.assertFalse(result['closed'])
+        self.assertEqual(result['counts'], {'model-theorem': 49, 'not-owner-word': 5})
+        self.assertTrue(result['closed'])
         self.assertTrue(all(s['grants'] == 'nothing' for s in result['sites'] if s['disposition'] == 'not-owner-word'))
         self.assertTrue(all(s['basis_note'] == 'map words by model projection'
                             for s in result['sites'] if s['disposition'] == 'model-theorem'))

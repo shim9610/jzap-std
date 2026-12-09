@@ -1457,4 +1457,205 @@ proof fn valid_false_is_root(t: Tree, h: nat)
 {
 }
 
+// Split (`BTreeMap::try_split_off`). The right map starts as a pillar of the
+// same height. Along the search path, `node::move_suffix` leaves the pairs
+// before edge `i` (and the children up to `i`) on the left and moves the rest
+// to the pillar node, whose edge zero takes the right part of child `i`.
+// `fix_border` then shrinks empty roots, repairs the selected border top down
+// (a merge when the two border children fit, else steals until the border
+// child holds 6 pairs; at most 6 steals) and shrinks again. `count_subtree`
+// counts the pairs of the lower map and the other takes the rest.
+pub open spec fn spath_ok(t: Tree, h: nat, path: Seq<nat>) -> bool
+    decreases h,
+{
+    path.len() == h + 1 && path[0] <= t.count
+        && (h > 0 ==> spath_ok(t.kids[path[0] as int], (h - 1) as nat, path.subrange(1, path.len() as int)))
+}
+
+pub open spec fn msplit(t: Tree, h: nat, path: Seq<nat>) -> (Tree, Tree)
+    decreases h,
+{
+    let i = path[0];
+    if h == 0 {
+        (Tree { count: i, kids: Seq::empty() }, Tree { count: (t.count - i) as nat, kids: Seq::empty() })
+    } else {
+        let (lc, rc) = msplit(t.kids[i as int], (h - 1) as nat, path.subrange(1, path.len() as int));
+        (Tree { count: i, kids: t.kids.subrange(0, i as int).push(lc) },
+         Tree { count: (t.count - i) as nat, kids: seq![rc] + t.kids.subrange((i + 1) as int, t.kids.len() as int) })
+    }
+}
+
+pub proof fn msplit_props(t: Tree, h: nat, path: Seq<nat>)
+    requires loose(t, h), spath_ok(t, h, path),
+    ensures
+        pairs(msplit(t, h, path).0, h) + pairs(msplit(t, h, path).1, h) == pairs(t, h),
+        loose(msplit(t, h, path).0, h), loose(msplit(t, h, path).1, h),
+    decreases h,
+{
+    if h > 0 {
+        let i = path[0];
+        let g = (h - 1) as nat;
+        let rest = path.subrange(1, path.len() as int);
+        let c = t.kids[i as int];
+        msplit_props(c, g, rest);
+        let (lc, rc) = msplit(c, g, rest);
+        let (l, r) = msplit(t, h, path);
+        let n = t.kids.len();
+        // left: kids[0..i] and lc
+        kpairs_split(t.kids, g, i, n);
+        kpairs_first(t.kids.subrange(i as int, n as int), g, (n - i) as nat);
+        assert(l.kids =~= t.kids.subrange(0, i as int) + seq![lc]);
+        kpairs_concat(t.kids.subrange(0, i as int), seq![lc], g);
+        kpairs_short(seq![lc], g);
+        kpairs_ext(t.kids, t.kids.subrange(0, i as int), g, i);
+        // right: rc and kids[i+1..]
+        kpairs_concat(seq![rc], t.kids.subrange((i + 1) as int, n as int), g);
+        kpairs_short(seq![rc], g);
+        kpairs_ext(t.kids.subrange(i as int, n as int).subrange(1, (n - i) as int), t.kids.subrange((i + 1) as int, n as int), g,
+            (n - i - 1) as nat);
+        assert forall|j: int| 0 <= j < l.kids.len() implies loose(#[trigger] l.kids[j], g) by {
+            if j < i { assert(l.kids[j] == t.kids[j]); } else { assert(l.kids[j] == lc); }
+        }
+        assert forall|j: int| 0 <= j < r.kids.len() implies loose(#[trigger] r.kids[j], g) by {
+            if j == 0 { assert(r.kids[j] == rc); } else { assert(r.kids[j] == t.kids[j + i]); }
+        }
+    }
+}
+
+pub open spec fn shrink_all(t: Tree, h: nat) -> (Tree, nat)
+    decreases h,
+{
+    if h > 0 && t.count == 0 { shrink_all(t.kids[0], (h - 1) as nat) } else { (t, h) }
+}
+
+pub proof fn shrink_all_props(t: Tree, h: nat)
+    requires loose(t, h),
+    ensures pairs(shrink_all(t, h).0, shrink_all(t, h).1) == pairs(t, h), shrink_all(t, h).1 <= h,
+        loose(shrink_all(t, h).0, shrink_all(t, h).1),
+    decreases h,
+{
+    if h > 0 && t.count == 0 {
+        shrink_root_words(t, h);
+        shrink_all_props(t.kids[0], (h - 1) as nat);
+    }
+}
+
+/// The steal loop of `fix_border` at separator `sep`, with fuel `k`: steal
+/// into the border child until it holds 6 pairs.
+pub open spec fn steals(p: Tree, sep: nat, left: bool, k: nat) -> Tree
+    decreases k,
+{
+    if k == 0 { p } else {
+        let n = if left { p.kids[sep as int] } else { p.kids[sep + 1 as int] };
+        if n.count >= 6 { p }
+        else { steals(if left { m_steal_right(p, sep) } else { m_steal_left(p, sep) }, sep, left, (k - 1) as nat) }
+    }
+}
+
+proof fn steals_props(p: Tree, h: nat, sep: nat, left: bool, k: nat)
+    requires
+        loose(p, h), h > 0, sep < p.count,
+        p.kids[sep as int].count + p.kids[sep + 1 as int].count >= 11,
+    ensures
+        loose(steals(p, sep, left, k), h), pairs(steals(p, sep, left, k), h) == pairs(p, h),
+        steals(p, sep, left, k).count == p.count,
+        steals(p, sep, left, k).kids[sep as int].count + steals(p, sep, left, k).kids[sep + 1 as int].count
+            == p.kids[sep as int].count + p.kids[sep + 1 as int].count,
+    decreases k,
+{
+    if k > 0 {
+        let n = if left { p.kids[sep as int] } else { p.kids[sep + 1 as int] };
+        if n.count < 6 {
+            let q = if left { m_steal_right(p, sep) } else { m_steal_left(p, sep) };
+            if left {
+                steal_right_keeps_loose(p, h, sep);
+                steal_right_pairs(p, h, sep);
+            } else {
+                steal_left_keeps_loose(p, h, sep);
+                steal_left_pairs(p, h, sep);
+            }
+            steals_props(q, h, sep, left, (k - 1) as nat);
+        }
+    }
+}
+
+/// `fix_border` below the root: top down along the selected border.
+pub open spec fn border(t: Tree, h: nat, left: bool) -> Tree
+    decreases h,
+{
+    if h == 0 || t.count == 0 { t } else {
+        let sep: nat = if left { 0 } else { (t.count - 1) as nat };
+        let a = t.kids[sep as int];
+        let b = t.kids[sep + 1 as int];
+        if a.count + 1 + b.count <= 11 {
+            let p = m_merge(t, sep);
+            Tree { count: p.count, kids: p.kids.update(sep as int, border(p.kids[sep as int], (h - 1) as nat, left)) }
+        } else {
+            let p = steals(t, sep, left, 6);
+            let j: nat = if left { sep } else { sep + 1 };
+            Tree { count: p.count, kids: p.kids.update(j as int, border(p.kids[j as int], (h - 1) as nat, left)) }
+        }
+    }
+}
+
+pub proof fn border_props(t: Tree, h: nat, left: bool)
+    requires loose(t, h),
+    ensures loose(border(t, h, left), h), pairs(border(t, h, left), h) == pairs(t, h),
+    decreases h,
+{
+    if h > 0 && t.count > 0 {
+        let g = (h - 1) as nat;
+        let sep: nat = if left { 0 } else { (t.count - 1) as nat };
+        let a = t.kids[sep as int];
+        let b = t.kids[sep + 1 as int];
+        let (p, j) = if a.count + 1 + b.count <= 11 {
+            merge_keeps_loose(t, h, sep);
+            merge_pairs(t, h, sep);
+            (m_merge(t, sep), sep)
+        } else {
+            steals_props(t, h, sep, left, 6);
+            (steals(t, sep, left, 6), if left { sep } else { sep + 1 })
+        };
+        assert(loose(p.kids[j as int], g));
+        border_props(p.kids[j as int], g, left);
+        let c = border(p.kids[j as int], g, left);
+        kpairs_update(p.kids, g, j, c);
+        let u = Tree { count: p.count, kids: p.kids.update(j as int, c) };
+        assert forall|x: int| 0 <= x < u.kids.len() implies loose(#[trigger] u.kids[x], g) by {
+            if x != j { assert(u.kids[x] == p.kids[x]); }
+        }
+    }
+}
+
+/// One side after the split: shrink, repair the border, shrink.
+pub open spec fn side(t: Tree, h: nat, left: bool) -> (Tree, nat) {
+    let (a, ha) = shrink_all(t, h);
+    shrink_all(border(a, ha, left), ha)
+}
+
+/// `try_split_off`: the two maps hold every pair of the old one, at heights
+/// no greater than the old height; `count_subtree` of either side gives its
+/// `len`, and the other side's `len` is the rest.
+pub proof fn split_off_words(t: Tree, h: nat, path: Seq<nat>)
+    requires valid(t, h, true), spath_ok(t, h, path),
+    ensures ({
+        let (l, r) = msplit(t, h, path);
+        let (lt, lh) = side(l, h, false);
+        let (rt, rh) = side(r, h, true);
+        pairs(lt, lh) + pairs(rt, rh) == pairs(t, h) && lh <= h && rh <= h
+    }),
+{
+    valid_is_loose(t, h, true);
+    msplit_props(t, h, path);
+    let (l, r) = msplit(t, h, path);
+    shrink_all_props(l, h);
+    shrink_all_props(r, h);
+    let (la, lah) = shrink_all(l, h);
+    let (ra, rah) = shrink_all(r, h);
+    border_props(la, lah, false);
+    border_props(ra, rah, true);
+    shrink_all_props(border(la, lah, false), lah);
+    shrink_all_props(border(ra, rah, true), rah);
+}
+
 }

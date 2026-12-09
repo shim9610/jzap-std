@@ -12423,3 +12423,19 @@ Controls (`scripts/verify_hash_map.py`, `SOLVER_CONTROLS`, run by
 Not done, as the decision requires: establishing the pairing at every writer
 of `ctrl` (the three literals, the whole-table moves and swaps). No row moves
 on the pairing alone, and no row is bound to it.
+
+Checks for the trial and the pairing (`src` change since `24cfbb4`: only the
+`#[cfg(kani)]` module `src/collections/hash_map/proofs.rs`):
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/hash_slot_trial.py`, each harness alone, then `--controls` | 3/3 pass, 5/5 controls detected (tables above) |
+| composed hash model with the pairing (storage kernel + model + product crate) | 490 verified, 0 errors; 3/3 pairing controls detected |
+| `python3 -m unittest test_verify` (1.95.0) | 118 OK |
+| `RUSTUP_TOOLCHAIN=1.95.0 bash scripts/verify.sh` (quick) | PASS (an earlier run failed `format` on the new harness lines; fixed with `rustfmt`) |
+
+Not run: the full `verify_hash_map.py --mutations` (all of its controls),
+`source_certificate.py`, Miri, the link profiles. The trial's Kani harnesses
+are not in `verify_hash_map.HARNESSES`. That script's existing Kani run uses
+`--object-bits 12`; under it the trial's size limit would move to about
+`k <= 50`, which was not run.

@@ -11914,3 +11914,43 @@ commit):
 
 Not run: `scripts/source_certificate.py` (no row changed), Kani, Verus, Miri,
 the link profiles.
+
+#### Auto-trait rows: the copy-witness exemption of condition 2 accepted by the owner (2026-12-09)
+
+The hash unit implemented both conditions (branch `claude/i16-hash` at
+`a324865`, not yet merged): MIR was produced for all four targets, and 11/11
+(W) controls were detected, including the new `vec-read-drop` and
+`deque-read-scope-drop`. Condition 2 flagged one current site,
+`src/boxed.rs:152`. In `TryClone for Box<T, P>::try_clone(&self)`, under
+`T::copy_witness()`, the line is `ptr.as_ptr().write(self.ptr.as_ptr().read())`.
+Because of it, `Box` failed (W) on all four targets. `Vec::try_clone`
+(`vec.rs:574-583`) and `VecDeque::try_clone` (`deque/traits.rs:92`) do the
+same bitwise duplication under the copy witness. They do it with
+`copy_nonoverlapping`, so the wording did not flag them. As condition 2
+requires, the hash unit moved no rows and reported the site.
+
+**Why the site does no harm, as explained to the owner.** A `CopyWitness<T>`
+can only be constructed for `T: Copy` (`src/clone.rs:26`, `CopyWitness::new`).
+`for_array` extends it to arrays of such types, and nothing else constructs it
+from safe code. A `Copy` type has no drop glue, so a bitwise duplicate cannot
+cause a double drop or a second owner. The value read out is written into a
+fresh exclusive allocation, and the source is not written.
+
+The owner's answer, in the owner's words: "인정으로하고" (accept it).
+Condition 2 therefore gains one exemption:
+
+- A value read out of pointer-reached memory on an `&self` path is not a
+  violation when the read is guarded by a `copy_witness()` of the read type
+  (a `CopyWitness<T>`, constructible only for `T: Copy` and arrays of it).
+  The exemption covers the bitwise read and its write into storage the method
+  exclusively owns. It does not cover a write through the shared pointer.
+- (W) must print every exempted site with the row, so the exemption is
+  visible and is not silent.
+- A control that consumes a read-out value of a non-`Copy` type, placed on a
+  path without the witness guard, must still be detected.
+
+With this, `Box` (`boxed.rs:229`, `232`) rejoins the candidates. The six rows
+that already pass (`vec.rs:93`, `94`; `deque.rs:36`, `40`;
+`boxed/slice.rs:275`, `277`) may be wired after the exemption, its printing
+and its control are in place. No row has moved yet. Coordinator verification
+follows the merge.

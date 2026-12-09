@@ -47,11 +47,12 @@ pub open spec fn capacity_for(mask: int) -> int {
 }
 
 /// The byte layout: the mirror of every slot equals the slot, and the bytes of
-/// a small table past its buckets are EMPTY padding.
+/// a small table between its buckets and the end of the first group are EMPTY
+/// padding (its mirrors follow at `16..16 + buckets`).
 pub open spec fn layout(c: Seq<u8>, buckets: int) -> bool {
     shape(buckets) && c.len() == buckets + 16
         && (forall|i: int| 0 <= i < buckets ==> #[trigger] c[mirror(i, buckets)] == c[i])
-        && (buckets < 16 ==> forall|j: int| buckets <= j < 16 || 16 + buckets <= j < 32 ==> #[trigger] c[j] == EMPTY)
+        && (buckets < 16 ==> forall|j: int| buckets <= j < 16 ==> #[trigger] c[j] == EMPTY)
 }
 
 /// The counted fields of a live table.
@@ -508,6 +509,184 @@ fn fold_indices(c: &Vec<u8>, buckets: usize, s: &mut ScanState) -> (visits: Ghos
                 lo = i + 1;
             }
         }
+    }
+    Ghost(seen)
+}
+
+// ---- `RawTable::set_control` and `Clear::run`.
+
+/// `RawTable::set_control` (`geometry::mirror` for the second byte).
+fn set_control(c: &mut Vec<u8>, buckets: usize, i: usize, v: u8)
+    requires layout(old(c)@, buckets as int), i < buckets,
+    ensures final(c)@ == set_slot(old(c)@, buckets as int, i as int, v), layout(final(c)@, buckets as int),
+{
+    proof { set_slot_counts(old(c)@, buckets as int, i as int, v, is_full()); }
+    let m = if i >= 16 { i } else if buckets >= 16 { i + buckets } else { i + 16 };
+    c.set(i, v);
+    c.set(m, v);
+}
+
+pub open spec fn not_before(c: Seq<u8>, n: int, p: spec_fn(u8) -> bool) -> bool {
+    forall|j: int| 0 <= j < n ==> !p(#[trigger] c[j])
+}
+proof fn count_none(c: Seq<u8>, n: int, p: spec_fn(u8) -> bool)
+    requires 0 <= n <= c.len(), not_before(c, n, p),
+    ensures count(c, n, p) == 0,
+    decreases n,
+{
+    if n > 0 { count_none(c, n - 1, p); }
+}
+proof fn count_all_empty(c: Seq<u8>, n: int)
+    requires 0 <= n <= c.len(), forall|j: int| 0 <= j < c.len() ==> c[j] == EMPTY,
+    ensures count(c, n, is_full()) == 0, count(c, n, is_deleted()) == 0,
+    decreases n,
+{
+    if n > 0 { count_all_empty(c, n - 1); }
+}
+
+/// `Clear::run`. Without `pending` (map, drain and owner drops): every full
+/// slot is retired once, in increasing order, then every byte is EMPTY and
+/// the table is empty. With `pending` (the guard of `rehash`): every DELETED
+/// slot (a pending pair) is retired, and the table is valid with the other
+/// pairs. The start `index` may be any group base below which no slot is
+/// retired-pending, which also covers a run resumed after an unwind.
+fn clear_run(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usize, index: &mut usize, pending: bool)
+    -> (retired: Ghost<Seq<int>>)
+    requires layout(old(c)@, buckets as int),
+        !pending ==> *old(index) as int % 16 == 0 && *old(index) <= upper(buckets as int)
+            && *old(len) == count(old(c)@, buckets as int, is_full()) && not_before(old(c)@, *old(index) as int, is_full()),
+        pending ==> *old(index) <= buckets
+            && *old(len) == count(old(c)@, buckets as int, is_full()) + count(old(c)@, buckets as int, is_deleted())
+            && not_before(old(c)@, *old(index) as int, is_deleted()),
+        capacity_for(buckets - 1) >= *old(len) - (if pending { count(old(c)@, buckets as int, is_deleted()) as int } else { 0 }),
+    ensures table(final(c)@, buckets as int, *final(len) as int, *final(growth) as int), increasing(retired@),
+        forall|k: int| 0 <= k < retired@.len() ==> 0 <= #[trigger] retired@[k] < buckets
+            && (if pending { old(c)@[retired@[k]] == DELETED } else { full(old(c)@[retired@[k]]) }),
+        !pending ==> *final(len) == 0 && forall|j: int| 0 <= j < buckets + 16 ==> #[trigger] final(c)@[j] == EMPTY,
+{
+    let ghost mut seen: Seq<int> = Seq::empty();
+    let ghost mut lo: int = 0;
+    let ghost c0 = c@;
+    proof { count_bound(c@, buckets as int, is_full()); count_bound(c@, buckets as int, is_deleted()); }
+    while !pending && *index < buckets
+        invariant layout(c@, buckets as int),
+            !pending ==> *index as int % 16 == 0 && *index <= upper(buckets as int)
+                && *len == count(c@, buckets as int, is_full()) && not_before(c@, *index as int, is_full())
+                && lo <= *index,
+            pending ==> c@ == c0 && seen.len() == 0 && *index == *old(index) && *len == *old(len),
+            increasing(seen), lo >= 0,
+            forall|k: int| 0 <= k < seen.len() ==> 0 <= #[trigger] seen[k] < lo && seen[k] < buckets && full(c0[seen[k]]),
+            forall|j: int| *index <= j < buckets + 16 ==> #[trigger] c@[j] == c0[j] || j >= buckets,
+        decreases upper(buckets as int) - *index,
+    {
+        let base = *index;
+        proof { if buckets < 16 { assert(base == 0); } else { assert(base + 16 <= buckets); } }
+        let mut bits = read_group(c, base, Ghost(is_full()), 0, true);
+        while bits != 0
+            invariant layout(c@, buckets as int), base == *index, base as int % 16 == 0, base < buckets,
+                base + 16 <= upper(buckets as int), lanes_are(bits, c@, base as int, is_full()),
+                *len == count(c@, buckets as int, is_full()), not_before(c@, base as int, is_full()),
+                increasing(seen), lo <= base + 16, lo >= 0,
+                forall|j: int| 0 <= j < 16 && base + j < lo ==> !full(#[trigger] c@[base + j]),
+                forall|k: int| 0 <= k < seen.len() ==> 0 <= #[trigger] seen[k] < lo && seen[k] < buckets && full(c0[seen[k]]),
+                forall|j: int| base <= j < buckets + 16 ==> #[trigger] c@[j] == c0[j] || (j < lo) || j >= buckets,
+                seen.len() == 0 || lo <= base + 16,
+            decreases pc(bits, 16),
+        {
+            let r = first(bits);
+            let i = base + r as usize;
+            let out = clear(bits, r);
+            proof {
+                pc_clear(bits, out, r as int, 16);
+                if buckets < 16 && i >= buckets { assert(c@[i as int] == EMPTY); }
+                assert(full(c@[i as int]));
+                assert(i < buckets);
+                assert forall|j: int| 0 <= j < r implies !full(#[trigger] c@[base + j]) by {
+                    assert(!lane(bits, j));
+                }
+                retire_keeps_len(c@, buckets as int, *len as int, i as int);
+                set_slot_counts(c@, buckets as int, i as int, EMPTY, is_full());
+                count_bound(c@, buckets as int, is_full());
+            }
+            bits = out;
+            set_control(c, buckets, i, EMPTY);
+            *len = *len - 1;
+            proof {
+                assert(c@[i as int] == EMPTY);
+                assert forall|j: int| 0 <= j < 16 implies (#[trigger] lane(bits, j) <==> full(c@[base + j])) by {
+                    if base + j != i as int { assert(c@[base + j] == old(c)@[base + j] || true); }
+                }
+                seen = seen.push(i as int);
+                lo = i + 1;
+            }
+        }
+        proof {
+            assert forall|j: int| 0 <= j < base + 16 implies !full(#[trigger] c@[j]) by {
+                if j >= base { assert(!lane(bits, j - base)) by { lane_zero_bv((j - base) as u16); } }
+            }
+            if lo < base + 16 { lo = base + 16; }
+        }
+        *index = base + 16;
+    }
+    while *index < buckets
+        invariant layout(c@, buckets as int), *index <= buckets || (!pending && *index <= upper(buckets as int)),
+            !pending ==> *len == count(c@, buckets as int, is_full()) && not_before(c@, *index as int, is_full()),
+            pending ==> *len == count(c@, buckets as int, is_full()) + count(c@, buckets as int, is_deleted())
+                && not_before(c@, *index as int, is_deleted())
+                && *len - count(c@, buckets as int, is_deleted()) == *old(len) - count(c0, buckets as int, is_deleted()),
+            !pending ==> *index >= buckets,
+            increasing(seen), lo <= *index || seen.len() == 0, lo >= 0,
+            forall|k: int| 0 <= k < seen.len() ==> 0 <= #[trigger] seen[k] < lo && seen[k] < buckets
+                && (if pending { c0[seen[k]] == DELETED } else { full(c0[seen[k]]) }),
+            forall|j: int| *index <= j < buckets ==> #[trigger] c@[j] == c0[j],
+        decreases buckets - *index,
+    {
+        let i = *index;
+        *index = i + 1;
+        let b = c[i];
+        if pending && b == DELETED {
+            proof {
+                set_slot_counts(c@, buckets as int, i as int, EMPTY, is_full());
+                set_slot_counts(c@, buckets as int, i as int, EMPTY, is_deleted());
+                count_bound(c@, buckets as int, is_deleted());
+            }
+            set_control(c, buckets, i, EMPTY);
+            *len = *len - 1;
+            proof { seen = seen.push(i as int); lo = i + 1; }
+        }
+    }
+    if pending {
+        proof {
+            count_none(c@, buckets as int, is_deleted());
+            count_bound(c@, buckets as int, is_full());
+        }
+        proof { assert(layout(c@, buckets as int)); }
+        *growth = (if buckets - 1 < 8 { buckets - 1 } else { buckets / 8 * 7 }) - *len;
+    } else {
+        proof { count_none(c@, buckets as int, is_full()); }
+        let n = buckets + 16;
+        let mut k = 0;
+        while k < n
+            invariant n == buckets + 16, n == c@.len(), k <= n, shape(buckets as int),
+                forall|j: int| 0 <= j < k ==> #[trigger] c@[j] == EMPTY,
+            decreases n - k,
+        {
+            c.set(k, EMPTY);
+            k = k + 1;
+        }
+        proof {
+            count_all_empty(c@, buckets as int);
+            assert forall|i: int| 0 <= i < buckets implies #[trigger] c@[mirror(i, buckets as int)] == c@[i] by {
+                assert(0 <= mirror(i, buckets as int) < n);
+            }
+            assert(layout(c@, buckets as int));
+        }
+        *growth = if buckets - 1 < 8 { buckets - 1 } else { buckets / 8 * 7 };
+    }
+    proof {
+        assert(layout(c@, buckets as int));
+        assert(*len as int == count(c@, buckets as int, is_full()));
+        assert(*growth as int == capacity_for(buckets - 1) - *len - count(c@, buckets as int, is_deleted()));
     }
     Ghost(seen)
 }

@@ -1155,4 +1155,306 @@ pub proof fn push_root_height_below(t: Tree, h: nat, len: nat, bits: nat)
     if h + 1 >= bits { pow2_monotone(h + 1, bits); }
 }
 
+// Removal (`BTreeMap::remove_at`). The pair is removed at a leaf (an internal
+// pair is first swapped with its predecessor, which moves no count). Walking
+// up, a child below the floor (4 pairs) is repaired by its parent exactly as
+// the product loop does: a steal from the left sibling when `i > 0` and the
+// two do not fit together, a steal from the right sibling when `i == 0` and
+// the two do not fit, otherwise a merge with the left sibling (`i > 0`) or the
+// right one. A steal ends the walk (the parent keeps its count); a merge moves
+// the check to the parent. An internal root left without pairs is replaced by
+// its only child (`shrink_root`).
+pub open spec fn m_fix(p: Tree, i: nat) -> Tree {
+    if i > 0 && p.kids[i - 1].count + p.kids[i as int].count + 1 > 11 { m_steal_left(p, (i - 1) as nat) }
+    else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 { m_steal_right(p, 0) }
+    else { m_merge(p, if i > 0 { (i - 1) as nat } else { 0 }) }
+}
+
+pub open spec fn rpath_ok(t: Tree, h: nat, path: Seq<nat>) -> bool
+    decreases h,
+{
+    path.len() == h + 1 && if h == 0 { path[0] < t.count } else {
+        path[0] <= t.count && rpath_ok(t.kids[path[0] as int], (h - 1) as nat, path.subrange(1, path.len() as int))
+    }
+}
+
+pub open spec fn rem(t: Tree, h: nat, path: Seq<nat>) -> Tree
+    decreases h,
+{
+    let e = path[0];
+    if h == 0 { Tree { count: (t.count - 1) as nat, kids: t.kids } }
+    else {
+        let c = rem(t.kids[e as int], (h - 1) as nat, path.subrange(1, path.len() as int));
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, c) };
+        if c.count < 5 { m_fix(u, e) } else { u }
+    }
+}
+
+pub open spec fn rem_root(t: Tree, h: nat, path: Seq<nat>) -> (Tree, nat) {
+    let r = rem(t, h, path);
+    if h > 0 && r.count == 0 { (m_shrink_root(r), (h - 1) as nat) } else { (r, h) }
+}
+
+/// The node after removal below it: the occupancy floor lowered to 4, every
+/// child valid. At the root the floor is 0 and an internal root may be empty.
+pub open spec fn low(t: Tree, h: nat, root: bool) -> bool {
+    t.count <= 11 && (root || t.count >= 4)
+        && if h == 0 { t.kids.len() == 0 } else {
+            t.kids.len() == t.count + 1
+                && forall|i: int| 0 <= i < t.kids.len() ==> valid(#[trigger] t.kids[i], (h - 1) as nat, false)
+        }
+}
+
+proof fn merge_pairs(p: Tree, h: nat, i: nat)
+    requires loose(p, h), h > 0, i < p.count,
+    ensures pairs(m_merge(p, i), h) == pairs(p, h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let m = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 { kpairs_concat(l.kids, r.kids, (h - 2) as nat); }
+    assert(pairs(m, (h - 1) as nat) == pairs(l, (h - 1) as nat) + pairs(r, (h - 1) as nat) + 1);
+    let u = p.kids.update(i as int, m);
+    kpairs_update(p.kids, (h - 1) as nat, i, m);
+    assert(u[i + 1 as int] == r);
+    kpairs_remove(u, (h - 1) as nat, i + 1);
+}
+
+proof fn steal_left_pairs(p: Tree, h: nat, i: nat)
+    requires loose(p, h), h > 0, i < p.count, p.kids[i as int].count > 0,
+    ensures pairs(m_steal_left(p, i), h) == pairs(p, h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let u = m_steal_left(p, i);
+    let nl = u.kids[i as int];
+    let nr = u.kids[i + 1 as int];
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        let g = (h - 2) as nat;
+        kpairs_split(l.kids, g, l.count, l.count + 1);
+        kpairs_ext(nl.kids, l.kids, g, l.count);
+        let tail = l.kids.subrange(l.count as int, (l.count + 1) as int);
+        kpairs_short(tail, g);
+        assert(tail[0] == l.kids[l.count as int]);
+        kpairs_concat(seq![l.kids[l.count as int]], r.kids, g);
+        kpairs_short(seq![l.kids[l.count as int]], g);
+        assert(nr.kids == seq![l.kids[l.count as int]] + r.kids);
+    }
+    assert(pairs(nl, (h - 1) as nat) + pairs(nr, (h - 1) as nat) == pairs(l, (h - 1) as nat) + pairs(r, (h - 1) as nat));
+    let a = p.kids.update(i as int, nl);
+    kpairs_update(p.kids, (h - 1) as nat, i, nl);
+    assert(a[i + 1 as int] == r);
+    kpairs_update(a, (h - 1) as nat, i + 1, nr);
+}
+
+proof fn steal_right_pairs(p: Tree, h: nat, i: nat)
+    requires loose(p, h), h > 0, i < p.count, p.kids[i + 1 as int].count > 0,
+    ensures pairs(m_steal_right(p, i), h) == pairs(p, h),
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let u = m_steal_right(p, i);
+    let nl = u.kids[i as int];
+    let nr = u.kids[i + 1 as int];
+    assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        let g = (h - 2) as nat;
+        let first = seq![r.kids[0]];
+        assert(nl.kids == l.kids + first);
+        kpairs_concat(l.kids, first, g);
+        kpairs_short(first, g);
+        kpairs_first(r.kids, g, r.kids.len());
+        assert(nr.kids == r.kids.subrange(1, r.kids.len() as int));
+    }
+    assert(pairs(nl, (h - 1) as nat) + pairs(nr, (h - 1) as nat) == pairs(l, (h - 1) as nat) + pairs(r, (h - 1) as nat));
+    let a = p.kids.update(i as int, nl);
+    kpairs_update(p.kids, (h - 1) as nat, i, nl);
+    assert(a[i + 1 as int] == r);
+    kpairs_update(a, (h - 1) as nat, i + 1, nr);
+}
+
+proof fn low_is_loose(t: Tree, h: nat, root: bool)
+    requires low(t, h, root),
+    ensures loose(t, h),
+{
+    if h > 0 {
+        assert forall|j: int| 0 <= j < t.kids.len() implies loose(#[trigger] t.kids[j], (h - 1) as nat) by {
+            valid_is_loose(t.kids[j], (h - 1) as nat, false);
+        }
+    }
+}
+
+proof fn valid_is_low(t: Tree, h: nat, root: bool)
+    requires valid(t, h, root),
+    ensures low(t, h, root),
+{
+}
+
+proof fn low_floor_is_valid(t: Tree, h: nat)
+    requires low(t, h, false), t.count >= 5,
+    ensures valid(t, h, false),
+{
+}
+
+/// A node of height `ch` made of two valid siblings' children and a separator.
+proof fn joined_valid(a: Seq<Tree>, b: Seq<Tree>, count: nat, ch: nat)
+    requires
+        5 <= count <= 11,
+        ch == 0 ==> a.len() == 0 && b.len() == 0,
+        ch > 0 ==> a.len() + b.len() == count + 1,
+        ch > 0 ==> forall|j: int| 0 <= j < a.len() ==> valid(#[trigger] a[j], (ch - 1) as nat, false),
+        ch > 0 ==> forall|j: int| 0 <= j < b.len() ==> valid(#[trigger] b[j], (ch - 1) as nat, false),
+    ensures valid(Tree { count, kids: a + b }, ch, false),
+{
+    let n = Tree { count, kids: a + b };
+    if ch > 0 {
+        assert forall|j: int| 0 <= j < n.kids.len() implies valid(#[trigger] n.kids[j], (ch - 1) as nat, false) by {
+            if j < a.len() { assert(n.kids[j] == a[j]); } else { assert(n.kids[j] == b[j - a.len()]); }
+        }
+    } else {
+        assert(n.kids =~= Seq::<Tree>::empty());
+    }
+}
+
+/// The repair of an underflowing child `i` (count 4, every grandchild valid):
+/// each kernel call is under its precondition, the pairs are kept, and the
+/// parent loses a pair only on a merge.
+pub proof fn fix_step(p: Tree, h: nat, root: bool, i: nat)
+    requires
+        h > 0, p.count <= 11, (root ==> p.count >= 1), (!root ==> p.count >= 5),
+        p.kids.len() == p.count + 1, i <= p.count,
+        low(p.kids[i as int], (h - 1) as nat, false), p.kids[i as int].count == 4,
+        forall|j: int| 0 <= j < p.kids.len() && j != i ==> valid(#[trigger] p.kids[j], (h - 1) as nat, false),
+    ensures
+        pairs(m_fix(p, i), h) == pairs(p, h),
+        low(m_fix(p, i), h, root),
+        fix_premises(p, i),
+{
+    let g = (h - 1) as nat;
+    let c = p.kids[i as int];
+    assert(loose(p, h)) by {
+        assert forall|j: int| 0 <= j < p.kids.len() implies loose(#[trigger] p.kids[j], g) by {
+            if j == i { low_is_loose(c, g, false); } else { valid_is_loose(p.kids[j], g, false); }
+        }
+    }
+    if i > 0 && p.kids[i - 1].count + c.count + 1 > 11 {
+        let s = (i - 1) as nat;
+        let l = p.kids[s as int];
+        steal_left_pairs(p, h, s);
+        let u = m_steal_left(p, s);
+        let nl = u.kids[s as int];
+        let nr = u.kids[i as int];
+        if h > 1 {
+            assert forall|j: int| 0 <= j < nl.kids.len() implies valid(#[trigger] nl.kids[j], (h - 2) as nat, false) by {
+                assert(nl.kids[j] == l.kids[j]);
+            }
+            assert forall|j: int| 0 <= j < nr.kids.len() implies valid(#[trigger] nr.kids[j], (h - 2) as nat, false) by {
+                if j == 0 { assert(nr.kids[j] == l.kids[l.count as int]); } else { assert(nr.kids[j] == c.kids[j - 1]); }
+            }
+        }
+        assert(valid(nl, g, false) && valid(nr, g, false));
+        assert forall|j: int| 0 <= j < u.kids.len() implies valid(#[trigger] u.kids[j], g, false) by {
+            if j != s && j != i { assert(u.kids[j] == p.kids[j]); }
+        }
+    } else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 {
+        let r = p.kids[1];
+        steal_right_pairs(p, h, 0);
+        let u = m_steal_right(p, 0);
+        let nl = u.kids[0];
+        let nr = u.kids[1];
+        if h > 1 {
+            assert forall|j: int| 0 <= j < nl.kids.len() implies valid(#[trigger] nl.kids[j], (h - 2) as nat, false) by {
+                if j < c.kids.len() { assert(nl.kids[j] == c.kids[j]); } else { assert(nl.kids[j] == r.kids[0]); }
+            }
+            assert forall|j: int| 0 <= j < nr.kids.len() implies valid(#[trigger] nr.kids[j], (h - 2) as nat, false) by {
+                assert(nr.kids[j] == r.kids[j + 1]);
+            }
+        }
+        assert(valid(nl, g, false) && valid(nr, g, false));
+        assert forall|j: int| 0 <= j < u.kids.len() implies valid(#[trigger] u.kids[j], g, false) by {
+            if j != 0 && j != 1 { assert(u.kids[j] == p.kids[j]); }
+        }
+    } else {
+        let s: nat = if i > 0 { (i - 1) as nat } else { 0 };
+        let l = p.kids[s as int];
+        let r = p.kids[s + 1 as int];
+        merge_pairs(p, h, s);
+        joined_valid(l.kids, r.kids, l.count + r.count + 1, g);
+        let u = m_merge(p, s);
+        let mg = Tree { count: l.count + r.count + 1, kids: l.kids + r.kids };
+        assert forall|j: int| 0 <= j < u.kids.len() implies valid(#[trigger] u.kids[j], g, false) by {
+            if j < s { assert(u.kids[j] == p.kids[j]); }
+            else if j == s { assert(u.kids[j] == mg); }
+            else { assert(u.kids[j] == p.kids[j + 1]); }
+        }
+    }
+}
+
+/// The kernel preconditions at the repair: the steal takes from a sibling
+/// with pairs into a child with room; the merge fits in one node.
+pub open spec fn fix_premises(p: Tree, i: nat) -> bool {
+    if i > 0 && p.kids[i - 1].count + p.kids[i as int].count + 1 > 11 {
+        p.kids[i - 1].count > 0 && p.kids[i as int].count < 11
+    } else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 {
+        p.kids[0].count < 11 && p.kids[1].count > 0
+    } else {
+        let s: nat = if i > 0 { (i - 1) as nat } else { 0 };
+        s < p.count && p.kids[s as int].count + p.kids[s + 1 as int].count + 1 <= 11
+    }
+}
+
+/// Removal at every level: one pair fewer, the node `low`, and every repair
+/// under its kernel preconditions.
+pub proof fn rem_props(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), rpath_ok(t, h, path),
+    ensures pairs(rem(t, h, path), h) + 1 == pairs(t, h), low(rem(t, h, path), h, root),
+    decreases h,
+{
+    if h > 0 {
+        let e = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let c0 = t.kids[e as int];
+        rem_props(c0, (h - 1) as nat, false, rest);
+        let c = rem(c0, (h - 1) as nat, rest);
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, c) };
+        valid_is_loose(c0, (h - 1) as nat, false);
+        kpairs_update(t.kids, (h - 1) as nat, e, c);
+        if c.count < 5 {
+            fix_step(u, h, root, e);
+        } else {
+            low_floor_is_valid(c, (h - 1) as nat);
+            assert forall|j: int| 0 <= j < u.kids.len() implies valid(#[trigger] u.kids[j], (h - 1) as nat, false) by {
+                if j != e { assert(u.kids[j] == t.kids[j]); }
+            }
+        }
+    }
+}
+
+/// `remove_at` with `shrink_root`: one pair fewer, a valid root, and the
+/// height never above the old one.
+pub proof fn rem_root_words(t: Tree, h: nat, path: Seq<nat>)
+    requires valid(t, h, true), rpath_ok(t, h, path),
+    ensures
+        pairs(rem_root(t, h, path).0, rem_root(t, h, path).1) + 1 == pairs(t, h),
+        rem_root(t, h, path).1 <= h,
+        valid(rem_root(t, h, path).0, rem_root(t, h, path).1, true),
+{
+    rem_props(t, h, true, path);
+    let r = rem(t, h, path);
+    if h > 0 && r.count == 0 {
+        low_is_loose(r, h, true);
+        shrink_root_words(r, h);
+        assert(valid(r.kids[0], (h - 1) as nat, false));
+        valid_false_is_root(r.kids[0], (h - 1) as nat);
+    }
+}
+
+proof fn valid_false_is_root(t: Tree, h: nat)
+    requires valid(t, h, false),
+    ensures valid(t, h, true),
+{
+}
+
 }

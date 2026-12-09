@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'c1b6e02cb39f672cfc0cdb5df5716513590ef1843ef0d682346dbfcffb40dac5',
     HARNESSES: '9fc7c8cc1a2a3cd91ca7f710009dbe5ba1fa5949f3b3783115a4e6f711451a8a',
-    MODEL: '928d2b11f633ccee0f0118c005cc493ec3c9222fe8e9a6ee79922de7d1ab9a5c',
+    MODEL: '94ab4150b536722a7a097095edd2f57ed34d34a63936d6fd613802d54a6e3d01',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -184,8 +184,8 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
-                     'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed']
-MINIMUM_VERIFIED = 88
+                     'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words']
+MINIMUM_VERIFIED = 101
 
 
 def strip(text):
@@ -518,6 +518,9 @@ KANI_CONTROLS = [
 # Part B and C defects: a weakened statement or model in a copy; Verus must
 # report at least one error (not a syntax or type error).
 VERUS_CONTROLS = [
+    ('removal-floor-lowered', MODEL, "    t.count <= 11 && (root || t.count >= 4)\n", "    t.count <= 11 && (root || t.count >= 3)\n"),
+    ('removal-keeps-the-leaf-pair', MODEL, "    if h == 0 { Tree { count: (t.count - 1) as nat, kids: t.kids } }",
+     "    if h == 0 { Tree { count: t.count, kids: t.kids } }"),
     ('map-words-packed-height-without-full-left-children', MODEL,
      '            && (forall|i: int| 0 <= i < t.count ==> full(#[trigger] t.kids[i], (h - 1) as nat))\n', ''),
     ('model-drops-the-height-refusal', MODEL, '        ins(t, h, path) is Split ==> h < bits - 1,\n', ''),

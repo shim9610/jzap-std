@@ -1601,7 +1601,6 @@ BM = 'src/collections/btree_map.rs'
 BULK = 'src/collections/btree_map/bulk.rs'
 OPS = 'src/collections/btree_map/operations.rs'
 ITER = 'src/collections/btree_map/iter.rs'
-NO_REMOVAL = d('uncovered', 'no removal model yet (the rebalance loop of remove_at); the len store needs it')
 NO_SPLIT_OFF = d('uncovered', 'no split_off model yet')
 CLONE_LABEL = 'identity model; clone faithfulness is projection-only'
 MOVE_LABEL = 'identity model; move faithfulness is projection-only'
@@ -1617,7 +1616,9 @@ BTREE_SITES = {
     ('write', BM, 'BTreeMap', 'clear', 'self.len=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
     ('write', BM, 'BTreeMap', 'clear', 'self.height=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
     ('method', BM, 'BTreeMap', 'clear', 'self.root.take()', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
-    ('write', BM, 'BTreeMap', 'remove_at', 'self.len=Checked::new(sub(self.len(),1))', 1): NO_REMOVAL,
+    ('write', BM, 'BTreeMap', 'remove_at', 'self.len=Checked::new(sub(self.len(),1))', 1):
+        mt('rem_root', ['rem_root_words'], note='the predecessor swap moves no count; shrink_root pinned',
+           callers=[(BM, 'BTreeMap', 'shrink_root')]),
     ('write', BM, 'BTreeMap', 'shrink_root', 'self.root=Some(child)', 1): mt('m_shrink_root', ['shrink_root_words']),
     ('write', BM, 'BTreeMap', 'shrink_root', 'self.height=Checked::new(sub(self.height.get(),1))', 1):
         mt('m_shrink_root', ['shrink_root_words']),
@@ -1699,6 +1700,7 @@ BTREE_BODIES = {
     ('src/collections/btree_map.rs', 'BTreeMap', 'commit_insert'): 'c904552476928fc86f3079b7eaf74717a23295baa3536c1d097537cfc61fdda6',
     ('src/collections/btree_map.rs', 'BTreeMap', 'new_in'): 'd66ab9e351613a17606dbe9e9fb18c3ee7ee3953df1c5ff9a36f77140a6f8112',
     ('src/collections/btree_map.rs', 'BTreeMap', 'plan_insert'): '0c99d768fc652aca5de355b29e852fc05012a46c0936c73b607ae065bce9ec31',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'remove_at'): '2317edd740bc34e52a61f29624146ef8af97d0f44f13a8a767c9b7262d997da6',
     ('src/collections/btree_map.rs', 'BTreeMap', 'shrink_root'): '18f4eeab878c9d60047ffb45af7254a68d83a6cf82b51419db1724a78277b26c',
     ('src/collections/btree_map.rs', 'BTreeMap', 'try_insert_at'): '46f9305e22a6e880548c7eeed635af65386c109b13f8a38a3a22549ac1a962de',
     ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'bulk_push'): '977e7fda5c844d5e6474245dedb0ca1aef4bb580a4385a2d820a977f66ed9368',
@@ -1727,6 +1729,7 @@ MAP_THEOREM_PINS = {
     'push_root_height_below': '38621fb33e6c362af0e4917da91776c1da0582b4ceeb55b0592e40b9607db285',
     'push_root_keeps_packed': 'aa6526e123df193c7ec2a9dfcefa9f3fe9cf417a9492e0da083d962bde06a0f5',
     'first_pair_is_packed': '987e0b1babb67b8e71559725e009c02ba35f32dac47c82851b76a4c6085ca4a2',
+    'rem_root_words': '7f6c92c76f118a0988716a65d11c81d5a1afeb44c700a0d64cf2c6785cfa2067',
 }
 # Pinned signatures of `pinned-signature` sites.
 BTREE_SIGNATURES = {('src/collections/btree_map/node.rs', 'set_len'): 'pub(super)unsafefnset_len<K,V>(node:Link<K,V>,n:usize)'}

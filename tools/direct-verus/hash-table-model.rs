@@ -1116,4 +1116,223 @@ fn retire_next(c: &mut Vec<u8>, buckets: usize, len: &mut usize, s: &mut ScanSta
     r
 }
 
+/// `ExtractIf::try_next`: scan until the predicate answers true, then erase
+/// that slot; the table stays valid and the frontier is kept.
+fn extract_if_next(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usize, s: &mut ScanState,
+    Ghost(lo): Ghost<int>, hit: &Vec<bool>, tomb: &Vec<bool>) -> (r: Option<usize>)
+    requires table(old(c)@, buckets as int, *old(len) as int, *old(growth) as int),
+        frontier(old(c)@, buckets as int, *old(s), lo), lo >= 0,
+    ensures table(final(c)@, buckets as int, *final(len) as int, *final(growth) as int),
+        match r {
+            Some(i) => lo <= i < buckets && full(old(c)@[i as int]) && *final(len) == *old(len) - 1
+                && frontier(final(c)@, buckets as int, *final(s), i + 1),
+            None => final(s).remaining == 0,
+        },
+{
+    let ghost mut cur = lo;
+    let mut k = 0usize;
+    loop
+        invariant table(c@, buckets as int, *len as int, *growth as int), frontier(c@, buckets as int, *s, cur),
+            cur >= lo, c@ == old(c)@, *len == *old(len), *growth == *old(growth),
+        ensures s.remaining == 0, c@ == old(c)@, *len == *old(len), *growth == *old(growth),
+        decreases s.remaining,
+    {
+        let r = scan_next(c, buckets, s, Ghost(cur));
+        match r {
+            None => { break; }
+            Some(i) => {
+                if pick(hit, k) {
+                    let v = if pick(tomb, k) { DELETED } else { EMPTY };
+                    proof {
+                        write_keeps_frontier(c@, buckets as int, *s, i as int, v);
+                        erase_keeps_table(c@, buckets as int, *len as int, *growth as int, i as int, v);
+                        count_bound(c@, buckets as int, is_full());
+                        count_bound(c@, buckets as int, is_deleted());
+                    }
+                    set_control(c, buckets, i, v);
+                    *len = *len - 1;
+                    if v == EMPTY { *growth = *growth + 1; }
+                    return Some(i);
+                }
+                proof { cur = i + 1; }
+                k = if k < usize::MAX { k + 1 } else { k };
+            }
+        }
+    }
+    None
+}
+
+// ---- Copies: `try_clone` (per-slot copy, then the whole control array, as
+// `try_clone_copy`), `resize`, and the insert step of `try_clone_in`.
+
+/// `HashMap::try_clone`: the result counts the full source slots one by one,
+/// then takes every control byte and the source `growth`; it is a valid table
+/// with the source counts.
+fn try_clone(src: &Vec<u8>, buckets: usize, len: usize, growth: usize) -> (out: (Vec<u8>, usize, usize))
+    requires table(src@, buckets as int, len as int, growth as int),
+    ensures table(out.0@, buckets as int, out.1 as int, out.2 as int), out.0@ == src@, out.1 == len, out.2 == growth,
+{
+    let n = buckets + 16;
+    let mut dst: Vec<u8> = Vec::new();
+    let mut k = 0usize;
+    while k < n
+        invariant n == buckets + 16, k <= n, dst@.len() == k, forall|j: int| 0 <= j < k ==> #[trigger] dst@[j] == EMPTY,
+        decreases n - k,
+    {
+        dst.push(EMPTY);
+        k = k + 1;
+    }
+    proof {
+        empty_table_exists(buckets as int);
+        assert(dst@ =~= Seq::new((buckets + 16) as nat, |j: int| EMPTY));
+    }
+    let mut dlen = 0usize;
+    let mut index = 0usize;
+    while index < buckets
+        invariant layout(dst@, buckets as int), table(src@, buckets as int, len as int, growth as int),
+            index <= buckets, dlen as int == count(dst@, buckets as int, is_full()),
+            dlen as int == count(src@, index as int, is_full()),
+            forall|j: int| 0 <= j < index ==> #[trigger] dst@[j] == (if full(src@[j]) { src@[j] } else { EMPTY }),
+            forall|j: int| index <= j < buckets ==> #[trigger] dst@[j] == EMPTY,
+        decreases buckets - index,
+    {
+        let b = src[index];
+        if b & 0x80 == 0 {
+            proof {
+                assert(b & 0x80 == 0 ==> b < 0x80) by(bit_vector);
+                set_slot_counts(dst@, buckets as int, index as int, b, is_full());
+                count_bound(src@, buckets as int, is_full());
+                count_mono(src@, index as int + 1, buckets as int, is_full());
+            }
+            set_control(&mut dst, buckets, index, b);
+            dlen = dlen + 1;
+        } else {
+            proof { assert(b & 0x80 != 0 ==> b >= 0x80) by(bit_vector); }
+        }
+        index = index + 1;
+    }
+    // `ptr::copy_nonoverlapping` of all `buckets + 16` control bytes.
+    let mut k = 0usize;
+    while k < n
+        invariant n == buckets + 16, n == dst@.len(), n == src@.len(), k <= n,
+            forall|j: int| 0 <= j < k ==> #[trigger] dst@[j] == src@[j],
+        decreases n - k,
+    {
+        dst.set(k, src[k]);
+        k = k + 1;
+    }
+    proof { assert(dst@ =~= src@); }
+    (dst, dlen, growth)
+}
+
+/// `HashMap::resize`: every scanned source pair is placed by `vacant` in a
+/// fresh table of `nb` buckets; the result is a valid table holding `len`
+/// pairs with `growth = capacity_for(nb - 1) - len`, or an error (the source
+/// is never written).
+fn resize(src: &Vec<u8>, buckets: usize, len: usize, nb: usize, hashes: &Vec<u64>) -> (out: Option<(Vec<u8>, usize, usize)>)
+    requires layout(src@, buckets as int), len as int == count(src@, buckets as int, is_full()), shape(nb as int),
+    ensures out matches Some(t) ==> table(t.0@, nb as int, t.1 as int, t.2 as int) && t.1 == len,
+{
+    let n = nb + 16;
+    let mut dst: Vec<u8> = Vec::new();
+    let mut k = 0usize;
+    while k < n
+        invariant n == nb + 16, k <= n, dst@.len() == k, forall|j: int| 0 <= j < k ==> #[trigger] dst@[j] == EMPTY,
+        decreases n - k,
+    {
+        dst.push(EMPTY);
+        k = k + 1;
+    }
+    proof {
+        empty_table_exists(nb as int);
+        assert(dst@ =~= Seq::new((nb + 16) as nat, |j: int| EMPTY));
+        count_all_empty(dst@, nb as int);
+        scan_new(src@, buckets as int, len as int);
+        count_bound(src@, buckets as int, is_full());
+    }
+    let mut s = ScanState { group: 0, bits: 0, remaining: len };
+    let ghost mut lo: int = 0;
+    let mut placed = 0usize;
+    let mut q = 0usize;
+    loop
+        invariant layout(dst@, nb as int), layout(src@, buckets as int), frontier(src@, buckets as int, s, lo),
+            placed as int == count(dst@, nb as int, is_full()), count(dst@, nb as int, is_deleted()) == 0,
+            placed + s.remaining == len, lo >= 0,
+        ensures s.remaining == 0, placed == len, layout(dst@, nb as int),
+            placed as int == count(dst@, nb as int, is_full()), count(dst@, nb as int, is_deleted()) == 0,
+        decreases s.remaining,
+    {
+        let r = scan_next(src, buckets, &mut s, Ghost(lo));
+        match r {
+            None => { break; }
+            Some(i) => {
+                proof { lo = i + 1; }
+                let h = if q < hashes.len() { hashes[q] } else { 0 };
+                q = if q < usize::MAX { q + 1 } else { q };
+                let target = vacant(&dst, nb, h);
+                match target {
+                    None => { return None; }
+                    Some(t) => {
+                        let tg = tag(h);
+                        proof {
+                            // No DELETED in the destination: a vacant byte is EMPTY.
+                            if dst@[t as int] == DELETED { count_none_contra(dst@, nb as int, t as int); }
+                            set_slot_counts(dst@, nb as int, t as int, tg, is_full());
+                            set_slot_counts(dst@, nb as int, t as int, tg, is_deleted());
+                            count_bound(dst@, nb as int, is_full());
+                        }
+                        set_control(&mut dst, nb, t, tg);
+                        placed = placed + 1;
+                    }
+                }
+            }
+        }
+    }
+    let cap = if nb - 1 < 8 { nb - 1 } else { nb / 8 * 7 };
+    if cap < len {
+        return None;
+    }
+    Some((dst, len, cap - len))
+}
+
+/// A DELETED byte below `n` makes the DELETED count positive.
+proof fn count_none_contra(c: Seq<u8>, n: int, t: int)
+    requires 0 <= t < n <= c.len(), c[t] == DELETED,
+    ensures count(c, n, is_deleted()) > 0,
+    decreases n,
+{
+    if n - 1 > t { count_none_contra(c, n - 1, t); }
+}
+
+/// The raw part of `HashMap::try_insert` (used by `try_clone_in`): an
+/// occupied answer replaces nothing in the control bytes; a vacant answer is
+/// filled with the tag when growth allows it (an EMPTY byte needs growth).
+fn insert_one(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usize, hash: u64, o: &Vec<bool>) -> (placed: bool)
+    requires table(old(c)@, buckets as int, *old(len) as int, *old(growth) as int),
+    ensures table(final(c)@, buckets as int, *final(len) as int, *final(growth) as int),
+        placed ==> *final(len) == *old(len) + 1,
+        !placed ==> *final(len) == *old(len),
+{
+    let r = find_insert(c, buckets, hash, o);
+    match r {
+        Some(InsertSlot::Vacant(i)) => {
+            let byte = c[i];
+            proof { assert(class(c@[i as int])); }
+            if byte == EMPTY && *growth == 0 {
+                return false;
+            }
+            let t = tag(hash);
+            proof {
+                insert_keeps_table(c@, buckets as int, *len as int, *growth as int, i as int, t);
+                count_bound(c@, buckets as int, is_full());
+            }
+            set_control(c, buckets, i, t);
+            *len = *len + 1;
+            if byte == EMPTY { *growth = *growth - 1; }
+            true
+        }
+        _ => false,
+    }
+}
+
 } // verus!

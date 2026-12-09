@@ -922,6 +922,18 @@ def auto_trait_basis(contract, site, verified, closure=None):
     return auto_trait_basis.basis(contract, site, verified, closure)
 
 
+# Issue #16 unit 5, the hash basis (owner decision d2be10c on claude/busy-turing-9o50cg):
+# rows granted by scripts/hash_rowcheck.py. Closed as a follow-up, NOT completion: the basis
+# is not in NAMED_BASES, its rows are in BLOCKING, and the certificate lists them in the
+# separate "follow-up" group, never in a proved or completed count.
+HASH_FOLLOWUP = 'model-projection@kani-k46'
+
+
+def hash_basis(contract, site, verified):
+    import hash_rowcheck
+    return hash_rowcheck.basis(contract, site, verified)
+
+
 TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
 
 
@@ -1474,10 +1486,16 @@ STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, HASH_FOLLOWUP, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
 NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
                CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT)
+# The follow-up bases (owner decision d2be10c): reported under their own names and
+# counts in a separate group; their rows block completion.
+FOLLOW_UP = (HASH_FOLLOWUP,)
+# Every disposition that blocks completion.
+BLOCKING = FOLLOW_UP + (STATED_NOT_PROVED, UNPROVED)
+assert not set(FOLLOW_UP) & set(NAMED_BASES), 'a follow-up basis is also a named basis'
 
 
 def premise(contract):
@@ -1530,6 +1548,9 @@ def disposition(contract, verified, closure=None, site=None):
     auto = auto_trait_basis(contract, site, verified, closure) if basis is None else None
     if auto:
         return auto
+    followup = hash_basis(contract, site, verified) if basis is None else None
+    if followup:
+        return followup
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

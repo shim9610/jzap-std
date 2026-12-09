@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Per-row checker of the draft hash basis `model-projection@kani-k46` (issue #16 unit 5).
+"""Per-row checker of the hash basis `model-projection@kani-k46` (issue #16 unit 5).
 
-Owner decision `be2bd7f` (local-plus-model direction) and the coordinator's
-request after `02cc31c`. This checker decides, row by row, whether a stated
-hash-table row meets every condition of the draft basis. It MOVES NO ROW and
-grants no basis: it reports the rows that would move and why the rest stay.
-`premise_status.py` is not changed.
+Owner decisions `be2bd7f` (local-plus-model direction) and `d2be10c` (the basis
+is closed as a follow-up, not as completion). This checker decides, row by row,
+whether a stated hash-table row meets every condition of the basis. `run`
+returns one token per granted row; `premise_status.disposition` gives the basis
+only to a row whose token is in the verified set. A granted row leaves
+`premise-stated-not-proved` but still BLOCKS completion: the certificate lists
+it in the separate "follow-up" group and never adds it to a proved or
+completed count. Rows count only after the coordinator's verification.
+
+Limit of `d2be10c`: a row in `IntoIter::fold` (Kani covers tables of at most
+2^4 buckets there) or in `Drain::fold` does not take the basis (`LIMITED`).
 
 A stated row would move only when all of these hold:
 
@@ -26,8 +32,8 @@ A stated row would move only when all of these hold:
    text control detected), and `verify_hash_map.py --kani --mutations` passed
    (the I3 model and its controls).
 
-Each row that would move is printed with the draft basis, the label (reviewed
-projection; Kani at most 2^46 buckets), and the Kani bound of its harnesses.
+Each row that would move is printed with the basis, the label of `d2be10c`,
+and the Kani bound of its harnesses.
 """
 import argparse
 import collections
@@ -39,7 +45,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 BASIS = 'model-projection@kani-k46'
-LABEL = 'relies on a reviewed projection; Kani covers tables of at most 2^46 buckets, not 2^47 or more; model at every size'
+LABEL = ('relies on a reviewed projection; Kani covers tables of at most 2^46 buckets, not 2^47 or more; '
+         'the model covers every size')
+# Owner decision d2be10c: rows in these functions stay stated until they are covered.
+LIMITED = {
+    ('src/collections/hash_map/iter.rs', 'IntoIter', 'fold'):
+        'owner decision d2be10c: IntoIter::fold is covered by Kani only for tables of at most 2^4 buckets',
+    ('src/collections/hash_map/iter.rs', 'Drain', 'fold'):
+        'owner decision d2be10c: a row relying on Drain::fold does not take the basis',
+}
 T = 'trial_'
 RT = 'retire_'
 # contract -> dict(model=[...], kani={function: [harnesses]} or [], stays=reason or None)
@@ -141,7 +155,7 @@ def receipt_reasons(r):
     return reasons, passed
 
 
-def evaluate(root=ROOT, rows=None, rcpt=None, contracts=None, pinned=None):
+def evaluate(root=ROOT, rows=None, rcpt=None, contracts=None, pinned=None, limited=None):
     import hash_local
     import premise_status
     contracts = CONTRACTS if contracts is None else contracts
@@ -153,6 +167,7 @@ def evaluate(root=ROOT, rows=None, rcpt=None, contracts=None, pinned=None):
     except AssertionError as e:
         common.append('projection or writer check fails on the current source: ' + str(e.args[0][0] if e.args else e))
     pinned = pinned_functions() if pinned is None else pinned
+    limited = LIMITED if limited is None else limited
     names = hash_local.model_functions(root) | hash_local.model_functions_i3(root)
     if rows is None:
         import hash_map_bindings
@@ -167,6 +182,8 @@ def evaluate(root=ROOT, rows=None, rcpt=None, contracts=None, pinned=None):
         owner = site.get('context', '').split('<')[0].strip()
         function = site.get('function', '')
         reasons = list(common)
+        if (file, owner, function) in limited:
+            reasons.append(limited[(file, owner, function)])
         entry = contracts.get(contract)
         harnesses = []
         if entry is None:
@@ -192,7 +209,7 @@ def evaluate(root=ROOT, rows=None, rcpt=None, contracts=None, pinned=None):
                         reasons=reasons))
     moving = [r for r in out if r['would_move']]
     stays = collections.Counter(r['reasons'][0] for r in out if not r['would_move'])
-    return dict(moved=0, note='no row moved; premise_status.py is unchanged', stated=len(out),
+    return dict(basis=BASIS, label=LABEL, blocks_completion=True, stated=len(out),
                 would_move=dict(rows=len(moving), by_contract=dict(collections.Counter(r['contract'] for r in moving))),
                 stays=dict(rows=len(out) - len(moving), first_reason=dict(stays)), rows=out)
 
@@ -232,7 +249,45 @@ def controls(rcpt):
     bad['hash_map']['status'] = 'fail'
     r = evaluate(rcpt=bad)
     rows.append(dict(name='i3-receipt-failed', detected=count(r) == 0 and len(moving) > 0))
+    # 6. The limit of d2be10c dropped: the fold rows would then move.
+    r = evaluate(rcpt=rcpt, limited={})
+    rows.append(dict(name='fold-limit-dropped', detected=count(r) > len(moving)))
     return rows
+
+
+def token(contract, site):
+    """The verified-set token of one granted row."""
+    owner = site.get('context', '').split('<')[0].strip()
+    return '%s:%s:%s:%s::%s' % (BASIS, contract, site.get('file'), owner, site.get('function', ''))
+
+
+def run(root=ROOT, rcpt=None):
+    """Evaluate with the controls; tokens only when every control is detected."""
+    rcpt = receipts(root) if rcpt is None else rcpt
+    result = evaluate(root, rcpt=rcpt)
+    result['controls'] = controls(rcpt)
+    tokens = set()
+    if all(c['detected'] for c in result['controls']):
+        tokens = {token(r['contract'], dict(file=r['file'], context=r['owner'], function=r['function']))
+                  for r in result['rows'] if r['would_move']}
+    result['tokens'] = len(tokens)
+    return result, tokens
+
+
+def basis(contract, site, verified):
+    """BASIS for a row whose token is verified, else None. The row still blocks completion."""
+    if site is None or contract not in CONTRACTS:
+        return None
+    return BASIS if token(contract, site) in verified else None
+
+
+def lines(result):
+    """The follow-up group: every granted row with the label."""
+    out = []
+    for r in result['rows']:
+        if r['would_move']:
+            out.append('%s %s::%s (%s): %s' % (r['contract'], r['owner'], r['function'], r['file'], '; '.join(r['labels'])))
+    return out
 
 
 def main():
@@ -246,7 +301,7 @@ def main():
         result['controls'] = controls(rcpt)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Path(args.output).write_text(json.dumps(result, indent=1) + '\n')
-    print(json.dumps(dict(moved=result['moved'], stated=result['stated'], would_move=result['would_move'],
+    print(json.dumps(dict(stated=result['stated'], would_move=result['would_move'],
                           stays=result['stays'], controls=[(c['name'], c['detected']) for c in result.get('controls', [])]),
                      indent=1))
     if args.controls:

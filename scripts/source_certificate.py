@@ -14,13 +14,16 @@ pinned-drop-model, relaxed-projection and instantiated-kani@method (approved on
 2026-11-30, each under its own name), premise-stated-not-proved (verified
 contract, premise only stated) and unproved (no verified contract).
 Completion requires no premise-stated-not-proved and no unproved row.
+model-projection@kani-k46 (owner decision d2be10c) is a follow-up basis: its
+rows are listed in a separate "follow-up" group, block completion, and are
+never added to a proved or completed count.
 """
 import argparse,fcntl,hashlib,json,os,py_compile,re,subprocess,time
 from pathlib import Path
 
 from certificate_artifacts import collect, digest, identity, publish
 from link_call_graph import PAIR_WINDOW_PATH, is_pair_window_edge
-from premise_status import (DISPOSITIONS, INSTANTIATED, INSTANTIATED_GUARD, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, PINNED_DROP, STATED_NOT_PROVED, TRUSTED, UNPROVED,
+from premise_status import (BLOCKING, FOLLOW_UP, DISPOSITIONS, INSTANTIATED, INSTANTIATED_GUARD, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, PINNED_DROP, STATED_NOT_PROVED, TRUSTED, UNPROVED,
                             check_instantiated, check_row_bases, check_verified_callers, disposition, verified_function_names)
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -36,7 +39,7 @@ STAGES={
     'string': ('verus kani panic-audit', ('string',)),
     'btree': ('verus kani panic-audit', ('btree',)),
     'btree-set': ('verus kani panic-audit', ('btree-set',)),
-    'hash-map': ('verus kani panic-audit', ('hash-map',)),
+    'hash-map': ('verus kani panic-audit', ('hash-map','hash-local','hash-trial')),
     'hash-set': ('verus kani panic-audit', ('hash-set',)),
     'binary-heap': ('verus kani miri panic-audit', ('binary-heap',)),
     'deque': ('verus kani panic-audit', ('deque',)),
@@ -166,6 +169,8 @@ RECEIPTS={
     'btree':['target/verification/btree/proofs/summary.json'],
     'btree-set':['target/verification/btree-set/proofs/summary.json'],
     'hash-map':['target/verification/hash-map/proofs/summary.json'],
+    'hash-local':['target/verification/hash-local/summary.json'],
+    'hash-trial':['target/verification/hash-trial/summary.json'],
     'hash-set':['target/verification/hash-set/proofs/summary.json'],
     'binary-heap':['target/verification/binary-heap/proofs/summary.json'],
     'deque':['target/verification/vec-deque/proofs/summary.json'],
@@ -257,6 +262,10 @@ def commands(out,profiles):
         'btree': (['python3','scripts/verify_btree.py','--mutations','--kani'],{}),
         'btree-set': (['python3','scripts/verify_btree_set.py','--mutations','--kani'],{}),
         'hash-map': (['python3','scripts/verify_hash_map.py','--kani','--mutations'],{}),
+        # Issue #16 unit 5, the follow-up basis model-projection@kani-k46 (owner decision d2be10c):
+        # the loop model with its controls, then the single-slot Kani harnesses with theirs.
+        'hash-local': (['python3','scripts/hash_local.py','--verus','--controls'],{}),
+        'hash-trial': (['python3','scripts/hash_slot_trial.py','--controls'],{}),
         'hash-set': (['python3','scripts/verify_hash_set.py','--kani','--mutations'],{}),
         'binary-heap': (['python3','scripts/verify_binary_heap.py','--kani','--mutations'],{}),
         'deque': (['python3','scripts/verify_deque.py','--kani','--mutations'],{}),
@@ -473,6 +482,8 @@ def main():
     assert btree_set['status']=='pass' and btree_set['source_unchanged'] and btree_set['complete']
     assert run('hash-map')==0
     hash_map=json.loads(evidence(ROOT/'target/verification/hash-map/proofs/summary.json').read_text())
+    assert run('hash-local')==0
+    assert run('hash-trial')==0
     assert hash_map['complete'] and hash_map['source_unchanged']
     assert run('hash-set')==0
     hash_set=json.loads(evidence(ROOT/'target/verification/hash-set/proofs/summary.json').read_text())
@@ -644,6 +655,12 @@ def main():
     import auto_trait_basis
     auto_trait,auto_tokens=auto_trait_basis.run(ROOT,out/'auto-trait-basis')
     verified|=auto_tokens
+    # Issue #16 unit 5, the follow-up basis model-projection@kani-k46 (owner decision d2be10c):
+    # rows the hash row checker grants, with its controls detected, on this run's receipts.
+    import hash_rowcheck
+    hash_followup,hash_tokens=hash_rowcheck.run(ROOT,dict(local=json.loads(evidence(ROOT/'target/verification/hash-local/summary.json').read_text()),
+        trial=json.loads(evidence(ROOT/'target/verification/hash-trial/summary.json').read_text()),hash_map=hash_map))
+    verified|=hash_tokens
     # The owner-credit contracts proved over the product local ledger: the
     # contract predicates of the direct target ledger-refinement are the
     # projection's clauses (the solver run is direct:ledger-refinement).
@@ -662,7 +679,13 @@ def main():
     # A row whose premise is only stated is open: the certificate is complete
     # only when no row is premise-stated-not-proved or unproved. Rows of the
     # approved named bases do not block and are reported under their own names.
-    open_source=counts[UNPROVED]+counts[STATED_NOT_PROVED]
+    # Follow-up rows (owner decision d2be10c) block too and are never counted as proved or completed.
+    open_source=counts[UNPROVED]+counts[STATED_NOT_PROVED]+sum(counts[name] for name in FOLLOW_UP)
+    assert set(BLOCKING)=={UNPROVED,STATED_NOT_PROVED,*FOLLOW_UP}
+    follow_up=dict(bases=list(FOLLOW_UP),blocks_completion=True,label=hash_rowcheck.LABEL,
+                   count=sum(counts[name] for name in FOLLOW_UP),
+                   rows=[dict(site=row['site'],contract=row['contract'],disposition=row['disposition']) for row in source_obligations if row['disposition'] in FOLLOW_UP],
+                   row_check={k:v for k,v in hash_followup.items() if k!='rows'})
     unproved_edges=sum(b['disposition'] not in ('guard-unreachable-under-verified-source-contracts','no-unproved-library-originating-edge') for b in branches+forward)
     full_profiles=set(args.profiles.split(','))=={'release','release-lto','release-checked','debug'}
     complete=not args.reuse_models and full_profiles and not open_source and not unproved_edges and owner['source_closure_complete'] and all(
@@ -670,12 +693,14 @@ def main():
     report=dict(complete=complete,status='pass' if complete else 'development-only',
         source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
-        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,
+        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,follow_up=follow_up,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
             'and zero unproved link edges; instantiated-kani, instantiated-kani@method, instantiated-kani+local, instantiated-kani+trust, '
             'trust-boundary, pinned-drop-model, relaxed-projection and pinned-ownership-induction rows are reported under '
             'their own names and counts and do not block (pinned-ownership-induction is granted only when every fact '
-            'a row relies on is proved or a Rust guarantee; otherwise the row stays premise-stated-not-proved)',
+            'a row relies on is proved or a Rust guarantee; otherwise the row stays premise-stated-not-proved); '
+            'model-projection@kani-k46 rows are a separate follow-up group: they block completion and are never '
+            'added to a proved or completed count (owner decision d2be10c)',
         steps=steps,reused_models=args.reuse_models,bplus=bplus,
         campaign=dict(started_ns=started,invocations=invocations,actions=context),
         scope='Numeric overflow-to-memory and internal guard unreachability for the checked Box/Vec/String/Rc/Arc/BTreeMap/BTreeSet/HashMap/HashSet/BinaryHeap/VecDeque/Scratch/checked-slice and concurrent-budget source contracts and Linux x86_64 link fixtures. Direct Rust/Verus kernels and reviewed source projections remain distinct evidence. Rust/compiler/core ABI, valid allocator, safe ownership, public unsafe and returning callback contracts remain explicit; actual alias/initialization/drop scenarios are checked by the separate Miri/ASan/compiler suites.')
@@ -689,6 +714,10 @@ def main():
         print(f'row basis {contract}: '+', '.join(f'{n} {basis}' for basis,n in sorted(used.items())),flush=True)
     for line in auto_trait_basis.lines(auto_trait,{tuple(k.rsplit(':',1)[:1])+(int(k.rsplit(':',1)[1]),):v for k,v in auto_trait['dispositions'].items()}):
         print('auto-trait-shadow '+line,flush=True)
+    print(f'follow-up (blocks completion; not proved, not completed): {follow_up["count"]} rows',flush=True)
+    for row in follow_up['rows']:
+        print(f'follow-up {row["disposition"]} {row["contract"]} {row["site"]["file"]}:{row["site"].get("line")} '
+              f'{row["site"].get("function","")}: {hash_rowcheck.LABEL}',flush=True)
     return int(not complete)
 
 

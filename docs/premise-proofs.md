@@ -13536,9 +13536,12 @@ of 2026-12-09", item 1, recorded in `10142d6`). Applied here:
   verifies.
 
 **Machine-code identity.** The recorded conditions name `bytecheck.sh` and
-the commit `72c1872`; neither exists in this repository (no branch of
-`origin` contains `72c1872`; the hash appears in this document as the base of
-a unit 2 check). The check was run in the form of rule F, against the head
+the commit `72c1872`. Correction (2026-12-09): `72c1872` does exist on
+`origin` (a unit 2 commit, "Record rule F and the Verus ghost-state probe of
+unit 2"); this session's clone is shallow and did not contain it, so the
+earlier statement that it does not exist was wrong. `bytecheck.sh` is the
+coordinating session's local wrapper and covers no B-tree executable. The
+coordinator corrected the record (`d069a76`) and accepted the check below. The check was run in the form of rule F, against the head
 before the contract (`35bb20d`, the merge of `10142d6` into this branch):
 release builds with `RUSTFLAGS="-C symbol-mangling-version=v0"`, a fresh
 target directory for every build, all in the same directory, of the five

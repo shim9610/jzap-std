@@ -14023,3 +14023,68 @@ code (160 and 139 `jzap::collections::hash_map` symbols). `codegen_diff.py`
 on those two: 800 and 835 bodies, 0 different. The offline build needed the
 locked optional dependency `brie-tree` in the local cache (`cargo fetch
 --locked`).
+
+#### Hash table, local-plus-model step 2: the Verus loop model (2026-12-09)
+
+`tools/direct-verus/hash-table-model.rs` is a standalone Verus crate, checked
+with `--no-cheating`. The runner `scripts/hash_local.py` checks that the code
+(comments stripped) has no `assume`, `admit`, `external_body`, external
+specification or `#[verifier::external...]`, and then runs Verus. No product
+file changes.
+
+**State and invariant.** The control array is `c: Seq<u8>` of
+`buckets + 16` bytes, with `buckets` a power of two (bit form) from 4 up to
+`usize::MAX / 2`. The invariant `layout` says:
+
+- every byte is full, `EMPTY` or `DELETED`;
+- each slot's mirror equals the slot;
+- a small table's bytes from `buckets` to 16 are `EMPTY` padding.
+
+The invariant `counted` says `len` is the number of full slots and
+`growth = capacity_for(mask) − len − tombstones`. `empty_table_exists`
+shows that a table of all `EMPTY` bytes satisfies `layout` and `counted`, so
+the invariant is not vacuous.
+
+**One-slot update.** `set_slot` writes a slot and its mirror:
+
+- `set_slot_counts`: the counts change by the class of the old and the new
+  byte;
+- `insert_keeps_table`, `erase_keeps_table` and `retire_keeps_len`: the deltas
+  that the trial and step 1 Kani harnesses check on the product writers.
+
+**Loop functions.** Each follows the product's control flow. Callback
+results (`equal`, `hash`, predicates, an unwind) come from arbitrary oracle
+sequences.
+
+| Model function | Product | Proved, at every size |
+| --- | --- | --- |
+| `read_group`, `read_vacant`, `first`, `clear` | `group::matching` / `vacant` / `any_empty` / `first_vacant`, `first`, `clear_first` (portable form) | lanes exactly the bytes of the class; lowest lane; one lane cleared |
+| `fill_group`, `take_cached`, `scan_next`, `fold_indices` | `Scan` | each full slot visited once, increasing; `remaining` exact; the `remaining = 0; return false` branch unreachable when `remaining > 0` |
+| `set_control`, `clear_run` | `set_control`, `Clear::run` (both `pending` values) | without `pending`: every full slot retired once, then all bytes `EMPTY`, `len = 0`, `growth = capacity`. With `pending`: every `DELETED` slot retired, valid table. Any group-aligned start: covers a run resumed after an unwind |
+| `find`, `find_insert`, `vacant` (with `wrap_lane`, `probe_next`, `groups`) | the probe loops | a returned slot is below the buckets and holds the tag (occupied) or a vacant byte. Termination is by the group count or the stride bound. The `first_vacant` fallback is reachable only in tables of 4 or 8 buckets |
+| `try_retain`, `extract_if_next`, `retire_next`, `retire_fold` (with `write_keeps_frontier`) | `HashMap::try_retain`, `ExtractIf::try_next`, `IntoIter`/`Drain` `next` and `fold` | erasing or retiring the visited slot keeps the scan frontier and the table; every pair visited once |
+| `try_clone`, `try_clone_copy`, `try_clone_in`, `insert_one` | `HashMap::try_clone`, `RawTable::try_clone_copy`, `HashMap::try_clone_in` (scan, then the raw insert step) | the copy is a valid table with the source counts; `try_clone_in` visits `len` pairs and keeps the result valid |
+| `resize` | `HashMap::resize` | every pair placed by `vacant` in a fresh table; the result holds `len` pairs with `growth = capacity − len`, or an error |
+| `rehash` | `RawTable::rehash` | `len` = full + pending throughout; the swap loop terminates (pending count drops); the end has no tombstones and `growth = capacity − len`; the `vacant` failure and an unwinding `hash` exit through `clear_run` with `pending` |
+
+`insert_one` returns "not placed" where the product's `try_insert` would
+first grow the table; the growth itself is `resize`.
+
+Result: 122 verified, 0 errors in 4 s.
+
+**Model controls** (`hash_local.py --controls`). Ten weakenings, each refused
+by Verus with a verification error and no compile error:
+
+- `mirror-one-past`;
+- `erase-growth-on-tombstone` and `insert-growth-kept`;
+- `scan-half-group` and `clear-len-kept`;
+- `probe-index-unmasked` and `vacant-without-byte-check`;
+- `rehash-move-on-tombstone`;
+- `layout-without-padding`;
+- `retain-growth-on-tombstone`.
+
+Found while building the model:
+- My first `layout` constrained bytes past the end of a small table's array.
+  It was corrected before any result was recorded.
+- `usize::MAX` is not fixed in Verus, so the size bound is
+  `buckets <= usize::MAX / 2` rather than a 64-bit constant.

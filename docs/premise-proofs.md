@@ -11751,3 +11751,31 @@ Recorded as follows:
 
 This supersedes the correction subsection above. Item 2 now has the effect
 stated here.
+
+#### Owner decision of 2026-12-09: hash table, a trial of the local-plus-model direction (replaces question 1)
+
+The owner proposed a direction: prove small cases with Kani, then extend them
+to every size with Verus. The coordinator explained what each part would be:
+
+| Part | Tool | Status of the evidence |
+| --- | --- | --- |
+| (1) Writers that change one slot and its mirror (`insert_at`, `erase`, `set_control`, the per-slot steps of the iterators) | actual-Rust Kani with `mask` a free word | a solver proof, if it is feasible: the change of `len`, `growth` and the tombstone count is determined by the old and new byte of the one slot, so the whole control array is not needed. Not yet tried |
+| (2) Loops over the whole table (`rehash`, `resize`, `Clear::run`, `try_clone`, the probe and scan loops) | a Verus model of the control array at every size | a model proof |
+| (3) Connection of (2) to the product loops | reviewed projection with pinned source text, as in the B-tree bases | not a proof; under decision 1 of the fourth set of 2026-11-30 such rows block completion unless the owner decides otherwise |
+
+Product-source Verus is not available for `RawTable`, because it holds a
+`NonNull`. Question 6 (`cfg(kani)` loop contracts on the product loops) stays
+as the alternative for part (2) that needs no projection.
+
+The owner's answer, in the owner's words: "한번 테스트해보자이방향으로"
+(let's test it in this direction). Question 1 (fixed bucket counts) is not
+taken. The hash unit is asked for a trial only:
+
+1. Try part (1) with `mask` a free word on the real product functions. Use
+   the existing approved bases and mechanisms only: no product change, and
+   harnesses only under `cfg(kani)`. Report time, memory, covers and
+   controls.
+2. Draft the scope of the Verus model for part (2) and the list of pinned
+   product bodies for part (3). Don't build the full model.
+3. Report and stop. No row moves, and no new basis name is granted, until the
+   owner decides on the trial result.

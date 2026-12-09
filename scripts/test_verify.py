@@ -1319,7 +1319,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, 'local-induction@projection': 0, 'model-projection@sampled-kani': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -3539,17 +3539,19 @@ class BTreeLocalTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'harness assumptions changed'):
             btree_local.check(ROOT, btree_local.PINS, statements)
 
-    def test_the_draft_grants_no_basis(self):
-        # The rule text awaits the owner: no disposition, no row and no count may change.
+    def test_btree_local_grants_no_basis_by_itself(self):
+        # The bases come only from the row checker's grant tokens (owner decisions of
+        # 2026-12-09): without them every B-tree contract stays stated.
         import btree_local
-        from premise_status import DISPOSITIONS, STATED_NOT_PROVED, disposition, premise
-        self.assertFalse(any('local' in name and 'projection' in name for name in DISPOSITIONS))
+        from premise_status import DISPOSITIONS, LOCAL_INDUCTION, SAMPLED_PROJECTION, STATED_NOT_PROVED, disposition, premise
+        self.assertIn(LOCAL_INDUCTION, DISPOSITIONS)
+        self.assertIn(SAMPLED_PROJECTION, DISPOSITIONS)
+        site = dict(file='src/collections/btree_map/node.rs', line=1, kind='call', function='split', context='')
         for name in ('btree_actual_insert', 'btree_actual_split', 'btree_commit_split_caller', 'btree_edge_index'):
             self.assertEqual(premise(name)['status'], 'stated-not-proved')
-            self.assertEqual(disposition(name, {name}), STATED_NOT_PROVED)
+            self.assertEqual(disposition(name, {name}, site=site), STATED_NOT_PROVED)
         import inspect
         self.assertNotIn('premise_status', inspect.getsource(btree_local))
-
 
 class BTreeCampaignTests(unittest.TestCase):
     """Issue #16 unit 3: the prepared exhaustive campaign and the samples of the internal-children forms."""
@@ -3646,6 +3648,28 @@ class BTreeRowCheckTests(unittest.TestCase):
         sampled = result['contracts']['btree_actual_merge']
         self.assertEqual(sampled['candidate_basis'], btree_rowcheck.SAMPLED)
         self.assertTrue(any(label.startswith('sampled; campaign ') for label in sampled['labels']))
+
+
+    def test_only_granted_btree_contracts_take_a_btree_basis(self):
+        # Owner decisions of 2026-12-09: the two B-tree bases come only from a row-checker
+        # grant token, only on B-tree sites, and only with the checker controls detected.
+        import btree_bindings
+        import btree_rowcheck as rc
+        import premise_status as ps
+        self.assertIn(ps.LOCAL_INDUCTION, ps.NAMED_BASES)
+        self.assertIn(ps.SAMPLED_PROJECTION, ps.NAMED_BASES)
+        _, bindings = btree_bindings.check()
+        verified = {rc.CONTROLS_CHECKED, rc.GRANT + 'btree_actual_split:' + rc.LOCAL}
+        import collections
+        granted = collections.Counter()
+        for b in bindings:
+            got = rc.basis(b['contract'], b['site'], verified)
+            if got:
+                granted[(b['contract'], got)] += 1
+        self.assertEqual(dict(granted), {('btree_actual_split', rc.LOCAL): 2})
+        site = next(b['site'] for b in bindings if b['contract'] == 'btree_actual_split')
+        self.assertIsNone(rc.basis('btree_actual_split', site, verified - {rc.CONTROLS_CHECKED}))
+        self.assertIsNone(rc.basis('btree_actual_split', dict(site, file='src/vec.rs'), verified))
 
 
 if __name__=='__main__':unittest.main()

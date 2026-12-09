@@ -270,6 +270,66 @@ def controls(local_receipt, samples_receipt, map_words):
     return results
 
 
+
+GRANT = 'btree-rowcheck:grant:'
+CONTROLS_CHECKED = 'btree-rowcheck:controls'
+RECEIPTS = dict(local=ROOT / 'target/verification/btree-local/summary.json',
+                samples=ROOT / 'target/verification/btree-local/samples-summary.json')
+
+
+def run(root=ROOT, out=None, local=None, samples=None):
+    """The checker with its controls; returns (report, verified tokens).
+
+    A grant token is issued for a contract only when the checker passes it and
+    every checker control is detected against a row that moves at baseline."""
+    import owner_closure
+    out = Path(out or ROOT / 'target/verification/btree-rowcheck')
+    out.mkdir(parents=True, exist_ok=True)
+    local = load(local or RECEIPTS['local'])
+    samples = load(samples or RECEIPTS['samples'])
+    map_words = owner_closure.map_word_report(root, out / 'map-words', verus=True)
+    result = evaluate(root, local_receipt=local, samples_receipt=samples, map_words=map_words)
+    result['map_words'] = dict(closed=map_words['closed'], counts=map_words['counts'])
+    result['controls'] = controls(local, samples, map_words)
+    tokens = set()
+    if result['controls'] and all(c['detected'] for c in result['controls']):
+        tokens.add(CONTROLS_CHECKED)
+        for contract, row in result['contracts'].items():
+            if row['would_move']:
+                tokens.add(GRANT + contract + ':' + row['basis'])
+    result['tokens'] = sorted(tokens)
+    (out / 'summary.json').write_text(json.dumps(result, indent=1) + '\n')
+    return result, tokens
+
+
+def is_btree_site(site):
+    file = (site or {}).get('file', '')
+    return file == 'src/collections/btree_map.rs' or file.startswith('src/collections/btree_map/') \
+        or file == 'src/collections/btree_set.rs' or file.startswith('src/collections/btree_set/')
+
+
+def basis(contract, site, verified):
+    """LOCAL or SAMPLED for a B-tree row of a contract the checker granted, else None."""
+    if not is_btree_site(site) or CONTROLS_CHECKED not in verified:
+        return None
+    for name in (LOCAL, SAMPLED):
+        if GRANT + contract + ':' + name in verified:
+            return name
+    return None
+
+
+def lines(result):
+    """Printed lines: each granted contract with its labels; the counts that stay."""
+    out = []
+    for contract, row in sorted(result['contracts'].items()):
+        if row['would_move']:
+            out.append(f"{row['basis']} {contract} ({row['rows']} rows): statements {', '.join(row['statements'])}; "
+                       f"theorems {', '.join(row['theorems'])}; " + '; '.join(row['labels']))
+    out.append(f"stated: {result['stays']} rows; campaign {result['campaign']}; map-word closure "
+               f"closed={str(result['map_words']['closed']).lower()} {result['map_words']['counts']}")
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--local', default=str(ROOT / 'target/verification/btree-local/summary.json'),

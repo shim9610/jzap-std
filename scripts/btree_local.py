@@ -612,9 +612,11 @@ def main():
         report['open_runs'] = run_open()
     report['status'] = 'fail' if failures else 'pass'
     report['complete'] = bool(args.kani and args.verus and args.controls and not failures)
-    report['basis'] = 'none: the rule text awaits the owner (docs/premise-proofs.md, Unit 3)'
+    report['basis'] = 'granted per contract by scripts/btree_rowcheck.py from this receipt'
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
+    # A samples-only run keeps its own receipt, so it does not replace the local-step receipt.
+    name = 'samples-summary.json' if args.samples and not (args.kani or args.verus or args.controls) else 'summary.json'
+    (OUT / name).write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({key: value for key, value in report.items() if key != 'connection'}, indent=1))
     return 1 if failures else 0
 

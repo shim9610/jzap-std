@@ -14243,3 +14243,19 @@ like the B-tree bases is the owner's question when the work is confirmed.
   model functions they rely on;
 - any certificate wiring;
 - the owner's confirmation of the name, the text and the blocking question.
+
+Final checks for steps 1–5 (run one at a time, `RUSTUP_TOOLCHAIN=1.95.0`;
+the only product-file changes are in the `cfg(kani)` files `proofs.rs` and
+`scan_proofs.rs`):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/hash_local.py --verus --controls` | model 122 verified, 0 errors; 10/10 model controls; 7/7 text controls; 34 pinned bodies; writers: 3 literals, 11 moves | 47 s |
+| `python3 scripts/hash_slot_trial.py --controls` | 6/6 harnesses pass (peak RSS 0.6 GiB, 1.5 GiB, 9.7 GiB for `fold`); 8/8 product controls detected; `src` restored | 624 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` | pass, `complete=True`; Kani 7/7; 63 controls detected | 1513 s |
+| `python3 -m unittest test_verify` | 125 OK | 391 s |
+| `bash scripts/verify.sh` (quick) | PASS | 437 s |
+| rule F (2), step 1 | 15 executables byte-identical, `hash_map` and `hash_set` included | — |
+
+Not run: `scripts/source_certificate.py` (nothing is wired), Miri, the link
+profiles, the Kani trial under `--object-bits 12`.

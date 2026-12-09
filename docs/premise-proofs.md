@@ -14682,3 +14682,35 @@ the existing refusal; 3: leave the rows stated):
   section without the distinct-slot sentence; a changed body; the check
   applied to any other function or row.
 - No product change.
+
+#### Hash-only trust-row check of `get_disjoint_unchecked_mut` (owner decision `5957efd`), unverified draft
+
+`scripts/hash_trust_row.py` implements option 1. It applies to one row key
+only: `('src/collections/hash_map.rs', 'HashMap',
+'get_disjoint_unchecked_mut')`, with contract `hash_physical_duplicates` and
+the fixed item `public-unsafe-caller`. `TRUST_BOUNDARY_ROWS`,
+`check_trusted_rows`, `TRUST_DOCS` and `safety_docs` are unchanged, and the
+test checks that the key is in neither table.
+
+`check` refuses unless all of these hold:
+- the `# Safety` section of the one `pub unsafe fn` states "Every found value
+  must occupy a distinct physical slot.";
+- the whole body (comments and whitespace removed) has its pinned SHA-256;
+- no `get_disjoint_unchecked_mut(` call appears in `src/` outside the
+  definition (test items and comments removed; proof files are scanned too).
+
+`run` returns the token only when `check` passes and every control is
+refused. `premise_status.disposition` calls `hash_trust_row` after
+`trust_row`, and the certificate adds the token and reports the run under
+`hash_trust_row`. In `hash_rowcheck.py` the rows stay out of
+`model-projection@kani-k46`.
+
+Controls, all refused:
+- a library call (in `try_shrink_to_fit`);
+- a `# Safety` section without the sentence;
+- a changed body (`slot(0)`);
+- the basis applied to another function, file or contract.
+
+Results: the 2 rows become `trust-boundary`, so 17 hash rows stay stated
+(13 auto-trait, 4 fold). `test_verify` 130 OK; `verify.sh` quick PASS. No
+product change.

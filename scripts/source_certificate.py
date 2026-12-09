@@ -661,6 +661,10 @@ def main():
     hash_followup,hash_tokens=hash_rowcheck.run(ROOT,dict(local=json.loads(evidence(ROOT/'target/verification/hash-local/summary.json').read_text()),
         trial=json.loads(evidence(ROOT/'target/verification/hash-trial/summary.json').read_text()),hash_map=hash_map))
     verified|=hash_tokens
+    # Owner decision 5957efd: the hash-only trust-row check of get_disjoint_unchecked_mut.
+    import hash_trust_row
+    hash_trust,hash_trust_tokens=hash_trust_row.run(ROOT)
+    verified|=hash_trust_tokens
     # The owner-credit contracts proved over the product local ledger: the
     # contract predicates of the direct target ledger-refinement are the
     # projection's clauses (the solver run is direct:ledger-refinement).
@@ -693,7 +697,7 @@ def main():
     report=dict(complete=complete,status='pass' if complete else 'development-only',
         source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
-        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,follow_up=follow_up,
+        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,follow_up=follow_up,hash_trust_row=hash_trust,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
             'and zero unproved link edges; instantiated-kani, instantiated-kani@method, instantiated-kani+local, instantiated-kani+trust, '
             'trust-boundary, pinned-drop-model, relaxed-projection and pinned-ownership-induction rows are reported under '

@@ -110,11 +110,13 @@ def pinned_functions():
     return out
 
 
-# Rows that stay whatever the receipts: their premise is a promise of the
-# caller of a public unsafe fn, which this basis does not cover.
+# Rows that never take this basis: their premise is a promise of the caller of
+# a public unsafe fn. They are bound by scripts/hash_trust_row.py (trust-boundary,
+# owner decision 5957efd), not here.
 FUNCTION_STAYS = {
     ('src/collections/hash_map.rs', 'HashMap', 'get_disjoint_unchecked_mut'):
-        'the distinct-slot premise is the safety promise of the caller of the public unsafe get_disjoint_unchecked_mut',
+        'the distinct-slot premise is the safety promise of the caller of the public unsafe get_disjoint_unchecked_mut '
+        '(bound by scripts/hash_trust_row.py, not by this basis)',
 }
 # Owners of pinned bodies whose anchor is not an impl header.
 OWNERS = {

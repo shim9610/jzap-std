@@ -388,6 +388,7 @@ fn credit_cyclic_constructors_publish_one_strong_credit() {
     } else {
         Rc::<u64>::try_init_cyclic_in(Unmetered, |weak, slot| {
             assert!(words(weak.ptr.unwrap()) == (0, 1));
+            assert!(matches!(weak.try_upgrade(), Ok(None)));
             if keep {
                 kept.set(weak.try_clone().ok());
             }

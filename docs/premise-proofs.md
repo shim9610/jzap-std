@@ -761,7 +761,7 @@ close together. Counts are contracts in `premise_status.py` `STATED`.
 | 3 | B-tree | 53 | Node counts, cursor and parent indices, heights, node shape | Stopped at the design (below, "Unit 3: B-tree"): the premises are one invariant of a heap tree (node headers behind `NonNull`, recursive shape), which no approved basis reaches. Direction chosen by the owner on 2026-12-08 (local Kani steps, a Verus tree model, a pinned projection): first milestone done for leaf insert with split propagation; the rule text is a draft awaiting the owner. 221 rows stay stated; no contract moved |
 | 4 | VecDeque | 27 | `ring(head, len, cap)`, reservation results | Steps B to E done (below): every VecDeque constructor and writer has a closure harness at `T = ()` (the retain loop under a loop contract that uses the owner-approved `cfg(kani)` getter `probe_ptr`); `owner_closure.py` closes Vec and VecDeque jointly; 8 Vec contracts moved to `instantiated-kani` (21 rows); no deque contract moves (none requires exactly the ring invariant) |
 | 5 | Hash table | 19 | Table shape, credit, tag and ownership | Stopped at the design on 2026-12-08 ("Unit 5: hash table" at the end of this document). One row closed without a new rule: the literal of `RawTable::empty`, rebound to the new contract `hash_empty_owner` (`no-premise`). The table invariant is over the control bytes on the heap, not over words alone; no approved basis establishes it for every mask, and the storage pairing of a table is not the pairing of rule B. 110 rows stayed stated and six decisions were put to the owner. Owner decisions of 2026-12-08 applied since: the 7 entropy rows are `trust-boundary` under the new item for the entropy source calls, and the 2 NEON rows are `trust-boundary` under the compiler and `core` item; the 12 `Send`/`Sync` rows and the `into_iter` row are rebound to `hash_auto_trait_owner` and stay stated, with a draft rule (auto-trait shadow) awaiting confirmation. 101 rows of the unit are stated. No file under `src/` changed |
-| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 31 `instantiated-kani+local`; 82 rows moved in all, 45 unit rows stay stated |
+| 6 | Shared ownership | 19 | Counter words of a live owner, allocation and payload extents | Done as far as decided (section "Unit 6: Shared ownership (Rc, Arc, Weak)"): 50 rows moved without a product change. 32 rows are `pinned-credit-induction+trust` (a credit closure of the Rc handles, `scripts/credit_closure.py`, 15 Kani harnesses at `C = LocalCount`), 8 `LocalCount` bodies are on contracts without a `requires`, 10 rows are `trust-boundary` (8 `NonNull` blocks under `core-semantics`, 2 public unsafe count functions). The 14 `AtomicCount` rows stay stated (owner decision on question 3). Second step, question 2 approved: `Allocation<C, P>` is an owner (`scripts/allocation_closure.py`, 10 Kani harnesses), 1 row `instantiated-kani` and 31 `instantiated-kani+local`; 82 rows moved in all, 45 unit rows stay stated. Third step (composition of the credit and allocation closures, owner decisions `699434f`, `07fe4e4`, `cffb6b5`): 12 rows `pinned-handle-induction+trust`; 94 rows moved in all, 33 unit rows stay stated |
 | 7 | Binary heap | 13 | Storage and length (on unit 1) | BinaryHeap is a wrapper of its one Vec word, closed with Vec. Under rules A and B (approved on 2026-11-28, below): 11 contracts are `instantiated-kani+local` (37 rows); `heap_restore_caller` and `heap_peek_caller` stay stated. Heap order is not a premise of any of the 13 |
 | 8 | Scratch | 7 | Length at most the fixed capacity (on unit 1) | Done except `pop` (below). `Scratch` closes with six harnesses and rule D (`guarded-store`, approved 2026-11-29) for the loop store; `ScratchBuf` closes as a wrapper of Vec. Of the 18 rows, 14 are `instantiated-kani+trust` (rule C) and 2 `instantiated-kani+local`; the 2 rows of `scratch_pop_caller` stay stated (`0<len` from a guard inside `pop`). No non-proof product file changed |
 | 9 | String | 6 | Byte-extent premises (on unit 1); UTF-8 invariant over every mutator | Stopped at the design, then at the first probes of rule E (approved 2026-11-29; Kani refuses a safe reference on stubbed storage, which the String methods read through; on hold). The `String::from_raw_parts` row is bound to its own contract `string_raw_parts_caller`, `trust-boundary` (1 row); the nine String model harnesses are selected by exact name (below). Earlier: String is a wrapper of one `Vec<u8>` word, and the Vec closure covers whole methods only at `T = ()`, so the String wrapper does not close under the approved bases; no contract moved, no file other than this document changed. UTF-8 is the premise of the Kani contract only and has no basis |
@@ -11198,6 +11198,437 @@ unit prepares a case generator and a runner (each case a separate run, a
 resumable result file, the exact commands and tool versions), runnable on any
 number of machines. Starting a paid run needs the owner's explicit go ahead
 at that time; it is not started by this record.
+
+#### Unit 6: owner decision on the composition of the credit and allocation closures (2026-12-08)
+
+The 13 rows of group (a) (the payload of a block reached through an existing
+handle: `shared_value_caller` in `try_unwrap`, `into_inner`, `get_mut`,
+`drop_slow`, `as_ref`, `try_make_mut` and the cyclic constructors;
+`shared_payload_extent` and `shared_prefix_driver` in `try_init_slice_in`;
+the byte copy of `try_make_mut`) need "the block this handle points to holds
+the payload at the place and layout its guard built". Two approved bases each
+give half: the credit closure (`pinned-credit-induction+trust`: a live handle
+keeps the block allocated) and the allocation closure (`Allocation` as an
+owner: at construction the block's payload place and layout are right).
+
+The coordinator proposed joining them, and the owner approved it, in the
+owner's words: "가로 진행해" (go with option a). Conditions, all required:
+
+1. **Writer set of the handle pointer.** A scanner pins every write of the
+   pointer field of `Strong`/`Weak` (and of any handle type the rows use);
+   each written value is either the result of `Allocation::finish` on a
+   guard of the allocation closure, or a copy of the pointer of another live
+   handle of the same block. Any other source fails the check. This is the
+   same kind of pinned writer-set induction as `pinned-ownership-induction`.
+2. **Liveness.** The credit closure is checked on the same source (its
+   marker and Kani controls in the verified set), so the block is not freed
+   while a handle is live.
+3. **Initialization.** For the cyclic constructors, where `Weak` handles
+   exist before the payload is written, a row closes only if the credit
+   closure shows that a strong count above zero implies the payload is
+   initialized; otherwise the row stays stated.
+4. **Controls.** Product-defect controls (a handle pointer from another
+   source; a pointer offset; a cyclic read before initialization) must be
+   refused or detected.
+5. **Report.** The rows are reported under their own basis name (proposed
+   `pinned-handle-induction`, with `+trust` if any row inherits a trust item
+   from the credit closure), counted separately, never as a solver proof.
+
+No product change; any `cfg(kani)` addition needs the machine-code identity
+check.
+
+#### Unit 6, composition: owner decision on question A, inline `finish` (2026-12-08)
+
+Condition 1 of the composition record (`699434f`) admits a handle pointer only
+from `Allocation::finish` or from a copy of another live handle. The unit
+found three sites that write `finish` out inline instead of calling it:
+`try_new_cyclic_in` and `try_init_cyclic_in` (`src/shared.rs`: the guard's
+pointer cast, `core::mem::forget(a)`, then the `Weak` and `Strong` literals)
+and the move branch of `try_make_mut` (`src/shared/value.rs`: `this.ptr = ptr`
+from `control::<C, P>(a.ptr)`, then `forget(a)`). `finish`'s whole body is
+`core::mem::forget(self); Strong { ptr, .. }`.
+
+The owner's answer, in the owner's words: "ㅇㅇ 인정해 진행해" (yes, accepted,
+go ahead). Condition 1 now also admits, as equal to `finish`, exactly these
+three sites, each only while all of the following are pinned on the source:
+the pointer is derived from that function's own guard `a`; `forget(a)` of that
+guard is in the same function; the guard is not used after the `forget`; the
+order of the statements. Product-defect controls: the `forget` removed, the
+pointer taken from another guard or another source, a use of the guard after
+the `forget`; each must be refused. A new inline site is not covered and
+fails the check. Condition 3 (initialization for the two cyclic constructors)
+is unchanged. Question B (`from_raw` sources) is still open.
+
+#### Merge of the Vec and Box local premises: coordinator verification (2026-12-08)
+
+`claude/i16-vec-box-local` at `674a408` was merged in `0e0d415` (labelled
+WIP). The coordinator reconciled two semantic clashes with the VecDeque unit
+in that commit (no conflict marker): the Vec discharge constants of
+`local_acceptance.py` renamed `_VEC_RESIZE` and `_VEC_PUSH`; the new
+exact-local check of `split()` skips the VecDeque kernel rows, which are
+discharged by their callers through the pinned call tables;
+`FOUNDATION_CONTROLS` 199 and the `check_instantiated` count 79 recounted on
+the merged tree. No file under `src/` outside the proof modules changed.
+
+Run by the coordinator on `0e0d415`, one after another:
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/test_verify.py` | 113 tests OK |
+| `python3 scripts/owner_closure.py --controls` | pass |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass |
+| `python3 scripts/verify_deque.py --kani --mutations` | pass |
+| `python3 scripts/verify_source.py --group vec-cursors --group vec-layout-growth --group owner-metadata --mutations` | pass; 66 controls detected |
+| `python3 scripts/verify_source.py --group deque-closure --mutations` | pass; 29 controls detected |
+
+A first run of the `verify_source.py` step with all four groups together was
+stopped by the coordinator's two-hour job limit before it finished; it is not
+counted. The two runs above replace it.
+
+Not run: `scripts/source_certificate.py`, the other `verify_source.py`
+groups, `cargo test`, clippy, Miri.
+
+Recount: `instantiated-kani` 39 to 117, `instantiated-kani+local` 118 to 129,
+`trust-boundary` 25 to 31, `premise-stated-not-proved` 694 to 599 (95 rows).
+Reported to the owner as applied by the unit beyond the record's wording: the
+two `Vec<u8>` suffix-guard rows of `try_write_fmt`, which decision 3 keeps
+stated, are rebound to the stated contract `extend_operation`; they stay
+stated.
+
+#### Unit 6, composition: owner decision on question B, `from_raw` sources (2026-12-08)
+
+Every handle rebuilt by `Strong::from_raw` / `Weak::from_raw` is also a
+handle of the induction. Sources: (1) a user call of the public `unsafe fn
+from_raw`; (2) the library callers that take a pointer from `into_raw` of a
+live handle of the same block and rebuild it with a type change
+(`into_slice`, `into_bytes`, `try_into_array`, the two `assume_init`,
+`downcast`, `decrement_strong_count`); (3) the library's macros expanded at a
+user site (`rc_unsize`, `rc_weak_unsize`, `pin_rc_unsize`).
+
+The coordinator proposed: (1) is the caller's promise stated in the `# Safety`
+section, so those rows take the `+trust` form with the existing item
+`public-unsafe-caller`; (2) and (3) are library code, so no trust: each cast
+is pinned on the source, and a Kani harness rebuilds the handle through the
+real cast and reads the payload through the new handle, checking its place
+and extent, at stated instantiations, with a product-defect control per cast
+(a wrong length, a wrong offset). The owner's answer, in the owner's words:
+"ㅇㅇ 인정해 진행해" (yes, accepted, go ahead).
+
+Scope: only the listed library callers and macros; a new caller or macro
+fails the check until it has its own pin and harness. The rows report the
+instantiations of those harnesses. Conditions 1 to 5 of `699434f` and the
+decision on question A (`07fe4e4`) are unchanged.
+
+#### Auto-trait rows: owner decision on the form of (W) (2026-12-08)
+
+The hash unit stopped at condition (W) of the auto-trait direction
+(`6860804` item 1): a source-text scanner cannot resolve the receiver of
+many method calls (closure parameters, iterator adapters, calls through a
+generic bound), so its findings depend on approximations the rule would have
+to trust. Options put to the owner: (a) a (W) checker over the compiler's MIR
+text of the pinned nightly toolchain Kani already uses, with callees resolved
+and every local typed; (b) the source-text scanner with a pinned reviewed list
+of unresolved sites; (c) leave (W) stated. The owner's answer, in the owner's
+words: "가" (option a).
+
+Scope and conditions:
+
+- (W) is checked on MIR text produced by the pinned toolchain from the
+  unchanged product source; the toolchain version and flags are recorded with
+  each run. No product file changes.
+- Taint starts at every method that takes `&self` of the impl's type and
+  follows only pointer- and reference-typed values; a write through a value
+  derived from the type's raw pointer field fails the check. Calls are
+  followed by their resolved callee; an unresolvable call (a dynamic or
+  external callee that can receive such a value) fails the check rather than
+  being assumed safe.
+- Product-defect controls: a deliberate `&self` write through the pointer in
+  a scratch copy must be detected, directly and through a helper call.
+- Rows still close only with (E), (O) and (W) together. Hash rows need (O),
+  which waits on the hash table's own decisions; types that already have an
+  owner closure or ownership induction may close first.
+
+### Composition of the credit and allocation closures (owner decisions of 2026-12-08)
+
+Records on `claude/busy-turing-9o50cg`: the composition and its five
+conditions (`699434f`), question A, the three inline `finish` sites
+(`07fe4e4`), and question B, the `from_raw` sources (`cffb6b5`). This step
+implements all three. No product file changed: under `src/` only `cfg(kani)`
+proof files differ from `336ef86` (`src/shared/handle_proofs.rs` is new, and
+the credit harness of the cyclic constructors has one more assertion).
+
+**Basis.** `pinned-handle-induction+trust`, its own name, counted separately,
+not a solver proof. The `+trust` form is used for every row: a handle may
+have been rebuilt by a user call of the public unsafe `from_raw` (question B,
+source 1; item `public-unsafe-caller`, the credit clause pinned in the
+`# Safety` text by `credit_closure.TRUST_DOCS`). The plain form is never
+granted. The checker is `scripts/handle_closure.py`;
+`premise_status.handle_basis` grants a row its basis only while the marker
+`handle-closure:checked` (added by the certificate after the checks pass),
+the markers of the credit and allocation closures, and every harness and Kani
+control of the three closures are in the verified set (`handle_closure.needed`).
+
+**The five conditions, as implemented.**
+
+| Condition | Implementation | Pins | Controls |
+| --- | --- | --- | --- |
+| 1. Writer set of the handle pointer | the 14 handle pointer sources of the scanner inventory (literals of `Strong`/`Weak` and assignments of a handle) pinned in `SOURCES` and classified: 2 `finish` (the guard method and `*this = a.finish(ptr)`), 4 copies of a live handle, 5 inline `finish` writes at the 3 sites of question A, 2 `from_raw` literals (question B), the empty `Weak::new`; every one of the 13 `finish` calls has its argument defined from its own guard's `ptr` by a pinned statement (`FINISH`) | `SOURCES`, `COPIES`, `FINISH`, `INLINE` (fragments in order, one `forget(a)`, no use of the guard after it to the end of its region), `FROM_RAW` (the 10 library casts, by text) and `FROM_RAW_COUNTS` (the number of `from_raw` calls per shared file) | text: a handle from another source; a handle pointer offset; a `finish` argument offset; the inline `forget` moved; the inline pointer from another source; the guard used after the `forget`; the publication before the write; a new library `from_raw` caller; a cast differing from its pin; table: an entry without a site, a `from_raw` source elsewhere, an inline source outside the three |
+| 2. Liveness | the credit closure is checked on the same source: its marker, 15 harnesses and 8 Kani controls are required | (those of the credit closure) | (those of the credit closure) |
+| 3. Initialization (the two cyclic rows) | the pinned credit harness `credit_cyclic_constructors_publish_one_strong_credit` asserts, in both cyclic branches, that the construction weak cannot upgrade during the callback (the assertion added to the `try_init_cyclic_in` branch in this step); the publication follows the write or `slot.finish()` (`INLINE` order) | `NO_UPGRADE` counted twice in the pinned item | Kani: `handle-cyclic-read-before-initialization` (publication moved before the callback in `try_init_cyclic_in`) |
+| 4. Product-defect controls | 12 Kani controls, each a failed property check of its harness (none on an unwinding bound) | `KANI_CONTROLS` | `handle-payload-offset` (`get_mut` one byte off), `handle-cyclic-read-before-initialization`, `handle-make-mut-copy-shifted`, and one per library cast: `cast-into-slice-offset`, `cast-try-into-array-length` (the length check `>` instead of `!=`), `cast-into-bytes-offset`, `cast-assume-init-offset`, `cast-assume-init-slice-offset`, `cast-downcast-offset`, `cast-decrement-offset`, `cast-rc-unsize-offset`, `cast-rc-weak-unsize-offset` |
+| 5. Report | `pinned-handle-induction+trust` in `premise_status.DISPOSITIONS` and `NAMED_BASES` | | |
+
+`pin_rc_unsize` has no cast of its own (it moves the handle out of and back
+into `Pinned` and uses `rc_unsize`); its text is pinned and the harness runs
+it, and the `rc_unsize` control covers its cast. The Arc macros
+`arc_unsize` and `arc_weak_unsize` are pinned as Arc and are not sources of
+the Rc induction.
+
+**Harnesses** (`shared::proofs::handle::`, 7 of 7 verified, 9 of 9 covers;
+plus the credit and allocation harnesses the rows name):
+
+| Harness | Instantiation | Runs |
+| --- | --- | --- |
+| `handle_get_mut_writes_the_payload_place` | `u64`, a 64-aligned type | `get_mut` with no other handle, a second strong or a weak; `as_ref` |
+| `handle_consuming_functions_read_the_payload_place` | `u64`, a 64-aligned type | `try_unwrap`, `into_inner`, the last release (`drop_slow`) |
+| `handle_make_mut_moves_the_payload_bytes` | `u64` | the move branch of `try_make_mut` |
+| `handle_init_slice_writes_every_element` | `[u64]` of every length 0 to 2 | `try_init_slice_in` |
+| `handle_slice_casts_keep_the_payload_place` | `[u64; 2]`, `[u64]` of length 1 and 2, `str` `"ab"` | `into_slice`, `try_into_array` (accepted and refused), `into_bytes` |
+| `handle_assume_init_keeps_the_payload_place` | `u64`, `[u64]` of length 2 | both `assume_init` after writes through `get_mut` |
+| `handle_unsizing_and_raw_casts_keep_the_payload_place` | `u64` as `dyn Any` | `rc_unsize`, `rc_weak_unsize` and upgrade, `downcast` (refused and accepted), `into_raw` and `decrement_strong_count`, `pin_rc_unsize` |
+
+**Rows moved** (12; every old disposition premise-stated-not-proved):
+
+| Contract | Site | Function | New disposition | Instantiation |
+| --- | --- | --- | --- | --- |
+| `shared_value_caller` | `src/shared.rs:274` | `Strong<T,C,P>::try_new_cyclic_in` | `pinned-handle-induction+trust` | T = u64; Rc, Unmetered |
+| `shared_value_caller` | `src/shared.rs:301` | `Strong<T,C,P>::try_init_cyclic_in` | `pinned-handle-induction+trust` | T = u64; Rc, Unmetered |
+| `shared_value_caller` | `src/shared.rs:329` | `Strong<T,C,P>::try_unwrap` | `pinned-handle-induction+trust` | T = u64 and a 64-aligned type; Rc, Unmetered |
+| `shared_value_caller` | `src/shared.rs:346` | `Strong<T,C,P>::into_inner` | `pinned-handle-induction+trust` | T = u64 and a 64-aligned type; Rc, Unmetered |
+| `shared_value_caller` | `src/shared.rs:410` | `Strong<T,C,P>::get_mut` | `pinned-handle-induction+trust` | T = u64 and a 64-aligned type; Rc, Unmetered |
+| `shared_value_caller` | `src/shared.rs:453` | `drop_slow` | `pinned-handle-induction+trust` | T = u64 and a 64-aligned type; Rc, Unmetered |
+| `shared_value_caller` | `src/shared/traits.rs:18` | `Strong<T,C,P>::as_ref` | `pinned-handle-induction+trust` | T = u64 and a 64-aligned type; Rc, Unmetered |
+| `shared_value_caller` | `src/shared/value.rs:118` | `Strong<T,C,P>::try_make_mut` | `pinned-handle-induction+trust` | T = u64; Rc, Unmetered |
+| `shared_bytes_copy_caller` | `src/shared/value.rs:136` | `Strong<T,C,P>::try_make_mut` | `pinned-handle-induction+trust` | T = u64; Rc, Unmetered |
+| `shared_value_caller` | `src/shared/value.rs:151` | `Strong<T,C,P>::try_make_mut` | `pinned-handle-induction+trust` | T = u64; Rc, Unmetered |
+| `shared_prefix_driver` | `src/shared/value.rs:222` | `Strong<[T],C,P>::try_init_slice_in` | `pinned-handle-induction+trust` | [u64] of every length 0 to 2; Rc, Unmetered |
+| `shared_payload_extent` | `src/shared/value.rs:224` | `Strong<[T],C,P>::try_init_slice_in` | `pinned-handle-induction+trust` | [u64] of every length 0 to 2; Rc, Unmetered |
+
+The group was counted as 13 in an earlier report; the correct number is 12.
+
+**Machine code.** The eight benchmark executables of `tools/throughput-analysis`
+(`deque`, `jzap-throughput-analysis`, `string`, `binary_heap`,
+`scratch_slice`, `shared`, `arc_scenarios`, `from_box`) built with
+`RUSTFLAGS="-C symbol-mangling-version=v0"` from `git archive 336ef86` and from
+this tree in two directories of equal path length: 691, 834, 706, 645, 573,
+844, 723 and 705 function bodies, 0 different
+(`tools/perf-audit/codegen_diff.py`). The files differ as bytes across the two
+directories; this tree rebuilt in the base directory after `cargo clean`
+gives all eight byte-identical to the base build. The first attempt of this
+comparison failed to build (the benchmark's dependencies were not fetched for
+`--offline`); it was rerun after `cargo fetch`.
+
+**Checks** (this tree, one at a time):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/handle_closure.py --controls --kani --kani-controls` | 14 sources, 3 inline sites, 10 casts, 12 rows; 7 of 7 harnesses, 9 covers; 12 controls refused; 12 Kani controls detected | 3 min 8 s |
+| `python3 scripts/verify_shared.py --kani --mutations` | PASS, exit 0: 187 bindings; model 462 verified and 0 errors; Kani 52 of 52 under `shared::proofs::`, 2 of 2 budget, 6 of 6 reduced-count; credit 15, allocation 10 and 1, handle 7 again by exact name; Kani controls 8, 9 and 12 detected; 34 Verus and compiled controls detected | 24 min 25 s |
+| `python3 scripts/test_verify.py` | 114 tests OK | 7 min 7 s |
+| `bash scripts/verify.sh` (quick) | PASS | 7 min 26 s |
+| `python3 scripts/check_unsafe_inventory.py` | OK, 608 blocks | |
+| machine code (above) | 0 different function bodies in 8 executables; byte-identical in the same directory | |
+
+Not run: `scripts/source_certificate.py` (its new lines that add the marker
+and the controls of the shared summary were not executed), Loom, Miri,
+`owner_closure.py --controls`, `verify_deque.py`.
+
+**Unit counts** (shared bindings under `src/shared.rs` and `src/shared/`;
+verified set from the `verify_shared.py --kani --mutations` summary above):
+
+| Disposition | `336ef86` | Now |
+| --- | ---: | ---: |
+| solver-and-source-connected | 13 | 21 |
+| `trust-boundary` | 0 | 10 |
+| `pinned-credit-induction+trust` | 0 | 26 |
+| `instantiated-kani` | 0 | 1 |
+| `instantiated-kani+local` | 0 | 31 |
+| `pinned-handle-induction+trust` | 0 | 12 |
+| premise-stated-not-proved | 121 | 33 |
+| total | 134 | 134 |
+
+94 rows moved against `336ef86` (88 under `src/shared*`, 6 under
+`src/budget*`). The certificate was not run.
+
+**Rows left stated (33).**
+
+- The 14 `AtomicCount` bodies (owner decision on question 3).
+- The 7 `shared_source_retirement` rows (`retire` and its four callers,
+  `LocalCount::retire`, `AtomicCount::retire`): they need
+  `Layout::for_value(..).size() <= isize::MAX` at retirement, which no approved
+  rule gives here.
+- The typed transfers bound to `shared_typed_transfer` or
+  `shared_payload_extent` (`downcast`, the two `assume_init`, `try_into_array`,
+  `try_default`) and the Rc macro rows (`rc_unsize`, `rc_weak_unsize`,
+  `pin_rc_unsize` twice): their contracts state the transfer of a credit with a
+  type change. The composition decision covers the 12 rows of group (a); these
+  rows were not in it, though the harnesses and pins of question B now cover
+  their casts. Moving them is a further question for the owner.
+- The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
+  twice).
+
+#### Merge of the unit 6 handle induction: coordinator verification (2026-12-08)
+
+`claude/i16-shared` at `e1c96d3` was merged in `d384b08` (labelled WIP).
+Under `src/` only `cfg(kani)` proof files changed (`src/shared/handle_proofs.rs`
+new, its include in `src/shared/proofs.rs`). Run by the coordinator on
+`d384b08`, one after another:
+
+| Check | Result |
+| --- | --- |
+| machine code of the five product binaries against `72c1872` | same 691/834/706/645/573, different 0 |
+| `python3 scripts/handle_closure.py --controls --kani --kani-controls` | pass |
+| `python3 scripts/verify_shared.py --kani --mutations` | pass |
+| `python3 scripts/test_verify.py` | 114 tests OK |
+| `python3 scripts/charge_closure.py --controls`, `check_unsafe_inventory.py` | pass |
+| certificate recount (local; the fresh `shared` summaries, the others reused) | below |
+
+Not run: `scripts/source_certificate.py`, Loom, Miri.
+
+Recount: `pinned-handle-induction+trust` 0 to 12, `premise-stated-not-proved`
+599 to 587. The 8 typed-transfer and Rc macro rows outside the decision's 12
+stay stated until the owner decides on them.
+
+#### Auto-trait rows: the basis `auto-trait-shadow` confirmed by the owner (2026-12-09)
+
+The hash unit built (E) and (W) (branch `claude/i16-hash` at `194d052`, not
+yet merged) and found that the impl rows of `Vec` (`vec.rs:93`, `94`),
+`VecDeque` (`deque.rs:36`, `40`), `Box` (`boxed.rs:229`, `232`) and the boxed
+slice `IntoIter` (`boxed/slice.rs:275`, `277`) meet (E), (O) and (W).
+
+**The argument, as explained to the owner.** An `unsafe impl Send/Sync` is
+needed because the type holds a raw pointer, for which the compiler does not
+derive the auto traits. The rows reduce the type to one whose auto traits the
+compiler does derive: `Vec<T>` behaves, for threads, as `Box<[T]>` (and `Box`
+as `Box<T>`). Three mechanical steps establish the reduction:
+
+| Step | What it shows | How | The hole it closes |
+| --- | --- | --- | --- |
+| (E) | with the raw pointer replaced by its owning reading, the compiler derives exactly the impl's bounds | generic assertions under the impl's `where` clause (every type argument); each bound removed fails to compile | a wrong or missing bound |
+| (O) | the pointer is used as a unique owner: allocated by the library, not shared, released once | the type's existing owner closure and charge closure, cited per row | a second owner of the memory |
+| (W) | no method reached from `&self` writes through the pointer | `scripts/shared_writes_mir.py` on the MIR of the pinned toolchain | concurrent writes through a shared `&T` |
+
+Evidence that the checks refuse defects: 9 (W) controls and 3 (E) controls of
+the owner domain detected (an `&self` write directly, through a helper,
+inside a closure, through an integer round trip, a drop in place through a
+helper; a raw pointer field added; a bound removed; a reading changed), and
+the product types `Strong`/`Weak` over the atomic counters fail (W) as they
+must.
+
+Stated limits, printed with every row: this is a reduction argument, not a
+direct proof of concurrent executions; trusted are the compiler item (the
+auto-trait derivation, the MIR the pinned compiler prints) and the documented
+behaviour of the `core` and `alloc` functions of the three pinned tables;
+user code that takes the pointer out through a public `unsafe` or raw-pointer
+API is the user's responsibility; `parameter-code` (user `Eq`, `Hash`,
+closures and the like given a reference into the storage) relies on the
+impl's bounds, which Rust enforces.
+
+The owner's answer, in the owner's words: "오케이 문서화하고 인정해" (okay,
+document it and accept it). The basis name is `auto-trait-shadow`, with the
+rule text of the hash unit's draft and these two conditions, both required
+before any row moves:
+
+1. **Targets.** (W) is run on the MIR of the host target and also attempted
+   for other targets (at least `aarch64-unknown-linux-gnu`,
+   `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`) with `--target`; each
+   target that is not run, or fails to produce MIR, is printed with the rows
+   as unverified, per the cross-platform instruction.
+2. **`drop` of a value read out of the memory.** A `drop` (or any consuming
+   use) of a value obtained by `ptr::read` or a copy out of memory reached
+   through the pointer, on a path from `&self`, is a (W) violation, not a
+   copy; a control for it must be detected; any current site that the change
+   flags is reported before rows move.
+
+Rows of types without (O) (the hash types today) do not take the basis. The
+`Strong`/`Weak` rows stay stated.
+
+#### Auto-trait rows: the copy-witness exemption of condition 2 accepted by the owner (2026-12-09)
+
+The hash unit implemented both conditions (branch `claude/i16-hash` at
+`a324865`, not yet merged): MIR was produced for all four targets, and 11/11
+(W) controls were detected, including the new `vec-read-drop` and
+`deque-read-scope-drop`. Condition 2 flagged one current site,
+`src/boxed.rs:152`. In `TryClone for Box<T, P>::try_clone(&self)`, under
+`T::copy_witness()`, the line is `ptr.as_ptr().write(self.ptr.as_ptr().read())`.
+Because of it, `Box` failed (W) on all four targets. `Vec::try_clone`
+(`vec.rs:574-583`) and `VecDeque::try_clone` (`deque/traits.rs:92`) do the
+same bitwise duplication under the copy witness. They do it with
+`copy_nonoverlapping`, so the wording did not flag them. As condition 2
+requires, the hash unit moved no rows and reported the site.
+
+**Why the site does no harm, as explained to the owner.** A `CopyWitness<T>`
+can only be constructed for `T: Copy` (`src/clone.rs:26`, `CopyWitness::new`).
+`for_array` extends it to arrays of such types, and nothing else constructs it
+from safe code. A `Copy` type has no drop glue, so a bitwise duplicate cannot
+cause a double drop or a second owner. The value read out is written into a
+fresh exclusive allocation, and the source is not written.
+
+The owner's answer, in the owner's words: "인정으로하고" (accept it).
+Condition 2 therefore gains one exemption:
+
+- A value read out of pointer-reached memory on an `&self` path is not a
+  violation when the read is guarded by a `copy_witness()` of the read type
+  (a `CopyWitness<T>`, constructible only for `T: Copy` and arrays of it).
+  The exemption covers the bitwise read and its write into storage the method
+  exclusively owns. It does not cover a write through the shared pointer.
+- (W) must print every exempted site with the row, so the exemption is
+  visible and is not silent.
+- A control that consumes a read-out value of a non-`Copy` type, placed on a
+  path without the witness guard, must still be detected.
+
+With this, `Box` (`boxed.rs:229`, `232`) rejoins the candidates. The six rows
+that already pass (`vec.rs:93`, `94`; `deque.rs:36`, `40`;
+`boxed/slice.rs:275`, `277`) may be wired after the exemption, its printing
+and its control are in place. No row has moved yet. Coordinator verification
+follows the merge.
+
+#### Owner decisions of 2026-12-09: a `cfg(kani)` function contract on `node.rs`, and the remaining Rc typed transfers
+
+The owner's answer, in the owner's words: "1번2번 승인" (items 1 and 2
+approved).
+
+1. **B-tree, the `edges` function contract (approved).** The
+   cfg(kani)-annotation rule of the owner approval of 2026-11-26 (issue #16,
+   item 2) covers loop invariants. It is extended to one function contract on
+   a product file: the contract of `node::edges` in `src/collections/btree/node.rs`.
+   That contract is three `cfg_attr(kani, ..)` attributes, two `cfg(kani)`
+   helpers and a `cfg(kani)` proof module holding its `proof_for_contract`
+   harness. Conditions:
+   - No visibility change, and no change to any item outside `cfg(kani)`.
+   - The machine-code identity check (`bytecheck.sh` against `72c1872`) must
+     pass after the commit. A product build must be unchanged.
+   - The `proof_for_contract` harness must verify on its own before
+     `stub_verified(node::edges)` is used in a sample.
+   - The merge samples that use it stay samples under the draft basis
+     `model-projection@sampled-kani`. This decision does not confirm that
+     basis's rule text, which is still open.
+   The extension covers this one contract. Another function contract on a
+   product file is a new question.
+
+2. **Rc/Arc, the 8 typed-transfer and Rc macro rows (approved).** The rows
+   are `downcast`, the two `assume_init`, `try_into_array`, `try_default`,
+   `rc_unsize`, `rc_weak_unsize` and `pin_rc_unsize` twice. They may take
+   `pinned-handle-induction+trust`, as the 12 rows of group (a) did under
+   `699434f`, `07fe4e4` and `cffb6b5`. Conditions:
+   - Each row's credit transfer across the type change must be covered by a
+     listed harness or pin of the composition: the conversion harnesses of
+     `credit_converting_constructors_start_with_one_strong_credit` and the
+     question-B pins of the casts.
+   - A row that is not covered stays stated and is reported.
+   - The Arc macro rows (`arc_unsize`, `arc_weak_unsize`, `pin_arc_unsize`
+     twice) are not in this decision: the Arc counter rows stay stated.
 
 
 ## Unit 3: B-tree

@@ -14720,3 +14720,33 @@ Controls, all refused:
 Results: the 2 rows become `trust-boundary`, so 17 hash rows stay stated
 (13 auto-trait, 4 fold). `test_verify` 130 OK; `verify.sh` quick PASS. No
 product change. After the fix: 8 of 8 controls refused, `test_verify` 130 OK.
+
+#### Coordinator verification of the hash-only trust-row check (merge `b0d4b16`, 2026-12-09)
+
+The coordinator merged `d9c32cb` (as `4c40036`) and reviewed it. The check
+and its six controls reproduced, but the caller scan had a hole: it required
+a `(` after the name, so a library use of the function as a value was not
+refused. The coordinator inserted two such lines on a copy of `src/` and
+neither was refused:
+
+- `let _f = Self::get_disjoint_unchecked_mut::<K, 0>;`
+- `let _f: unsafe fn(&mut Self, [&K; 0]) -> _ = Self::get_disjoint_unchecked_mut;`
+
+The session fixed it in `b0d4b16`: any occurrence of the identifier in `src/`
+(tests and comments removed) other than the single definition is refused, and
+both lines are controls. The merge was a fast-forward to `b0d4b16`. No
+product file changed.
+
+Reruns on that tree, one job at a time:
+
+| Check | Result |
+| --- | --- |
+| `hash_trust_row.py` | exit 0; check passes; token given; 8 of 8 controls refused |
+| The coordinator's own extra probes (not in the control list): the name inside `core::ptr::addr_of!(…)` in `hash_map.rs`; a reference through the full path from `hash_set.rs` | both refused |
+| `test_verify.py` | 130 tests, OK |
+| `verify.sh` quick | PASS |
+
+Recount: `trust-boundary` 31 → 33 (the two `get_disjoint_unchecked_mut` rows
+under `public-unsafe-caller`); stated 491 → 489. The hash area has 17 stated
+rows: 13 auto-trait and 4 fold. Not run: the full `source_certificate.py`,
+Miri, Loom and the link profiles.

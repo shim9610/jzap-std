@@ -14082,3 +14082,31 @@ unprojected caller, or the open map-word closure.
   `clippy-all` failed on two `question_mark` lints in an untouched file
   (`view/bplus/fixed.rs`). That run was not a run on the pinned toolchain
   and is not counted.
+
+#### Coordinator verification of the B-tree item 5 merge (claude/i16-btree `e1f0ebe`, merged as `2d28aaf`)
+
+No file under `src/` changed since `3273307`, so the identity check of
+`c2d0a64` stands. The runs below were made one at a time.
+
+| Check | Result |
+| --- | --- |
+| `scripts/owner_closure.py --map-words --controls` | exit 0. Verus verified 66, errors 0. Sites: 28 `model-theorem`, 5 `not-owner-word`, 21 `uncovered`. `closed=false`. 9 of 9 controls detected |
+| `scripts/btree_local.py --kani --verus --controls` | `pass`, `complete`. Kani 6 of 6, Verus 66 verified and 0 errors, 21 of 21 solver controls detected, 9 text controls refused |
+| `scripts/btree_rowcheck.py --controls` | exit 0. Would move: `btree_actual_split`, 2 rows, `local-induction@projection`. 219 rows stay, the map-word rows among them because the closure is open. 8 of 8 controls detected. The campaign has not been run |
+| `scripts/test_verify.py` | 128 tests OK |
+
+The `not-owner-word` site `InsertPlan::drop` (`self.root.take()`) was checked:
+the self type is `InsertPlan`, and that type's own field is `root`. The
+classification is correct.
+
+No row has moved. The 21 uncovered sites need model theorems that are not
+built yet:
+
+- removal (`remove_at`);
+- `try_split_off`;
+- the three clones;
+- the `try_append` move;
+- the root height of `bulk_push`.
+
+These theorems, together with the 62 rows that need models, the 30 that need
+callers and the 4 that need local steps, continue under the owner's option (a).

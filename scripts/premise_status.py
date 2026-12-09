@@ -912,6 +912,16 @@ def handle_basis(contract, site, verified):
     return handle_closure.basis(contract, site, verified)
 
 
+# Issue #16 unit 5, the basis auto-trait-shadow (owner decisions a31ffad and 7492d77 on
+# claude/busy-turing-9o50cg): the eight unsafe impl Send/Sync rows of scripts/auto_trait_basis.ROWS.
+AUTO_TRAIT = 'auto-trait-shadow'
+
+
+def auto_trait_basis(contract, site, verified, closure=None):
+    import auto_trait_basis
+    return auto_trait_basis.basis(contract, site, verified, closure)
+
+
 TOTAL_KERNEL_CONTRACTS = ('shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller')
 
 
@@ -1464,10 +1474,10 @@ STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
 NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
-               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST)
+               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT)
 
 
 def premise(contract):
@@ -1517,6 +1527,9 @@ def disposition(contract, verified, closure=None, site=None):
     handle = handle_basis(contract, site, verified) if basis is None else None
     if handle:
         return handle
+    auto = auto_trait_basis(contract, site, verified, closure) if basis is None else None
+    if auto:
+        return auto
     if status == PINNED_DROP:
         return PINNED_DROP if ROW_BASIS_TARGET in verified else STATED_NOT_PROVED
     if status == 'established':

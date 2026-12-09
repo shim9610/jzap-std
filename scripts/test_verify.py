@@ -667,6 +667,95 @@ class ReplayTests(unittest.TestCase):
             'ELEM', 'X').replace('RET', '()')
         res = swm.Checker(swm.parse(own), census).run('demo::T')
         self.assertFalse([f for f in res['findings'] if f['kind'] == 'violation'])
+        # The copy-witness exemption (owner, 2026-12-09): only a read and its
+        # write into storage not reached from the shared object, both inside
+        # the `Some` arm of a witness of the read type; printed as `exempt`.
+        dup = """fn demo::<impl at src/demo.rs:1:1: 1:10>::dup(_1: &demo::T) -> () {
+    debug self => _1;
+    let mut _0: ();
+    let mut _2: core::ptr::NonNull<X>;
+    let mut _3: *mut X;
+    let _4: X;
+    let mut _5: core::option::Option<clone::CopyWitness<X>>;
+    let mut _6: &core::option::Option<clone::CopyWitness<X>>;
+    let mut _7: bool;
+    let mut _8: *mut X;
+
+    bb0: {
+        _5 = <GUARD_TY as clone::TryClone>::copy_witness() -> [return: bb1, unwind continue];
+    }
+
+    bb1: {
+        _6 = &_5;
+        _7 = core::option::Option::<clone::CopyWitness<X>>::is_some(move _6) -> [return: bb2, unwind continue];
+    }
+
+    bb2: {
+        BRANCH
+    }
+
+    bb3: {
+        _2 = copy ((*_1).0: core::ptr::NonNull<X>);
+        _3 = core::ptr::NonNull::<X>::as_ptr(move _2) -> [return: bb4, unwind continue];
+    }
+
+    bb4: {
+        _4 = core::ptr::mut_ptr::<impl *mut X>::read(copy _3) -> [return: bb5, unwind continue];
+    }
+
+    bb5: {
+        _0 = core::ptr::mut_ptr::<impl *mut X>::write(DEST, move _4) -> [return: bb6, unwind continue];
+    }
+
+    bb6: {
+        return;
+    }
+}
+"""
+        guarded = 'switchInt(move _7) -> [0: bb6, otherwise: bb3];'
+        dup_cases = [
+            ('X', guarded, 'copy _8', 'exempt'),
+            ('X', 'goto -> bb3;', 'copy _8', 'violation'),
+            ('X', guarded, 'copy _3', 'violation'),
+            ('Y', guarded, 'copy _8', 'violation'),
+            ('X', 'switchInt(move _7) -> [0: bb3, otherwise: bb6];', 'copy _8', 'violation'),
+        ]
+        for wit, switch, dest, expected in dup_cases:
+            text = dup.replace('GUARD_TY', wit).replace('BRANCH', switch).replace('DEST', dest)
+            res = swm.Checker(swm.parse(text), census).run('demo::T')
+            kinds = {f['kind'] for f in res['findings']}
+            self.assertIn(expected, kinds, (wit, switch, dest, res['findings']))
+            if expected == 'exempt':
+                self.assertNotIn('violation', kinds)
+
+    def test_auto_trait_basis_gates_the_eight_rows(self):
+        # Owner decisions a31ffad and 7492d77: the eight unsafe impl Send/Sync rows of
+        # auto_trait_basis.ROWS take auto-trait-shadow only with (E), (W) on the host and
+        # its controls, the charge closure and, for Vec/VecDeque, the owner closure.
+        import auto_trait_basis as atb
+        import premise_status as ps
+        import shared_writes_mir as swm
+        self.assertEqual(atb.check_rows(ROOT), 8)
+        self.assertIn(ps.AUTO_TRAIT, ps.DISPOSITIONS)
+        self.assertIn(ps.AUTO_TRAIT, ps.NAMED_BASES)
+        self.assertEqual({(r['file'], r['line']) for r in atb.ROWS},
+                         {('src/vec.rs', 93), ('src/vec.rs', 94), ('src/deque.rs', 36), ('src/deque.rs', 40),
+                          ('src/boxed.rs', 229), ('src/boxed.rs', 232), ('src/boxed/slice.rs', 275), ('src/boxed/slice.rs', 277)})
+        closure = {'Vec': dict(closed=True), 'VecDeque': dict(closed=True)}
+        for r in atb.ROWS:
+            site = dict(file=r['file'], line=r['line'], kind='unsafe_impl', expression=r['impl'], context='', function='')
+            full = set(atb.needed(r))
+            self.assertEqual(atb.basis('c', site, full, closure), ps.AUTO_TRAIT, r)
+            for x in atb.needed(r):
+                self.assertIsNone(atb.basis('c', site, full - {x}, closure), (r, x))
+            self.assertIsNone(atb.basis('c', site, full | {'auto-trait-shadow:W-failed:%s:%s' % (r['mir'], swm.TARGETS[1])}, closure))
+            self.assertIsNone(atb.basis('c', dict(site, expression=r['impl'].replace('Send>', '>').replace('Sync>', '>')), full, closure))
+            self.assertIsNone(atb.basis('c', dict(site, kind='unsafe_block'), full, closure))
+            if r['owner']:
+                self.assertIsNone(atb.basis('c', site, full, {r['owner']: dict(closed=False)}))
+        # A row outside ROWS (a hash impl) never takes the basis.
+        hash_site = dict(file='src/collections/hash_map.rs', line=51, kind='unsafe_impl', expression='unsafe impl<K: Send> Send for HashMap<K> {}')
+        self.assertIsNone(atb.basis('c', hash_site, set().union(*(atb.needed(r) for r in atb.ROWS)), closure))
 
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)

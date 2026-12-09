@@ -139,6 +139,87 @@ COPY_INTO = [
     (r'^core::ptr::(const_ptr|mut_ptr)::<impl \*(const|mut) .*>::(copy_to|copy_to_nonoverlapping)$', 0, 1),
     (r'^core::ptr::NonNull(?:::<.*>)?::(copy_to|copy_to_nonoverlapping)$', 0, 1),
 ]
+# The copy-witness exemption of condition 2 (owner, 2026-12-09): a read-out
+# value written by one of these (value argument index 1) into a destination
+# not reached from the shared object, with both the read and the write
+# dominated by the `Some` arm of a `copy_witness()` of the read type.
+EXEMPT_WRITES = [
+    r'^core::ptr::(write|write_unaligned)$',
+    r'^core::ptr::mut_ptr::<impl \*mut .*>::(write|write_unaligned)$',
+    r'^core::ptr::NonNull(?:::<.*>)?::(write|write_unaligned)$',
+]
+WITNESS = re.compile(r'^<(.+) as (?:\w+::)*TryClone(?:<.*>)?>::copy_witness$')
+
+
+def dominators(f):
+    """Dominator sets of the blocks reachable from bb0."""
+    if 0 not in f.succ:
+        return {}
+    reach, stack = {0}, [0]
+    while stack:
+        for n in f.succ.get(stack.pop(), ()):
+            if n not in reach:
+                reach.add(n)
+                stack.append(n)
+    preds = {n: {p for p in reach if n in f.succ.get(p, ())} for n in reach}
+    dom = {n: set(reach) for n in reach}
+    dom[0] = {0}
+    changed = True
+    while changed:
+        changed = False
+        for n in reach - {0}:
+            new = {n} | set.intersection(*(dom[p] for p in preds[n])) if preds[n] else {n}
+            if new != dom[n]:
+                dom[n] = new
+                changed = True
+    return dom
+
+
+def witness_guards(f):
+    """(type, block) pairs: blocks entered only when `copy_witness()` of the
+    type returned `Some` (through `is_some` or the discriminant)."""
+    witness = {}
+    for (dest, callee, args) in f.calls:
+        m = WITNESS.match(strip_generics(callee)) or WITNESS.match(callee)
+        d = LOCAL.fullmatch(dest.strip())
+        if m and d:
+            witness[int(d.group(1))] = m.group(1).strip()
+    if not witness:
+        return []
+    for kind, dest, rhs in f.stmts:  # one level of moves
+        d, r = LOCAL.fullmatch(dest.strip()), re.fullmatch(r'(?:move|copy) _(\d+)', rhs.strip())
+        if kind == 'assign' and d and r and int(r.group(1)) in witness:
+            witness.setdefault(int(d.group(1)), witness[int(r.group(1))])
+    refs = {}
+    flags = {}  # local -> (type, value meaning Some)
+    for kind, dest, rhs in f.stmts:
+        d = LOCAL.fullmatch(dest.strip())
+        if kind != 'assign' or not d:
+            continue
+        r = re.fullmatch(r'&_(\d+)', rhs.strip())
+        if r and int(r.group(1)) in witness:
+            refs[int(d.group(1))] = witness[int(r.group(1))]
+        r = re.fullmatch(r'discriminant\(_(\d+)\)', rhs.strip())
+        if r and int(r.group(1)) in witness:
+            flags[int(d.group(1))] = (witness[int(r.group(1))], '1')
+    for (dest, callee, args) in f.calls:
+        d = LOCAL.fullmatch(dest.strip())
+        a = LOCAL.search(args[0]) if args else None
+        if d and a and re.match(r'^core::option::Option::is_some$', strip_generics(callee)) and int(a.group(1)) in refs:
+            flags[int(d.group(1))] = (refs[int(a.group(1))], 'true')
+    out = []
+    for bb, operand, arms, other in f.switches:
+        m = re.fullmatch(r'(?:move|copy) _(\d+)', operand.strip())
+        if not m or int(m.group(1)) not in flags:
+            continue
+        ty, some = flags[int(m.group(1))]
+        if some == '1' and '1' in arms:
+            out.append((ty, arms['1']))
+        elif some == 'true' and set(arms) == {'0'} and other is not None:
+            out.append((ty, other))
+    return out
+
+
 # Types without drop glue or ownership: a move of one is a copy.
 NO_DROP_HEADS = ('core::ptr::NonNull', 'core::num::NonZero', 'core::mem::MaybeUninit', 'core::mem::ManuallyDrop',
                  'core::marker::PhantomData', 'core::alloc::Layout', 'core::alloc::layout::Layout',
@@ -256,7 +337,8 @@ def strip_generics(path):
 
 
 class Function:
-    __slots__ = ('name', 'params', 'ret', 'types', 'stmts', 'calls', 'drops', 'self_type', 'block', 'fname')
+    __slots__ = ('name', 'params', 'ret', 'types', 'stmts', 'calls', 'drops', 'self_type', 'block', 'fname',
+                 'stmt_bb', 'call_bb', 'drop_bb', 'succ', 'switches')
 
     def __init__(self, name):
         self.name = name
@@ -267,6 +349,14 @@ class Function:
         self.calls = []
         self.drops = []
         self.self_type = None
+        # Basic blocks: the block of each statement, call and drop (parallel
+        # lists), the successors of each block, and `switchInt` terminators
+        # (block, operand, {value: target}, otherwise).
+        self.stmt_bb = []
+        self.call_bb = []
+        self.drop_bb = []
+        self.succ = {}
+        self.switches = []
 
 
 HEADER = re.compile(r'^fn (.*?)\((.*)\) -> (.*) \{$')
@@ -276,11 +366,14 @@ DROP = re.compile(r'^\s+drop\((.*)\) -> ')
 ASSIGN = re.compile(r'^\s+(.+?) = (.+);$')
 COPY = re.compile(r'^\s+copy_nonoverlapping\(dst = (.*?), src = (.*?), count = (.*)\);$')
 LOCAL = re.compile(r'_(\d+)\b')
+BLOCK = re.compile(r'^\s+bb(\d+)(?: \(cleanup\))?: \{$')
+SWITCH = re.compile(r'^\s+switchInt\((.*)\) -> \[(.*)\];$')
 
 
 def parse(text):
     functions = []
     current = None
+    bb = None
     for line in text.split('\n'):
         if line.startswith('fn '):
             m = HEADER.match(line)
@@ -288,6 +381,7 @@ def parse(text):
                 current = None
                 continue
             current = Function(m.group(1))
+            bb = None
             params = split_top(m.group(2))
             for i, p in enumerate(params):
                 name, _, ty = p.partition(': ')
@@ -302,6 +396,24 @@ def parse(text):
         if line == '}':
             current = None
             continue
+        m = BLOCK.match(line)
+        if m:
+            bb = int(m.group(1))
+            current.succ.setdefault(bb, set())
+            continue
+        if ' -> ' in line and bb is not None:
+            current.succ[bb].update(int(x) for x in re.findall(r'\bbb(\d+)\b', line.split(' -> ', 1)[1]))
+            m = SWITCH.match(line)
+            if m:
+                arms, other = {}, None
+                for arm in split_top(m.group(2)):
+                    k, _, v = arm.partition(': ')
+                    if k == 'otherwise':
+                        other = int(v[2:])
+                    else:
+                        arms[k] = int(v[2:])
+                current.switches.append((bb, m.group(1), arms, other))
+                continue
         m = LET.match(line)
         if m:
             current.types[int(m.group(1))] = m.group(2)
@@ -309,10 +421,12 @@ def parse(text):
         m = DROP.match(line)
         if m:
             current.drops.append(m.group(1))
+            current.drop_bb.append(bb)
             continue
         m = COPY.match(line)
         if m:
             current.stmts.append(('copy', m.group(1), m.group(2) + ' ' + m.group(3)))
+            current.stmt_bb.append(bb)
             continue
         if ' -> ' in line and '(' in line and ' = ' in line and not line.strip().startswith('debug'):
             m = CALL.match(line)
@@ -321,10 +435,12 @@ def parse(text):
                 callee, args = split_call(call)
                 if callee is not None:
                     current.calls.append((dest, callee, args))
+                    current.call_bb.append(bb)
                     continue
         m = ASSIGN.match(line)
         if m and not line.strip().startswith(('debug', 'let', 'scope', 'StorageLive', 'StorageDead')):
             current.stmts.append(('assign', m.group(1), m.group(2)))
+            current.stmt_bb.append(bb)
     return functions
 
 
@@ -582,13 +698,15 @@ class Checker:
                 m = re.fullmatch(r'(?:copy|move) _(\d+)(?: as .*)?', rhs.strip())
                 if kind == 'assign' and d and m and int(m.group(1)) in target:
                     target.setdefault(int(d.group(1)), target[int(m.group(1))])
-        for dest, callee, args in f.calls:
+        origin = {}  # read-out local -> block of its read
+        for (dest, callee, args), bb in zip(f.calls, f.call_bb):
             path = strip_generics(callee)
             for pattern, i in READ_OUT:
                 if (re.match(pattern, path) or re.match(pattern, callee)) and i < len(args) and tainted(args[i]):
                     b = base(dest)
                     if b is not None:
                         out[b] = 'read call ' + path
+                        origin[b] = bb
             for pattern, si, di in COPY_INTO:
                 if (re.match(pattern, path) or re.match(pattern, callee)) and di < len(args) and tainted(args[si]):
                     d = LOCAL.search(args[di])
@@ -597,7 +715,7 @@ class Checker:
         changed = True
         while changed:
             changed = False
-            for kind, dest, rhs in f.stmts:
+            for (kind, dest, rhs), bb in zip(f.stmts, f.stmt_bb):
                 if kind != 'assign':
                     continue
                 b = base(dest)
@@ -609,6 +727,7 @@ class Checker:
                 if re.match(r'^(?:copy|move) \(+\*_\d+', r) and any(kinds.get(int(x)) == 'PTR' for x in
                                                                     re.findall(r'\(\*_(\d+)', r)):
                     out[b] = 'copy of a dereference'
+                    origin[b] = bb
                     changed = True
                 elif any(int(x) in out for x in re.findall(r'copy \(*_(\d+)\b', r)):
                     out[b] = 'copy of a read-out value'
@@ -616,8 +735,26 @@ class Checker:
         if not out:
             return []
         findings = []
+        guards = witness_guards(f)
+        dom = dominators(f) if guards else {}
 
-        def consumed(text, where):
+        def exempt(x, bb, callee, args, index):
+            """The copy-witness exemption: the value argument of a raw write
+            into a destination not reached from the shared object, the read
+            and the write both inside the `Some` arm of a witness of the
+            read type."""
+            path = strip_generics(callee)
+            if index != 1 or not any(re.match(p, path) or re.match(p, callee) for p in EXEMPT_WRITES):
+                return None
+            if self.kind_of(f, args[0], kinds):
+                return None
+            ty = f.types.get(x, '').strip()
+            for gty, g in guards:
+                if gty == ty and x in origin and g in dom.get(origin[x], ()) and g in dom.get(bb, ()):
+                    return 'bb%d' % g
+            return None
+
+        def consumed(text, where, bb=None, callee=None, args=None):
             # Optimized MIR prints a value's last use as `copy _x` too; a
             # `copy` of a value that may own a resource is that move.
             for m in re.finditer(r'(?:move|copy) (\(*_(\d+)\b[^,)]*\)*(?:: ([^)]*)\))?)', text):
@@ -626,13 +763,21 @@ class Checker:
                     continue
                 t = m.group(3) if m.group(3) else f.types.get(x, '')
                 if may_drop(t):
+                    index = None
+                    if args is not None:
+                        index = next((i for i, a in enumerate(args) if re.fullmatch(r'(?:move|copy) _%d' % x, a.strip())), None)
+                    g = exempt(x, bb, callee, args, index) if callee is not None else None
+                    if g:
+                        findings.append(('exempt', 'copy-witness: bitwise read written into exclusive storage (' + where + ')',
+                                         '_%d: %s from %s; guard %s' % (x, f.types.get(x, '').strip(), out[x], g)))
+                        continue
                     findings.append(('violation', 'consumes a read-out value (' + where + ')',
                                      '_%d: %s from %s' % (x, f.types.get(x, '').strip(), out[x])))
-        for kind, dest, rhs in f.stmts:
+        for (kind, dest, rhs), bb in zip(f.stmts, f.stmt_bb):
             if kind == 'assign':
-                consumed(rhs, 'move')
-        for dest, callee, args in f.calls:
-            consumed(', '.join(args), 'argument of ' + strip_generics(callee))
+                consumed(rhs, 'move', bb)
+        for (dest, callee, args), bb in zip(f.calls, f.call_bb):
+            consumed(', '.join(args), 'argument of ' + strip_generics(callee), bb, callee, args)
             b = base(dest)
             if dest.strip() == '_0' and b in out and may_drop(f.types.get(0, '')):
                 findings.append(('violation', 'returns a read-out value', '_0 from ' + out[b]))
@@ -949,6 +1094,17 @@ CONTROLS = [
     ('deque-read-scope-drop', 'deque::VecDeque', 'src/deque.rs',
      '    pub fn is_empty(&self) -> bool {\n        self.len() == 0',
      '    pub fn is_empty(&self) -> bool {\n        let _x = unsafe { core::ptr::read(self.ptr.as_ptr()) };\n        self.len() == 0'),
+    # The copy-witness exemption does not extend: the same read and write
+    # into exclusive storage without the witness guard, and a drop of the
+    # value read inside the guard.
+    ('box-unguarded-read-write', 'boxed::Box', 'src/boxed.rs',
+     '    fn deref(&self) -> &T {\n        unsafe { self.ptr.as_ref() }',
+     '    fn deref(&self) -> &T {\n        let mut slot = core::mem::MaybeUninit::<T>::uninit();\n'
+     '        unsafe { slot.as_mut_ptr().write(self.ptr.as_ptr().read()) };\n        unsafe { self.ptr.as_ref() }'),
+    ('box-guarded-read-drop', 'boxed::Box', 'src/boxed.rs',
+     '            unsafe { ptr.as_ptr().write(self.ptr.as_ptr().read()) };',
+     '            unsafe { ptr.as_ptr().write(self.ptr.as_ptr().read()) };\n'
+     '            core::mem::drop(unsafe { self.ptr.as_ptr().read() });'),
 ]
 # Helper functions appended to a file for the helper controls.
 HELPERS = {

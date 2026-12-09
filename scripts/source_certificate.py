@@ -639,6 +639,11 @@ def main():
     import handle_closure
     handle_closure.check_sources(ROOT);handle_closure.check_initialization(ROOT);handle_closure.check_rows(ROOT)
     verified|={handle_closure.HANDLE_CHECKED}|{'kani-control:'+c['name'] for c in shared['handle_closure'].get('kani_controls',[]) if c['detected']}
+    # Issue #16 unit 5: the basis auto-trait-shadow ((E), (W) on four targets with the copy-witness
+    # exemption, their controls); (O) is the charge closure above and the owner closure.
+    import auto_trait_basis
+    auto_trait,auto_tokens=auto_trait_basis.run(ROOT,out/'auto-trait-basis')
+    verified|=auto_tokens
     # The owner-credit contracts proved over the product local ledger: the
     # contract predicates of the direct target ledger-refinement are the
     # projection's clauses (the solver run is direct:ledger-refinement).
@@ -647,6 +652,8 @@ def main():
     verified|={REFINEMENT_CHECKED}
     source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
     counts=obligation_counts(source_obligations)
+    auto_trait['dispositions']={f'{row["site"]["file"]}:{row["site"]["line"]}':row['disposition'] for row in source_obligations
+                                if auto_trait_basis.row(row['site']) is not None}
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.
     from premise_status import METHOD_KANI,METHOD_SPECS,PINNED_DROP_FACT,ROW_KANI,RELAXED_FACT
     row_bases=dict(rows=check_row_bases(ROOT,[(row['site'],row['contract']) for row in source_obligations],verified),
@@ -663,7 +670,7 @@ def main():
     report=dict(complete=complete,status='pass' if complete else 'development-only',
         source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
-        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,
+        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
             'and zero unproved link edges; instantiated-kani, instantiated-kani@method, instantiated-kani+local, instantiated-kani+trust, '
             'trust-boundary, pinned-drop-model, relaxed-projection and pinned-ownership-induction rows are reported under '
@@ -680,6 +687,8 @@ def main():
         print(f'{INSTANTIATED} {contract}: '+'; '.join(listed),flush=True)
     for contract,used in row_bases['rows'].items():
         print(f'row basis {contract}: '+', '.join(f'{n} {basis}' for basis,n in sorted(used.items())),flush=True)
+    for line in auto_trait_basis.lines(auto_trait,{tuple(k.rsplit(':',1)[:1])+(int(k.rsplit(':',1)[1]),):v for k,v in auto_trait['dispositions'].items()}):
+        print('auto-trait-shadow '+line,flush=True)
     return int(not complete)
 
 

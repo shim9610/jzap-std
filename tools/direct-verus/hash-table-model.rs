@@ -56,8 +56,11 @@ pub open spec fn capacity_for(mask: int) -> int {
 /// The byte layout: the mirror of every slot equals the slot, and the bytes of
 /// a small table between its buckets and the end of the first group are EMPTY
 /// padding (its mirrors follow at `16..16 + buckets`).
+pub open spec fn class(b: u8) -> bool { b < 0x80 || b == EMPTY || b == DELETED }
+
 pub open spec fn layout(c: Seq<u8>, buckets: int) -> bool {
     shape(buckets) && c.len() == buckets + 16
+        && (forall|j: int| 0 <= j < buckets + 16 ==> class(#[trigger] c[j]))
         && (forall|i: int| 0 <= i < buckets ==> #[trigger] c[mirror(i, buckets)] == c[i])
         && (buckets < 16 ==> forall|j: int| buckets <= j < 16 ==> #[trigger] c[j] == EMPTY)
 }
@@ -111,7 +114,7 @@ pub proof fn count_bound(c: Seq<u8>, n: int, f: spec_fn(u8) -> bool)
 /// the old and the new byte only (the mirror lies past the buckets), and the
 /// layout is kept.
 pub proof fn set_slot_counts(c: Seq<u8>, buckets: int, i: int, v: u8, f: spec_fn(u8) -> bool)
-    requires layout(c, buckets), 0 <= i < buckets,
+    requires layout(c, buckets), 0 <= i < buckets, class(v),
     ensures count(set_slot(c, buckets, i, v), buckets, f) == count(c, buckets, f) - one(f(c[i])) + one(f(v)),
         layout(set_slot(c, buckets, i, v), buckets),
         set_slot(c, buckets, i, v)[i] == v,
@@ -525,7 +528,7 @@ fn fold_indices(c: &Vec<u8>, buckets: usize, s: &mut ScanState) -> (visits: Ghos
 
 /// `RawTable::set_control` (`geometry::mirror` for the second byte).
 fn set_control(c: &mut Vec<u8>, buckets: usize, i: usize, v: u8)
-    requires layout(old(c)@, buckets as int), i < buckets,
+    requires layout(old(c)@, buckets as int), i < buckets, class(v),
     ensures final(c)@ == set_slot(old(c)@, buckets as int, i as int, v), layout(final(c)@, buckets as int),
 {
     proof { set_slot_counts(old(c)@, buckets as int, i as int, v, is_full()); }
@@ -1009,6 +1012,108 @@ fn vacant(c: &Vec<u8>, b: usize, hash: u64) -> (r: Option<usize>)
         }
     }
     None
+}
+
+// ---- Scan composed with a write to the visited slot: `try_retain`,
+// `ExtractIf::try_next`, the retire step of `IntoIter` and `Drain`.
+
+/// Writing an EMPTY or DELETED byte at a visited slot `i` (below the frontier
+/// bound `i + 1`) keeps the frontier: the cached lanes are after `i`, later
+/// groups start after `i`, and the mirror lies past the scanned bytes.
+proof fn write_keeps_frontier(c: Seq<u8>, buckets: int, s: ScanState, i: int, v: u8)
+    requires layout(c, buckets), frontier(c, buckets, s, i + 1), 0 <= i < buckets, full(c[i]),
+        v == EMPTY || v == DELETED,
+    ensures frontier(set_slot(c, buckets, i, v), buckets, s, i + 1),
+{
+    let d = set_slot(c, buckets, i, v);
+    set_slot_counts(c, buckets, i, v, is_full());
+    let m = mirror(i, buckets);
+    assert(m == i || m >= upper(buckets));
+    // The counts from the frontier on do not see `i` (below) or the mirror (past `upper`).
+    count_update(c, upper(buckets), i, v, is_full());
+    count_same(c.update(i, v), d, upper(buckets), is_full());
+    assert(s.group as int > i);
+    count_update(c, s.group as int, i, v, is_full());
+    count_same(c.update(i, v), d, s.group as int, is_full());
+    assert forall|j: int| 0 <= j < 16 && #[trigger] lane(s.bits, j) implies
+        full(d[s.group - 16 + j]) && i + 1 <= s.group - 16 + j < buckets by {
+        assert(d[s.group - 16 + j] == c[s.group - 16 + j]);
+    }
+}
+
+/// `HashMap::try_retain`: each visited slot whose predicate answer is false
+/// is erased (`RawTable::erase`, EMPTY or DELETED by the neighbourhood); the
+/// table stays valid with its counts, and every pair is visited once.
+fn try_retain(c: &mut Vec<u8>, buckets: usize, len: &mut usize, growth: &mut usize, keep: &Vec<bool>, tomb: &Vec<bool>)
+    -> (visits: Ghost<Seq<int>>)
+    requires table(old(c)@, buckets as int, *old(len) as int, *old(growth) as int),
+    ensures table(final(c)@, buckets as int, *final(len) as int, *final(growth) as int), increasing(visits@),
+        visits@.len() == *old(len),
+{
+    let ghost mut seen: Seq<int> = Seq::empty();
+    let ghost mut lo: int = 0;
+    proof { scan_new(c@, buckets as int, *len as int); count_bound(c@, buckets as int, is_full()); }
+    let mut s = ScanState { group: 0, bits: 0, remaining: *len };
+    let mut k = 0usize;
+    loop
+        invariant table(c@, buckets as int, *len as int, *growth as int), frontier(c@, buckets as int, s, lo),
+            seen.len() + s.remaining == *old(len), increasing(seen), lo >= 0,
+            forall|q: int| 0 <= q < seen.len() ==> 0 <= #[trigger] seen[q] < lo,
+        ensures s.remaining == 0, seen.len() == *old(len), increasing(seen),
+        decreases s.remaining,
+    {
+        let r = scan_next(c, buckets, &mut s, Ghost(lo));
+        match r {
+            None => { break; }
+            Some(i) => {
+                proof { seen = seen.push(i as int); lo = i + 1; }
+                if !pick(keep, k) {
+                    let v = if pick(tomb, k) { DELETED } else { EMPTY };
+                    proof {
+                        write_keeps_frontier(c@, buckets as int, s, i as int, v);
+                        erase_keeps_table(c@, buckets as int, *len as int, *growth as int, i as int, v);
+                        count_bound(c@, buckets as int, is_full());
+                        count_bound(c@, buckets as int, is_deleted());
+                        count_mono(c@, 0, buckets as int, is_full());
+                    }
+                    set_control(c, buckets, i, v);
+                    *len = *len - 1;
+                    if v == EMPTY {
+                        *growth = *growth + 1;
+                    }
+                }
+                k = if k < usize::MAX { k + 1 } else { k };
+            }
+        }
+    }
+    Ghost(seen)
+}
+
+/// The retire step of `IntoIter::next` and `Drain::next` (when the pair
+/// needs drop): the visited slot becomes EMPTY and `len` drops by one, with
+/// the scan frontier kept.
+fn retire_next(c: &mut Vec<u8>, buckets: usize, len: &mut usize, s: &mut ScanState, Ghost(lo): Ghost<int>) -> (r: Option<usize>)
+    requires layout(old(c)@, buckets as int), *old(len) as int == count(old(c)@, buckets as int, is_full()),
+        frontier(old(c)@, buckets as int, *old(s), lo),
+    ensures layout(final(c)@, buckets as int), *final(len) as int == count(final(c)@, buckets as int, is_full()),
+        match r {
+            Some(i) => lo <= i < buckets && full(old(c)@[i as int]) && final(c)@[i as int] == EMPTY
+                && frontier(final(c)@, buckets as int, *final(s), i + 1) && *final(len) == *old(len) - 1
+                && final(s).remaining == old(s).remaining - 1,
+            None => old(s).remaining == 0 && final(c)@ == old(c)@ && *final(len) == *old(len),
+        },
+{
+    let r = scan_next(c, buckets, s, Ghost(lo));
+    if let Some(i) = r {
+        proof {
+            write_keeps_frontier(c@, buckets as int, *s, i as int, EMPTY);
+            retire_keeps_len(c@, buckets as int, *len as int, i as int);
+            count_bound(c@, buckets as int, is_full());
+        }
+        set_control(c, buckets, i, EMPTY);
+        *len = *len - 1;
+    }
+    r
 }
 
 } // verus!

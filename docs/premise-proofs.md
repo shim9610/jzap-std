@@ -14648,3 +14648,37 @@ Recount on this tree: `model-projection@kani-k46` 51 → 85; stated
 525 → 491. The 34 newly granted rows are hash rows; the hash area now has 19
 stated rows. The basis keeps its status as a blocking follow-up group
 (`d2be10c`).
+
+#### Owner decision: a hash-only trust-row check for `get_disjoint_unchecked_mut` (2026-12-09)
+
+The coordinator's earlier task (bind the two rows "exactly as the precedents
+do") was wrong. The Hash session stopped before any change and reported that
+the existing mechanism refuses these rows. The coordinator confirmed both
+refusals on the tree:
+
+- `check_trusted_rows` refuses a trust-boundary row of a contract outside the
+  four credit contracts (`scripts/premise_status.py:1053`; approved list of
+  2026-12-02 above). Both rows bind `hash_physical_duplicates`.
+- `safety_docs` asserts that `TRUST_DOCS` equals the set of documents used by
+  the charge-closure trust sites (`scripts/charge_closure.py:1143`).
+
+Also, unlike the precedents, this body does more than store the caller's
+words: it calls `find` and builds references.
+
+The owner chose option 1 of three (1: a separate hash-only check; 2: relax
+the existing refusal; 3: leave the rows stated):
+
+- A separate check, used only for
+  `('src/collections/hash_map.rs', 'HashMap', 'get_disjoint_unchecked_mut')`.
+  The existing `TRUST_BOUNDARY_ROWS`, `check_trusted_rows`, `TRUST_DOCS` and
+  `safety_docs` keep their meaning and refusals unchanged.
+- The item is the existing fixed item `public-unsafe-caller`. No new trust
+  item.
+- The premise taken on trust is only the distinct-slot premise. The `# Safety`
+  section must state "Every found value must occupy a distinct physical
+  slot." The function must be a `pub unsafe fn` with its pinned body text.
+  The product text must contain no library call of the function.
+- Controls that must be refused: a library call of the function; a `# Safety`
+  section without the distinct-slot sentence; a changed body; the check
+  applied to any other function or row.
+- No product change.

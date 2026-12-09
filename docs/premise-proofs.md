@@ -13948,3 +13948,78 @@ row. Rows that rely on the projection block completion under decision 1 of
 the fourth set of 2026-11-30. Whether they get a temporary exception like the
 B-tree bases is asked when the work is ready. No row moves until the owner
 confirms the basis text and the coordinator has verified the work.
+
+#### Hash table, local-plus-model step 1: the iterator retire step (owner decision `be2bd7f`, 2026-12-09)
+
+**Where.** The harnesses are in `iter::scan_proofs::retire`
+(`src/collections/hash_map/scan_proofs.rs`). `scan_proofs` is already
+declared in `src/collections/hash_map/iter.rs` as a `#[cfg(kani)]` child
+module (the precedent of the deque `guard_proofs`, decision `711ab1c`), so no
+new declaration was needed. The nested module reads the private `table` and
+`scan` fields of `IntoIter` and `Drain`. No product file changes.
+
+**The table.** It has `2^k` buckets and uses the layout `RawTable::allocate`
+admits (`raw::checked_layout` and its offset), with no `EMPTY` fill:
+- one full slot `index` in group 0, written by the product `set_control`;
+- the other 15 bytes of group 0 are `EMPTY`;
+- every other control byte is arbitrary;
+- `len` is an arbitrary positive word.
+
+The pair `(u8, D)` needs drop, so the retire branch runs.
+
+**What is checked.**
+
+- `IntoIter::next` and `Drain::next`: `table.len` and `scan.remaining` drop
+  by one; the slot byte and its mirror become `EMPTY`; any other control byte
+  (a free index) is unchanged.
+- `IntoIter::fold` with `len == 1`: inside the callback, before the item is
+  used, the slot and its mirror are `EMPTY`. `table.len` cannot be observed:
+  `fold` consumes the iterator and drops it at its end.
+
+**Loop bounds.** Group 0 holds the visited slot, so `Scan::fill_group` exits
+after one pass. With the global unwind of 17 it was unrolled 17 times, each
+time with `group::vacant`'s 16-byte loop (Kani builds the portable loop):
+
+- `IntoIter::next` ran 30 min and ran out of memory at the 11 GiB cap;
+- a first rebuild of the table still ran out of memory at k < 8 and at k < 4;
+- the `fold` harness ran 20 min (4.67 M program steps) and ran out of memory.
+
+Fix: CBMC `--unwindset` bounds of 2 on each outer loop that needs one pass:
+`fill_group`; for `fold`, also `fold_indices`' two loops and `Clear::run`'s
+three loops (the table drop at the end; after the retire the group is all
+`EMPTY`). CBMC's unwinding assertions stay on, so a loop that needed a
+second pass would fail the check. The bounds are in
+`scripts/hash_slot_trial.py`. Passing several loops as one comma-joined
+`--unwindset` did not apply the bounds; one `--unwindset` per loop does.
+
+| Harness | k | Result | Time (incl. build) | Peak RSS | Cover k ≥ 40 |
+| --- | --- | --- | --- | --- | --- |
+| `retire_into_iter_next_changes_len_and_slot_together` | 2–46 | pass | 35.1 s | 1.5 GiB | satisfied |
+| `retire_drain_next_changes_len_and_slot_together` | 2–46 | pass | 38.8 s | 1.5 GiB | satisfied |
+| `retire_into_iter_fold_changes_len_and_slot_together` | 2–4 | pass | 145.2 s | 9.8 GiB | unsatisfiable (k ≤ 4) |
+
+Controls are applied in place to `iter.rs` and restored, with the file's
+SHA-256 checked after each. The loop IDs name this crate build, so a scratch
+copy at another path would not get the bounds. All three were detected:
+
+| Control | Defect | Result |
+| --- | --- | --- |
+| `into-iter-next-len-kept` | `IntoIter::next` keeps `len` (line 221) | detected |
+| `drain-next-byte-kept` | `Drain::next` keeps the slot byte (line 382) | detected |
+| `into-iter-fold-byte-kept` | `IntoIter::fold` keeps the slot byte (line 234) | detected |
+
+Not covered: `Drain::fold` (it has the same two statements as
+`IntoIter::fold`); `fold` for k > 4 and `table.len` in `fold`; tables of
+`2^47` or more buckets.
+
+**Rule F (2).** The baseline is this tree with `proofs.rs` and
+`scan_proofs.rs` taken back to `24cfbb4`, isolating this unit's `cfg(kani)`
+changes. Both trees were built in the same directory with
+`RUSTFLAGS="-C symbol-mangling-version=v0"`, toolchain 1.95.0, and `cargo
+build --release --locked --offline --features hash-map,hash-set` of
+`tools/throughput-analysis` (15 executables). `cmp`: all 15 are
+byte-identical, including `hash_map` and `hash_set`, which contain `HashMap`
+code (160 and 139 `jzap::collections::hash_map` symbols). `codegen_diff.py`
+on those two: 800 and 835 bodies, 0 different. The offline build needed the
+locked optional dependency `brie-tree` in the local cache (`cargo fetch
+--locked`).

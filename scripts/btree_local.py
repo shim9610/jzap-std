@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'c1b6e02cb39f672cfc0cdb5df5716513590ef1843ef0d682346dbfcffb40dac5',
     HARNESSES: '9fc7c8cc1a2a3cd91ca7f710009dbe5ba1fa5949f3b3783115a4e6f711451a8a',
-    MODEL: '5c86e55bb1f8e7777e9d5cad9efb6e5be2db3d1a9e6d1fe9768a77f1843fd12b',
+    MODEL: '3b1897b3752d5baf622b03d31e70c0a903719f30dfa9f23028b7e5a5c44ad7f9',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -180,7 +180,11 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
             'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
             'split_refines', 'insert_refines', 'node_ok_is_model_node']
-MINIMUM_VERIFIED = 45
+# Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
+# `model-theorem` disposition of scripts/owner_closure.py names.
+MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
+                     'shrink_root_words', 'pillar_words', 'push_root_words']
+MINIMUM_VERIFIED = 66
 
 
 def strip(text):
@@ -513,6 +517,12 @@ KANI_CONTROLS = [
 # Part B and C defects: a weakened statement or model in a copy; Verus must
 # report at least one error (not a syntax or type error).
 VERUS_CONTROLS = [
+    ('model-drops-the-height-refusal', MODEL, '        ins(t, h, path) is Split ==> h < bits - 1,\n', ''),
+    ('map-words-split-keeps-the-moved-pair', MODEL,
+     '    ensures pairs(m_split(t, mid).0, h) + pairs(m_split(t, mid).1, h) + 1 == pairs(t, h),',
+     '    ensures pairs(m_split(t, mid).0, h) + pairs(m_split(t, mid).1, h) == pairs(t, h),'),
+    ('map-words-pillar-holds-a-pair', MODEL, "    if h == 0 { Tree { count: 0, kids: Seq::empty() } }\n    else { Tree { count: 0, kids: seq![pillar((h - 1) as nat)] } }",
+     "    if h == 0 { Tree { count: 1, kids: Seq::empty() } }\n    else { Tree { count: 0, kids: seq![pillar((h - 1) as nat)] } }"),
     ('statement-without-upper-children', FACTS, '            && spec_kids_moved(old, mid + 1, right, 0, 11 - mid))', '            )'),
     ('statement-without-right-child', FACTS, '            && new.kids[i + 1] == right && new.kid_count[i + 1] == right_count\n', ''),
     ('model-without-occupancy-of-split', MODEL, '    requires valid(t, h, root), t.count == 11, 4 <= mid <= 6,',

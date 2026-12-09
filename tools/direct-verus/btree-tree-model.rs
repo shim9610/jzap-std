@@ -643,4 +643,287 @@ pub proof fn node_ok_is_model_node(n: Node, internal: bool, sub: spec_fn(usize) 
 {
 }
 
+// Map words (owner decision of 2026-12-09, item 5, option (a)). `BTreeMap`
+// keeps `len`, the number of pairs of its tree, and `height`, the depth of its
+// root. `pairs` counts the pairs of a model tree at height `h`; `kpairs`
+// counts the pairs of the first `n` children of height `h`. The theorems
+// below give the value of both words after each model operation that a
+// pinned writer of the map is read as.
+pub open spec fn pairs(t: Tree, h: nat) -> nat
+    decreases h, 1nat, 0nat,
+{
+    if h == 0 { t.count } else { t.count + kpairs(t.kids, (h - 1) as nat, t.kids.len()) }
+}
+
+pub open spec fn kpairs(s: Seq<Tree>, h: nat, n: nat) -> nat
+    decreases h + 1, 0nat, n,
+{
+    if n == 0 { 0 } else { kpairs(s, h, (n - 1) as nat) + pairs(s[n - 1], h) }
+}
+
+proof fn kpairs_ext(s: Seq<Tree>, t: Seq<Tree>, h: nat, n: nat)
+    requires n <= s.len(), n <= t.len(), forall|j: int| 0 <= j < n ==> s[j] == t[j],
+    ensures kpairs(s, h, n) == kpairs(t, h, n),
+    decreases n,
+{
+    if n > 0 { kpairs_ext(s, t, h, (n - 1) as nat); }
+}
+
+proof fn kpairs_split(s: Seq<Tree>, h: nat, k: nat, n: nat)
+    requires k <= n <= s.len(),
+    ensures kpairs(s, h, n) == kpairs(s, h, k) + kpairs(s.subrange(k as int, n as int), h, (n - k) as nat),
+    decreases n,
+{
+    let tail = s.subrange(k as int, n as int);
+    if n > k {
+        kpairs_split(s, h, k, (n - 1) as nat);
+        let shorter = s.subrange(k as int, n - 1);
+        kpairs_ext(tail, shorter, h, (n - 1 - k) as nat);
+        assert(tail[n - k - 1] == s[n - 1]);
+    }
+}
+
+proof fn kpairs_first(s: Seq<Tree>, h: nat, n: nat)
+    requires 0 < n <= s.len(),
+    ensures kpairs(s, h, n) == pairs(s[0], h) + kpairs(s.subrange(1, n as int), h, (n - 1) as nat),
+{
+    kpairs_split(s, h, 1, n);
+    assert(kpairs(s, h, 0) == 0);
+    assert(kpairs(s, h, 1) == pairs(s[0], h));
+}
+
+proof fn kpairs_concat(a: Seq<Tree>, b: Seq<Tree>, h: nat)
+    ensures kpairs(a + b, h, a.len() + b.len()) == kpairs(a, h, a.len()) + kpairs(b, h, b.len()),
+{
+    let c = a + b;
+    kpairs_split(c, h, a.len(), a.len() + b.len());
+    kpairs_ext(c, a, h, a.len());
+    kpairs_ext(c.subrange(a.len() as int, (a.len() + b.len()) as int), b, h, b.len());
+}
+
+proof fn kpairs_update(s: Seq<Tree>, h: nat, e: nat, c: Tree)
+    requires e < s.len(),
+    ensures kpairs(s.update(e as int, c), h, s.len()) + pairs(s[e as int], h) == kpairs(s, h, s.len()) + pairs(c, h),
+{
+    let u = s.update(e as int, c);
+    let n = s.len();
+    kpairs_split(s, h, e, n);
+    kpairs_split(u, h, e, n);
+    kpairs_ext(s, u, h, e);
+    kpairs_first(s.subrange(e as int, n as int), h, (n - e) as nat);
+    kpairs_first(u.subrange(e as int, n as int), h, (n - e) as nat);
+    kpairs_ext(s.subrange(e as int, n as int).subrange(1, (n - e) as int),
+        u.subrange(e as int, n as int).subrange(1, (n - e) as int), h, (n - e - 1) as nat);
+}
+
+proof fn kpairs_insert(s: Seq<Tree>, h: nat, i: nat, r: Tree)
+    requires i <= s.len(),
+    ensures kpairs(s.insert(i as int, r), h, s.len() + 1) == kpairs(s, h, s.len()) + pairs(r, h),
+{
+    let u = s.insert(i as int, r);
+    let n = s.len();
+    kpairs_split(s, h, i, n);
+    kpairs_split(u, h, i, n + 1);
+    kpairs_ext(s, u, h, i);
+    kpairs_first(u.subrange(i as int, (n + 1) as int), h, (n + 1 - i) as nat);
+    kpairs_ext(u.subrange(i as int, (n + 1) as int).subrange(1, (n + 1 - i) as int), s.subrange(i as int, n as int), h, (n - i) as nat);
+}
+
+proof fn kpairs_remove(s: Seq<Tree>, h: nat, i: nat)
+    requires i < s.len(),
+    ensures kpairs(s.remove(i as int), h, (s.len() - 1) as nat) + pairs(s[i as int], h) == kpairs(s, h, s.len()),
+{
+    let u = s.remove(i as int);
+    assert(u.insert(i as int, s[i as int]) =~= s);
+    kpairs_insert(u, h, i, s[i as int]);
+}
+
+/// A node split keeps every pair but the one that moves up.
+proof fn split_pairs(t: Tree, h: nat, mid: nat)
+    requires loose(t, h), t.count == 11, mid <= 10,
+    ensures pairs(m_split(t, mid).0, h) + pairs(m_split(t, mid).1, h) + 1 == pairs(t, h),
+{
+    if h > 0 {
+        let (l, r) = m_split(t, mid);
+        kpairs_split(t.kids, (h - 1) as nat, mid + 1, 12);
+        kpairs_ext(l.kids, t.kids, (h - 1) as nat, mid + 1);
+    }
+}
+
+/// One level of `commit_insert`: the new pair and the pairs of the new right
+/// child are added, and on a split one pair moves up.
+proof fn place_pairs(t: Tree, h: nat, e: nat, right: Option<Tree>)
+    requires
+        loose(t, h), e <= t.count,
+        h == 0 <==> right is None,
+    ensures ({
+        let rp: nat = match right { Some(r) => pairs(r, (h - 1) as nat), None => 0 };
+        match place(t, e, right) {
+            Ins::Fit(u) => pairs(u, h) == pairs(t, h) + 1 + rp,
+            Ins::Split(l, r) => pairs(l, h) + pairs(r, h) == pairs(t, h) + rp,
+        }
+    }),
+{
+    if t.count < 11 {
+        if h > 0 { kpairs_insert(t.kids, (h - 1) as nat, e + 1, right->Some_0); }
+    } else {
+        let mid = splitpoint(e);
+        let (l, r) = m_split(t, mid);
+        split_pairs(t, h, mid);
+        if h > 0 {
+            if e <= mid { kpairs_insert(l.kids, (h - 1) as nat, e + 1, right->Some_0); }
+            else { kpairs_insert(r.kids, (h - 1) as nat, (e - (mid + 1)) as nat + 1, right->Some_0); }
+        }
+    }
+}
+
+/// `ins` adds exactly one pair: a fit has one more pair, a split's halves
+/// hold the old pairs (the new one replaces the one that moves up).
+pub proof fn ins_pairs(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), path_ok(t, h, path),
+    ensures match ins(t, h, path) {
+        Ins::Fit(u) => pairs(u, h) == pairs(t, h) + 1,
+        Ins::Split(l, r) => pairs(l, h) + pairs(r, h) == pairs(t, h),
+    },
+    decreases h,
+{
+    let e = path[0];
+    valid_is_loose(t, h, root);
+    if h == 0 {
+        place_pairs(t, h, e, None);
+    } else {
+        let c = t.kids[e as int];
+        let rest = path.subrange(1, path.len() as int);
+        ins_pairs(c, (h - 1) as nat, false, rest);
+        match ins(c, (h - 1) as nat, rest) {
+            Ins::Fit(u) => {
+                kpairs_update(t.kids, (h - 1) as nat, e, u);
+            },
+            Ins::Split(l, r) => {
+                let t2 = Tree { count: t.count, kids: t.kids.update(e as int, l) };
+                kpairs_update(t.kids, (h - 1) as nat, e, l);
+                ins_keeps_valid(c, (h - 1) as nat, false, rest);
+                valid_is_loose(l, (h - 1) as nat, false);
+                assert forall|i: int| 0 <= i < t2.kids.len() implies loose(#[trigger] t2.kids[i], (h - 1) as nat) by {
+                    if i != e { assert(t2.kids[i] == t.kids[i]); }
+                }
+                place_pairs(t2, h, e, Some(r));
+            },
+        }
+    }
+}
+
+proof fn kpairs_short(s: Seq<Tree>, h: nat)
+    ensures
+        s.len() >= 1 ==> kpairs(s, h, 1) == pairs(s[0], h),
+        s.len() >= 2 ==> kpairs(s, h, 2) == pairs(s[0], h) + pairs(s[1], h),
+{
+    assert(kpairs(s, h, 0) == 0);
+    assert(kpairs(s, h, 1) == kpairs(s, h, 0) + pairs(s[0], h));
+    assert(kpairs(s, h, 2) == kpairs(s, h, 1) + pairs(s[1], h));
+}
+
+/// The two map words over an optional root: no root holds no pair.
+pub open spec fn map_pairs(root: Option<Tree>, h: nat) -> nat {
+    match root { Some(t) => pairs(t, h), None => 0 }
+}
+
+/// `new_in`, `clear` and `into_iter` leave no root: `len == 0` and
+/// `height == 0` are the words of the empty map.
+pub proof fn empty_map_words()
+    ensures map_pairs(None, 0) == 0,
+{
+}
+
+/// The first pair of an empty map (`commit_insert` without a root, and the
+/// first `bulk_push`): a fresh leaf holds one pair, at height 0.
+pub proof fn first_pair_words()
+    ensures pairs(m_insert(Tree { count: 0, kids: Seq::empty() }, 0, None), 0) == 1,
+{
+}
+
+/// `commit_insert` (and `commit_fit`, the fit at a leaf): one more pair, and
+/// the height grows by one exactly when the root splits.
+pub proof fn insert_root_words(t: Tree, h: nat, path: Seq<nat>)
+    requires valid(t, h, true), path_ok(t, h, path),
+    ensures
+        pairs(insert_root(t, h, path).0, insert_root(t, h, path).1) == pairs(t, h) + 1,
+        insert_root(t, h, path).1 == if ins(t, h, path) is Split { h + 1 } else { h },
+{
+    ins_pairs(t, h, true, path);
+    if let Ins::Split(l, r) = ins(t, h, path) {
+        let u = m_insert(Tree { count: 0, kids: seq![l] }, 0, Some(r));
+        assert(u.kids =~= seq![l, r]);
+        kpairs_short(u.kids, h);
+    }
+}
+
+/// The refusal of `plan_insert`: a root split is planned only while
+/// `height < usize::BITS - 1`, so the height after `commit_insert` stays
+/// below `usize::BITS` (`bits` is that width).
+pub proof fn insert_height_below(t: Tree, h: nat, path: Seq<nat>, bits: nat)
+    requires valid(t, h, true), path_ok(t, h, path), h < bits,
+        ins(t, h, path) is Split ==> h < bits - 1,
+    ensures insert_root(t, h, path).1 < bits,
+{
+    insert_root_words(t, h, path);
+}
+
+/// `shrink_root`: an empty internal root is replaced by its only child one
+/// level down, with the same pairs.
+pub proof fn shrink_root_words(t: Tree, h: nat)
+    requires loose(t, h), h > 0, t.count == 0,
+    ensures pairs(t.kids[0], (h - 1) as nat) == pairs(t, h),
+{
+    kpairs_short(t.kids, (h - 1) as nat);
+}
+
+/// `pillar_from_pool`: a pillar holds no pair at any height.
+pub proof fn pillar_words(h: nat)
+    ensures pairs(pillar(h), h) == 0,
+    decreases h,
+{
+    if h > 0 {
+        pillar_words((h - 1) as nat);
+        kpairs_short(pillar(h).kids, (h - 1) as nat);
+    }
+}
+
+/// `bulk_push`: one more pair below the root.
+pub proof fn push_pairs(t: Tree, h: nat)
+    requires loose(t, h),
+    ensures match push(t, h) { Some(u) => pairs(u, h) == pairs(t, h) + 1, None => true },
+    decreases h,
+{
+    if h > 0 {
+        push_pairs(t.kids[t.count as int], (h - 1) as nat);
+        match push(t.kids[t.count as int], (h - 1) as nat) {
+            Some(c) => { kpairs_update(t.kids, (h - 1) as nat, t.count, c); },
+            None => {
+                if t.count < 11 {
+                    pillar_words((h - 1) as nat);
+                    kpairs_insert(t.kids, (h - 1) as nat, t.count + 1, pillar((h - 1) as nat));
+                }
+            },
+        }
+    }
+}
+
+/// The root step of `bulk_push`: one more pair, and one more level exactly
+/// when the whole border is full.
+pub proof fn push_root_words(t: Tree, h: nat)
+    requires loose(t, h),
+    ensures
+        pairs(push_root(t, h).0, push_root(t, h).1) == pairs(t, h) + 1,
+        push_root(t, h).1 == if push(t, h) is None { h + 1 } else { h },
+{
+    push_pairs(t, h);
+    if push(t, h) is None {
+        let u = m_insert(Tree { count: 0, kids: seq![t] }, 0, Some(pillar(h)));
+        assert(u.kids =~= seq![t, pillar(h)]);
+        pillar_words(h);
+        kpairs_short(u.kids, h);
+    }
+}
+
 }

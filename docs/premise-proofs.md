@@ -14130,3 +14130,53 @@ Text controls (`--controls`), all refused:
 | `find-insert-stride-bound` | `find_insert` stride bound `mask + 16` | pinned product body changed |
 | `clear-run-len-kept` | `Clear::run` keeps `len` in the group loop | pinned product body changed |
 | `model-function-renamed` | `fill_group` renamed in the model | projection names a missing model function |
+
+#### Hash table, local-plus-model step 4: I3 at every writer of `ctrl` (2026-12-09)
+
+**Solver part.** These are in `tools/memory-proof/hash-map.verus.rs`,
+composed with the product crate, and run by `verify_hash_map.py`:
+
+- `hash_allocate_pairing_caller` calls the product
+  `geometry::checked_sizes`. It proves that a table built as `allocate` and
+  `try_clone_copy` build it is a live `paired_table`, and so a `hash_table`
+  (through `paired_table_valid`). "Built" means: `ctrl = start + offset`, on
+  an allocation of the admitted layout (`table_allocation`, the allocator
+  item); `buckets + 16` control bytes; `buckets` slots ending at `ctrl`. The
+  pair-layout facts (power-of-two alignment dividing the size) are compiler
+  facts, as in `paired_storage`.
+- `hash_empty_pairing`: the `empty` literal's `ctrl`
+  (`NonNull::<u8>::dangling()`, address 1, core semantics) is the empty case
+  of `paired_table`.
+
+The composed hash model gives 496 verified, 0 errors. Solver controls
+(`SOLVER_CONTROLS`), both refused with one error:
+
+- `writer_ctrl_past_offset`: the built `ctrl` is one group past `offset`;
+- `writer_without_allocator_item`: the allocator item is dropped.
+
+**Scanner part** (`scripts/hash_local.py`, `check_writers`). It reads the
+product text of the hash files with `cfg(test)` items and the `cfg(kani)`
+proof files removed, and checks three things:
+
+- no field assignment to `ctrl` or `mask`;
+- exactly three `RawTable` literals, those of the pinned bodies of `empty`,
+  `allocate` and `try_clone_copy` (`WRITER_PINS`), each naming its model
+  function;
+- the set of whole-table value moves equals the pinned `WRITER_MOVES`. The
+  moves are the `table:` and `.table =` sources (`RawTable::empty()`,
+  `RawTable::allocate(...)`, `try_clone_copy`), `mem::replace` with
+  `RawTable::empty()` (map drop, `into_iter`, `Drain::new`), `mem::swap` in
+  `resize` and in `Restore`, and the `Clear` guard's borrows. A move carries
+  a whole `RawTable` value with its own pairing.
+
+Text controls, all refused for the intended reason:
+
+| Control | Change | Refused because |
+| --- | --- | --- |
+| `ctrl-field-write` | `self.table.ctrl = NonNull::dangling()` in the unpinned `try_shrink_to` | field writer of `ctrl` or `mask` |
+| `allocate-offset-changed` | `allocate` places `ctrl` at `offset + 16` | pinned writer body changed |
+| `extra-table-move` | a `mem::replace` of the table in `try_shrink_to` | whole-table moves changed |
+
+Trusted, as in rule B: the allocator item (a live allocation of the
+requested layout is nonnull, aligned and within the address space), the pair
+layout compiler facts, and the dangling address of `NonNull<u8>`.

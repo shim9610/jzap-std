@@ -267,6 +267,110 @@ def check_projection(root=ROOT, pins=None):
     return rows
 
 
+# Step 4: I3 at every writer of `ctrl`. The product text (test modules and the
+# cfg(kani) proof files removed) has no field assignment to `ctrl` or `mask`;
+# its only `RawTable` literals are those of `empty`, `allocate` and
+# `try_clone_copy` (pinned bodies; their pairing is proved by
+# `hash_allocate_pairing_caller` and `hash_empty_pairing` in
+# tools/memory-proof/hash-map.verus.rs); every other site moves a whole table
+# value, from a pinned source.
+WRITER_FILES = [H, R, I, 'src/collections/hash_map/entry.rs', G, P, 'src/collections/hash_map/hash.rs',
+                'src/collections/hash_set.rs', 'src/collections/hash_set/algebra.rs', 'src/collections/hash_set/iter.rs']
+WRITER_BODIES = [
+    (R, TABLE, 'pub(crate) const fn empty(', 'hash_empty_pairing'),
+    (R, TABLE, 'pub(crate) fn allocate(', 'hash_allocate_pairing_caller'),
+    (R, TABLE, 'pub(crate) fn try_clone_copy(', 'hash_allocate_pairing_caller'),
+]
+I3_MODEL = 'tools/memory-proof/hash-map.verus.rs'
+
+
+def without_tests(text):
+    """The text with every `#[cfg(test)]` item (module or function) removed."""
+    out, k = '', 0
+    while True:
+        at = text.find('#[cfg(test)]', k)
+        if at < 0:
+            return out + text[k:]
+        out += text[k:at]
+        brace = text.index('{', at)
+        depth, j = 0, brace
+        while True:
+            if text[j] == '{':
+                depth += 1
+            elif text[j] == '}':
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        k = j + 1
+
+
+def writer_sites(root=ROOT):
+    """Every site that writes `ctrl`/`mask`, builds a `RawTable`, or moves a
+    whole table value, as (file, compacted line)."""
+    fields, literals, moves = [], [], []
+    for file in WRITER_FILES:
+        path = Path(root) / file
+        if not path.exists():
+            continue
+        text = without_tests(strip_comments(path.read_text()))
+        for line in text.split('\n'):
+            c = re.sub(r'\s+', '', line)
+            if re.search(r'\.(ctrl|mask)=(?!=)', c):
+                fields.append((file, c))
+            # Value moves of a table: assignments, field initializers (not
+            # type declarations), and `mem::swap`/`mem::replace` of a table place.
+            if re.search(r'\.table=(?!=)|^table:(?!RawTable<|&)', c) or 'mem::swap(' in c \
+                    or re.search(r'mem::replace\(&mut[\w.]*\.table,', c):
+                moves.append((file, c))
+        if file == R:
+            literals += [(file, m.start()) for m in re.finditer(r'(?:^|\W)Self\s*\{\s*ctrl', text)]
+    return fields, literals, moves
+
+
+# The pinned whole-table moves and sources (compacted lines).
+WRITER_MOVES = [
+    (H, 'table:RawTable::empty(),'),
+    (H, 'table:RawTable::allocate(buckets,budget)?,'),
+    (H, 'mem::swap(&mutself.table,&mutdestination.table);'),
+    (H, 'lettable=mem::replace(&mutself.table,RawTable::empty());'),
+    (H, 'result.table=self'),
+    (H, 'result.table=RawTable::allocate(self.table.buckets(),result.policy.budget())?;'),
+    (I, 'lettable=mem::replace(&mutself.table,RawTable::empty());'),
+    (I, 'lettable=mem::replace(&mutmap.table,RawTable::empty());'),
+    (I, 'mem::swap(self.source,self.drained)'),
+    (R, 'table:self,'),
+    (R, 'table:self,'),
+]
+
+
+WRITER_PINS = {
+    "src/collections/hash_map/raw.rs::pub(crate) const fn empty(": "3c260560303d344dabe6cec31626e2056ea3c73331f262c600a006f0c52ba883",
+    "src/collections/hash_map/raw.rs::pub(crate) fn allocate(": "556e2a81eb623fbfb522f690bc54bd081afb7217b5ea905ce9395d312388c6b6",
+    "src/collections/hash_map/raw.rs::pub(crate) fn try_clone_copy(": "2c3041565e1d3c446f75299fb43d032f5a07b60f02b934b6964610a49d4e25d8"
+}
+
+
+def check_writers(root=ROOT):
+    fields, literals, moves = writer_sites(root)
+    assert not fields, ('field writer of ctrl or mask', fields)
+    assert len(literals) == 3, ('RawTable literals changed', len(literals))
+    texts = {}
+    names = model_functions_i3(root)
+    for file, anchor, signature, model in WRITER_BODIES:
+        text = texts.setdefault(file, (Path(root) / file).read_text())
+        b = compact(body(text, anchor, signature))
+        key = file + '::' + signature
+        assert WRITER_PINS.get(key) == hashlib.sha256(b.encode()).hexdigest(), ('pinned writer body changed', key)
+        assert model in names, ('writer names a missing model function', model)
+    assert sorted(moves) == sorted(WRITER_MOVES), ('whole-table moves changed', sorted(set(moves) ^ set(WRITER_MOVES)))
+    return dict(literals=len(literals), moves=len(moves))
+
+
+def model_functions_i3(root=ROOT):
+    return set(re.findall(r'\bfn (\w+)', (Path(root) / I3_MODEL).read_text()))
+
+
 # Part C: text defects; each must make `check_projection` refuse.
 TEXT_CONTROLS = [
     ('scan-half-group', I, '            self.group = add(self.group, group::WIDTH);', '            self.group = add(self.group, 8);'),
@@ -274,6 +378,12 @@ TEXT_CONTROLS = [
     ('clear-run-len-kept', R, '                    self.table.set_control(index, EMPTY);\n                    self.table.len = Checked::new(sub(self.table.len.get(), 1));\n                    ptr::drop_in_place(self.table.slot(index));\n                }\n            }\n            self.index = add(base, WIDTH);',
      '                    self.table.set_control(index, EMPTY);\n                    ptr::drop_in_place(self.table.slot(index));\n                }\n            }\n            self.index = add(base, WIDTH);'),
     ('model-function-renamed', MODEL, 'fn fill_group(c: &Vec<u8>', 'fn fill_group_renamed(c: &Vec<u8>'),
+    # Step 4 (I3 at the writers of ctrl).
+    ('ctrl-field-write', H, '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n',
+     '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n        self.table.ctrl = core::ptr::NonNull::dangling();\n'),
+    ('allocate-offset-changed', R, '            let p = allocation.as_ptr().add(offset);', '            let p = allocation.as_ptr().add(add(offset, 16));'),
+    ('extra-table-move', H, '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n',
+     '    pub fn try_shrink_to(&mut self, min_capacity: usize) -> Result<(), Error> {\n        drop(mem::replace(&mut self.table, RawTable::empty()));\n'),
 ]
 
 
@@ -283,14 +393,16 @@ def text_controls():
         with tempfile.TemporaryDirectory(prefix='jzap-hash-text-') as tmp:
             work = Path(tmp)
             shutil.copytree(ROOT / 'src', work / 'src')
-            (work / MODEL).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / MODEL, work / MODEL)
+            for extra in (MODEL, I3_MODEL):
+                (work / extra).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / extra, work / extra)
             path = work / file
             text = path.read_text()
             assert text.count(old) == 1, ('text control not unique', name)
             path.write_text(text.replace(old, new))
             try:
                 check_projection(work)
+                check_writers(work)
                 refused, reason = False, None
             except AssertionError as e:
                 refused, reason = True, str(e.args[0][0]) if e.args and isinstance(e.args[0], tuple) else str(e)
@@ -304,7 +416,7 @@ def main():
     p.add_argument('--controls', action='store_true')
     a = p.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    report = dict(model_text=check_model_text(), projection=len(check_projection()))
+    report = dict(model_text=check_model_text(), projection=len(check_projection()), writers=check_writers())
     if a.verus:
         report['verus'] = run_verus()
         print('verus', json.dumps(report['verus']), flush=True)

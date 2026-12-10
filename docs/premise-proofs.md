@@ -15019,3 +15019,23 @@ The `cfg_attr`-only spec verifies, but it needs cfg-only ghost arguments at 16
 product call sites whose text is pinned by the VecDeque, Box, Vec and B-tree
 units (21 `test_verify` failures). The Rc/Arc session reverted it. The owner
 chose to leave the two rows stated rather than re-pin those call sites.
+
+#### Coordinator verification of group C, question-4 rows (merge `2130d22`, 2026-12-10)
+
+The coordinator merged `c3cb6d7` (as `2130d22`) and reran on that tree, one
+job at a time. No product file changed in the merge.
+
+| Check | Result |
+| --- | --- |
+| `test_verify.py` | 131 tests, OK (includes the session's controls: an added `requires`, a moved row, a changed body, each refused) |
+| `verify_shared.py` (without `--kani` and `--mutations`) | PASS; main model 467 verified, 0 errors; direct numeric 334 verified, 0 errors |
+| `verify.sh` quick | PASS |
+
+Not rerun by the coordinator: the existing mutation controls of
+`verify_shared.py --mutations`, Kani, the full `source_certificate.py`, Miri,
+Loom and the link profiles. Two owner decisions were committed to the docs
+while the run was in progress (appended text only; no script or source read
+by the run changed).
+
+Recount on this tree: `solver-and-source-connected` 140 → 149; stated
+489 → 480. The 9 rows are the question-4 rows of group C.

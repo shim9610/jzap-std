@@ -422,6 +422,59 @@ fn shared_publish_caller(old:usize)->(out:usize)
 {
     1
 }
+// Budget bodies that hold for every machine word (issue #16 group C, question 4
+// of unit 6 applied by precedent on 2026-12-10): no `requires`. Each restates
+// the pinned body (shared_bindings.PHASES) over arbitrary words; the rows are
+// routed by shared_bindings.BUDGET_KERNELS. A ledger reference is its address.
+pub enum BudgetDomain {
+    Unmetered,
+    Local(usize),
+    Concurrent(usize),
+}
+// Accounting::same_domain: the same variant and, when metered, `core::ptr::eq`
+// of the two ledger references.
+fn budget_same_domain_caller(a:BudgetDomain,b:BudgetDomain)->(out:bool)
+    ensures out==match (a,b) {
+        (BudgetDomain::Unmetered,BudgetDomain::Unmetered) => true,
+        (BudgetDomain::Local(x),BudgetDomain::Local(y)) => x==y,
+        (BudgetDomain::Concurrent(x),BudgetDomain::Concurrent(y)) => x==y,
+        _ => false,
+    },
+{
+    match (a,b) {
+        (BudgetDomain::Unmetered,BudgetDomain::Unmetered) => true,
+        (BudgetDomain::Local(x),BudgetDomain::Local(y)) => x==y,
+        (BudgetDomain::Concurrent(x),BudgetDomain::Concurrent(y)) => x==y,
+        _ => false,
+    }
+}
+// Accounting::is_metered: every variant but Unmetered.
+fn budget_is_metered_caller(a:BudgetDomain)->(out:bool)
+    ensures out==!(a is Unmetered),
+{
+    !matches!(a, BudgetDomain::Unmetered)
+}
+// MemoryBudget::limit, ConcurrentMemoryBudget::limit, ConcurrentReservation::bytes
+// and ConcurrentCharge::bytes: the stored field, unchanged.
+fn budget_field_caller(field:usize)->(out:usize)
+    ensures out==field,
+{
+    field
+}
+// ConcurrentBudget::try_clone: `Ok(*self)`, a copy of the ledger reference.
+fn budget_copy_clone_caller(ledger:usize)->(out:Result<usize,()>)
+    ensures out==Ok::<usize,()>(ledger),
+{
+    Ok(ledger)
+}
+// ConcurrentCharge::retain (`core::mem::forget(self)`) and AccountingCharge::retain
+// (the variant's retain): no ledger word changes. The charge left in the ledger
+// is the callers' credit-contract matter and is not claimed here.
+fn budget_retain_caller(used:usize)->(out:usize)
+    ensures out==used,
+{
+    used
+}
 // `NonNull::new_unchecked` of a pointer that was read out of a `NonNull` and
 // cast (issue #16 unit 6, question 5, applied by precedent on 2026-12-08): the
 // premise is the Rust guarantee that a `NonNull` is not null (trust item "the

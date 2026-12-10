@@ -117,6 +117,16 @@ ESTABLISHED = {
             'are pinned by shared_bindings.PHASES and the rows routed by shared_bindings.TOTAL_KERNELS '
             '(check_total_kernels)',
             ['shared_count_read_caller', 'shared_take_last_caller', 'shared_unique_caller', 'shared_publish_caller']),
+    # Issue #16 group C (question 4 of unit 6 applied by precedent on 2026-12-10; docs/premise-proofs.md,
+    # "Group C (budget), step 1"): budget bodies that hold for every word.
+    **_rows('no-premise', 'The maintained function has no requires clause (tools/memory-proof/shared.verus.rs): '
+            'Accounting::same_domain and is_metered, MemoryBudget::limit, ConcurrentMemoryBudget::limit, '
+            'ConcurrentReservation::bytes, ConcurrentCharge::bytes, ConcurrentBudget::try_clone, and the two '
+            'retain bodies restated over arbitrary words (the charge left in the ledger by retain is not '
+            'claimed); the product bodies are pinned by shared_bindings.PHASES and the rows routed by '
+            'shared_bindings.BUDGET_KERNELS (check_budget_kernels)',
+            ['budget_same_domain_caller', 'budget_is_metered_caller', 'budget_field_caller',
+             'budget_copy_clone_caller', 'budget_retain_caller']),
     **_rows('no-premise', 'hash_empty_owner has no requires (tools/memory-proof/hash-map.verus.rs; issue #16 unit 5). '
             'Its one row is the struct literal of RawTable::empty (src/collections/hash_map/raw.rs), whose '
             'whole text scripts/hash_map_bindings.py pins (PRODUCT): mask, len and growth are the literal 0, '
@@ -968,6 +978,34 @@ def check_total_kernels(root, rows=()):
     return TOTAL_KERNEL_CONTRACTS
 
 
+BUDGET_KERNEL_CONTRACTS = ('budget_same_domain_caller', 'budget_is_metered_caller', 'budget_field_caller',
+                           'budget_copy_clone_caller', 'budget_retain_caller')
+
+
+def check_budget_kernels(root, rows=()):
+    """Issue #16 group C (question 4 of unit 6 applied by precedent): the five contracts have no
+    requires, each of their rows is a whole body routed by shared_bindings.BUDGET_KERNELS, and each
+    routed body is pinned by shared_bindings.PHASES."""
+    import shared_bindings
+    text = (Path(root) / 'tools/memory-proof/shared.verus.rs').read_text()
+    assert set(shared_bindings.BUDGET_KERNELS.values()) == set(BUDGET_KERNEL_CONTRACTS), 'budget kernel contracts changed'
+    assert len(shared_bindings.BUDGET_KERNELS) == 9 and set(shared_bindings.BUDGET_KERNELS) <= set(shared_bindings.PHASES), \
+        'budget kernel rows changed'
+    for name in BUDGET_KERNEL_CONTRACTS:
+        heads = list(re.finditer(r'\nfn\s+' + name + r'\s*\(', text))
+        assert len(heads) == 1, ('maintained caller missing or duplicated', name)
+        rest = text[heads[0].end():]
+        head = rest[:rest.index('\n{')]
+        assert not re.search(r'\brequires\b', head) and re.search(r'\bensures\b', head), ('budget kernel contract with a requires', name)
+        assert premise(name) == dict(ESTABLISHED[name]) and premise(name)['basis'] == 'no-premise', ('not a no-premise contract', name)
+    for site, contract in rows:
+        if contract not in BUDGET_KERNEL_CONTRACTS:
+            continue
+        assert site.get('kind') == 'body' and shared_bindings.budget_kernel(site) == contract, \
+            ('budget kernel row outside its body', contract, site)
+    return BUDGET_KERNEL_CONTRACTS
+
+
 def check_trusted(root, rows=(), table=None):
     """Refuse the basis trust-boundary unless its contract text is exactly one fixed item."""
     import local_acceptance
@@ -1042,6 +1080,7 @@ def check_trusted(root, rows=(), table=None):
     check_trusted_rows(root)
     check_kani_trust_rows(root)
     check_total_kernels(root, rows)
+    check_budget_kernels(root, rows)
     return {name: TRUST_BOUNDARY[name] for name in table}
 
 

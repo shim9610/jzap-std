@@ -15329,3 +15329,40 @@ The direct target `vec-compaction` was not rerun in this step (its source did
 not change). Recount on the owner-protocol rows: `compaction.rs:190`, `:191`
 and `:203` are `instantiated-kani+local` with `Vec` and `VecDeque` closed and
 `direct:vec-compaction` verified.
+
+#### Coordinator verification of group B, step 2 and the compaction rows (merges `d470084`, `03ea487`, 2026-12-10)
+
+The coordinator merged `a72d82f` (as `d470084`) and reran on that tree, one
+job at a time:
+
+| Check | Result |
+| --- | --- |
+| Rule F machine-code check, base `39b237b`, seven release binaries (deque, jzap-throughput-analysis, string, binary_heap, scratch_slice, btree, btree_set), v0 mangling | all seven byte-identical; 691/834/706/645/573/749/833 functions the same, 0 different |
+| `verify_source.py --group heap-closure --mutations` | exit 0 |
+| `verify_binary_heap.py --kani --mutations` | exit 0 |
+| `verify_scratch_slice.py --kani --mutations` | exit 0 |
+| `owner_closure.py --controls` | exit 0 |
+| `test_verify.py` | **failed**: 1 failure, 18 errors (`KeyError: 'function_text'`) |
+
+The failure came from the coordinator's own merge. Group A and group B had
+each added a new pinned core-semantics form to `check_trusted`, and the merge
+kept both. The VecDeque session had already reduced them to group A's form in
+`1e87ec7`. The coordinator merged `1e87ec7` (as `03ea487`); after it,
+`scripts/`, `src/` and `tools/` are identical to `1e87ec7`, and `src/` is
+identical to `d470084`. So the machine-code check and the Kani runs above
+still apply. The coordinator reran the checks that read the changed scripts:
+
+| Check | Result |
+| --- | --- |
+| `owner_closure.py --controls` | exit 0 |
+| `test_verify.py` | 139 tests, OK (includes the compaction controls) |
+| `verify.sh` quick | PASS |
+
+Recount on `03ea487`: stated 472 → 451. The 21 rows are the 18 group B rows
+(`instantiated-kani+guard` 7 → 18, `instantiated-kani+trust` 20 → 22,
+`trust-boundary` 41 → 42, and 4 no-premise rows in
+`solver-and-source-connected`) and the 3 compaction rows
+(`instantiated-kani+local` 129 → 132). In these files only `Hole::drop`
+stays stated. Not run: the direct Verus target `vec-compaction` (source
+unchanged), the full `source_certificate.py`, Miri, Loom and the link
+profiles.

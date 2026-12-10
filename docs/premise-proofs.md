@@ -14774,3 +14774,34 @@ Rules for every group:
   needs the machine-code identity check.
 - Report the rows that would move, by contract and basis, before any row is
   counted. The coordinator reruns every check.
+
+#### Group C (budget), step 1: applied by precedent (2026-12-10)
+
+The Rc/Arc session reported step 1 for the 25 budget rows (no code, no
+checks run). Under the precedent rule of 2026-12-08 the coordinator applies:
+
+- **Applied by precedent, question 4 of unit 6** (maintained functions without
+  a `requires` that restate the pinned body over arbitrary words): 9 rows.
+  - `Accounting::same_domain` (`budget.rs:509`), `Accounting::is_metered`
+    (`:521`), `MemoryBudget::limit` (`:60`).
+  - `ConcurrentMemoryBudget::limit` (`concurrent.rs:40`),
+    `ConcurrentReservation::bytes` (`:117`), `ConcurrentCharge::bytes`
+    (`:153`), `ConcurrentBudget::try_clone` (`:241`).
+  - `ConcurrentCharge::retain` (`concurrent.rs:156`, `mem::forget(self)`) and
+    `AccountingCharge::retain` (`budget.rs:611`). The body changes no ledger
+    word. The charge left in the ledger stays the callers' credit-contract
+    matter; these rows do not claim it.
+- **Applied by precedent, `Accounting::release` of unit 2** (a `cfg_attr`-only
+  Verus spec with ghost parameters, under rule F, machine code identical):
+  `Accounting::reserve` (`budget.rs:525`) and `AccountingReservation::commit`
+  (`:587`), 2 rows. If the spec does not verify, the rows stay stated and the
+  session reports.
+- **Not applied, kept stated until the owner decides**: 3 rows whose bodies
+  exist only outside product builds: the Verus-form `Debug` bodies of
+  `LedgerAtomic` (`ledger_atomic.rs:181`) and `LedgerCell`
+  (`ledger_cell.rs:128`), and `ConcurrentMemoryBudget::new` under
+  `cfg(jzap_loom)` (`concurrent.rs:33`). Question 4 covered product bodies
+  only.
+- **Stay, as reported**: 11 rows (8 Arc rows by question 3 of unit 6;
+  `OwnedBudget::try_new`, `OwnedBudget::reserve` and `OwnedBudget::try_clone`,
+  each needing a wider scope or a new rebinding).

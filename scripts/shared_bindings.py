@@ -280,6 +280,12 @@ CALLERS={
  'shared_take_last_caller':['old!=1','Some(0)'],
  'shared_unique_caller':['strong==1&&weak==1'],
  'shared_publish_caller':['1'],
+ # Issue #16 group C (question 4 of unit 6 applied by precedent): budget bodies that hold for every word.
+ 'budget_same_domain_caller':['x==y'],
+ 'budget_is_metered_caller':['!matches!(a,BudgetDomain::Unmetered)'],
+ 'budget_field_caller':['field'],
+ 'budget_copy_clone_caller':['Ok(ledger)'],
+ 'budget_retain_caller':['used'],
  # Question 5 (applied by precedent): NonNull::new_unchecked of a pointer read from a NonNull.
  'shared_non_null_caller':['address'],
 }
@@ -298,6 +304,21 @@ NON_NULL_ROWS={
  ('src/shared/unsize.rs','rc_weak_unsize','{core::ptr::NonNull::new_unchecked(__p)}'):'let__p:*mut$crate::shared::Control<$crate::shared::count::LocalCount,_,$target>=__ptr.as_ptr();',
  ('src/shared/unsize.rs','arc_weak_unsize','{core::ptr::NonNull::new_unchecked(__p)}'):'let__p:*mut$crate::shared::Control<$crate::shared::count::AtomicCount,_,$target>=__ptr.as_ptr();',
 }
+# Issue #16 group C, question 4 of unit 6 applied by precedent (2026-12-10): (file, compact
+# context, function) of a budget body pinned by PHASES -> the contract without a requires.
+BUDGET_KERNELS={
+ ('src/budget.rs',"Accounting<'a>",'same_domain'):'budget_same_domain_caller',
+ ('src/budget.rs',"Accounting<'a>",'is_metered'):'budget_is_metered_caller',
+ ('src/budget.rs','MemoryBudget','limit'):'budget_field_caller',
+ ('src/budget/concurrent.rs','ConcurrentMemoryBudget','limit'):'budget_field_caller',
+ ('src/budget/concurrent.rs',"ConcurrentReservation<'a>",'bytes'):'budget_field_caller',
+ ('src/budget/concurrent.rs',"ConcurrentCharge<'_>",'bytes'):'budget_field_caller',
+ ('src/budget/concurrent.rs',"ConcurrentBudget<'_>",'try_clone'):'budget_copy_clone_caller',
+ ('src/budget/concurrent.rs',"ConcurrentCharge<'_>",'retain'):'budget_retain_caller',
+ ('src/budget.rs',"AccountingCharge<'_>",'retain'):'budget_retain_caller',
+}
+def budget_kernel(row):
+    return BUDGET_KERNELS.get((row['file'],re.sub(r'\s+','',row['context']),row['function'])) if row['kind']=='body' else None
 RAW_COUNT={'try_increment_strong_count':'shared_raw_increment_caller','decrement_strong_count':'shared_raw_decrement_caller'}
 def maintained_caller(row):
     """The maintained caller of one unsafe block or counter body, or None.
@@ -309,6 +330,7 @@ def maintained_caller(row):
     e=compact(row['expression']);fn=row['function'];ctx=row['context'];file=row['file']
     if row['kind']=='body':
         if file=='src/budget/concurrent.rs' and ctx=='ConcurrentMemoryBudget' and fn=='reserve':return 'concurrent_admit'
+        if budget_kernel(row):return budget_kernel(row)
         if file!='src/shared/count.rs':return None
         # LocalCount only: the AtomicCount rows stay stated (owner decision on question 3, 2026-12-08).
         if ctx=='LocalCount' and fn in TOTAL_KERNELS:return TOTAL_KERNELS[fn]
@@ -454,6 +476,9 @@ def check(root=ROOT, state_rows=None):
                 # transitions, not to the concurrent ledger; bound like the
                 # wrapper's store in caller_bindings (`ledger_release`).
                 bindings.append(dict(site=row,contract='ledger_release',role='ledger-cell-forwarding'))
+            elif budget_kernel(row):
+                # Group C (2026-12-10): a body that holds for every word; the contract has no requires.
+                bindings.append(dict(site=row,contract=budget_kernel(row),also=[],role='budget-total-kernel'))
             elif row['file']=='src/budget/owned.rs' or (row['file']=='src/budget.rs' and row['context']=='MemoryBudget'):
                 contract='shared_count_credit' if row['function']=='try_clone' else 'shared_layout_extent' if row['function']=='try_new' else 'shared_typed_transfer'
                 if row['function']=='reserve':

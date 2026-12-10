@@ -389,4 +389,92 @@ fn utf8_output_caller(width:usize,buffer:usize)->(fits:bool)
     width<=buffer
 }
 
+
+// Issue #16, group A of the unassigned rows (applied by precedent on
+// 2026-12-10). Each function below is the contract of rows whose premise is
+// exactly one item of the fixed trust boundary, written out as one spec.
+//
+// `core-semantics`: facts that Rust guarantees for a safe reference, a safe
+// slice or a local array (valid storage of their length, the element layout,
+// a `&` and a `&mut` disjoint). The product function of each is pinned whole
+// (premise_status.TRUST_TEXT); a guard of that function is modelled here.
+spec fn safe_slice_pair(a:RawStorage,b:RawStorage,la:usize,lb:usize)->bool {
+    raw_valid(a) && raw_valid(b) && a.cap==la && b.cap==lb && a.size==b.size && a.align==b.align
+        && (a.base as int+a.cap as int*a.size as int<=b.base as int
+            || b.base as int+b.cap as int*b.size as int<=a.base as int)
+}
+// clone::try_copy_slice: the equal-length guard, then one copy of `la` elements.
+fn copy_slice_trust_caller(a:RawStorage,b:RawStorage,la:usize,lb:usize)->(copied:bool)
+    requires safe_slice_pair(a,b,la,lb),
+    ensures copied==(la==lb),
+{
+    if la!=lb {return false;}
+    whole_copy_caller(a,b,la);
+    true
+}
+spec fn safe_array_slice_pair(a:RawStorage,b:RawStorage,source:usize,destination:usize,width:usize,size:usize)->bool {
+    raw_valid(a) && raw_valid(b) && a.cap==source && b.cap==destination
+        && a.size==b.size && a.align==b.align
+        && a.size as int==width as int*size as int && size as int%a.align as int==0
+}
+// <[T; N] as TryClone>::try_copy_slice_from: both slices of arrays read as `T`,
+// with the length from the product kernel flatten_count (array-caller.rs).
+fn array_slice_trust_caller(a:RawStorage,b:RawStorage,source:usize,destination:usize,width:usize,size:usize)
+    requires safe_array_slice_pair(a,b,source,destination,width,size),
+{
+    array_slice_caller(a,b,source,destination,width,size)
+}
+spec fn local_array_storage(a:RawStorage,n:usize)->bool {
+    raw_valid(a) && a.cap==n
+}
+// clone::array_from_fn: the pointer of a local `MaybeUninit<[T; N]>` cast to
+// `T` is storage for `N` elements, handed to prefix::initialize with `N`.
+fn local_array_initialize_caller(a:RawStorage,n:usize)
+    requires local_array_storage(a,n),
+{
+    prefix_driver_caller(a,n)
+}
+spec fn safe_slice_extent(len:usize,size:usize)->bool {
+    len as int*size as int<=isize::MAX as int
+}
+// Capacity::for_slice: the stored count is the product kernel
+// logical_capacity, whose bytes are those of the safe slice argument.
+fn slice_capacity_caller(len:usize,size:usize,limit:usize)->(count:usize)
+    requires safe_slice_extent(len,size),
+    ensures count as int*size as int<=isize::MAX as int,
+{
+    let count=crate::capacity::logical_capacity(size,len,limit);
+    proof { if size==0 { assert(count as int*size as int==0) by(nonlinear_arith) requires size==0; } }
+    count
+}
+
+// `public-unsafe-caller`: the documented `# Safety` contract of a public
+// unsafe fn of InitSlot (src/init.rs), which its caller promises.
+spec fn init_slot_raw_contract(a:RawStorage)->bool {
+    raw_valid(a) && a.cap==1
+}
+fn init_from_raw_caller(a:RawStorage)
+    requires init_slot_raw_contract(a),
+{
+    let _=slice_caller(a,0,1);
+}
+spec fn init_slot_written_contract(written:bool)->bool {
+    written
+}
+fn init_mark_initialized_caller(written:bool)->(initialized:bool)
+    requires init_slot_written_contract(written),
+    ensures initialized,
+{
+    written
+}
+spec fn init_slot_transferred_contract(transferred:bool)->bool {
+    transferred
+}
+fn init_disarm_field_caller(transferred:bool)->(initialized:bool)
+    requires init_slot_transferred_contract(transferred),
+    ensures !initialized,
+{
+    !transferred
+}
+
 }

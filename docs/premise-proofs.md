@@ -15039,3 +15039,63 @@ by the run changed).
 
 Recount on this tree: `solver-and-source-connected` 140 → 149; stated
 489 → 480. The 9 rows are the question-4 rows of group C.
+
+### Group A, step 2: the eight rows applied by precedent (2026-12-10)
+
+The coordinator's record "Group A (init, clone, storage, capacity), step 1:
+applied by precedent (2026-12-10)" (`0e8ceb0`) applies two precedents to
+eight rows. This step binds them; the coordinator reruns the checks before any
+row is counted. No product file changed (`git diff 0e8ceb0 -- src` is empty),
+so no machine-code comparison was needed.
+
+| Contract (new, `tools/memory-proof/raw-owner.verus.rs`) | Item | Rows | The one spec conjunct | Pinned on the source |
+| --- | --- | --- | --- | --- |
+| `init_from_raw_caller` | `public-unsafe-caller` | `src/init.rs:120` (`InitSlot::from_raw`) | `init_slot_raw_contract(a)`: `raw_valid(a)`, one element | signature; the `# Safety` clause "The pointer must be aligned, writable storage for T, initially uninitialized." |
+| `init_mark_initialized_caller` | `public-unsafe-caller` | `src/init.rs:108` (`mark_initialized`) | `init_slot_written_contract(written)` | signature; "All bytes/fields required by T must now be initialized and valid." |
+| `init_disarm_field_caller` | `public-unsafe-caller` | `src/init.rs:126` (`disarm_field`) | `init_slot_transferred_contract(transferred)` | signature; "The value's cleanup ownership must have been transferred to its parent." |
+| `copy_slice_trust_caller` | `core-semantics` | `src/clone.rs:297` (`try_copy_slice`) | `safe_slice_pair(a,b,la,lb)`: both slices valid, same element, disjoint | the whole function; the equal-length guard is modelled in the maintained function |
+| `array_slice_trust_caller` | `core-semantics` | `src/clone.rs:244` (`try_copy_slice_from`) | `safe_array_slice_pair(..)`: both slices of `[T; N]` valid, array layout `N * size` | the whole function; the length is the product kernel `flatten_count` (through `array_slice_caller`) |
+| `local_array_initialize_caller` | `core-semantics` | `src/clone.rs:225` (`array_from_fn`, the `prefix::initialize` block) | `local_array_storage(a,n)`: storage for `n` elements | the whole function, and the row is the block that contains `crate::init::prefix::initialize(ptr,N,` (the `assume_init` block of the same function stays on `prefix_storage_connection`) |
+| `slice_capacity_caller` | `core-semantics` | `src/capacity.rs:74`, `:75` (`Capacity::for_slice`) | `safe_slice_extent(len,size)` | the whole function; the count is the product kernel `logical_capacity`, and the model proves its byte bound |
+
+`premise_status.check_trusted` has a new path for a `core-semantics`
+contract over safe values: the product function is pinned whole
+(comment-stripped and compacted), it must not be an `unsafe fn`, and a row
+must be in it (and contain the listed block, where one is listed). The public
+unsafe contracts take the existing signature path and the `# Safety` clause
+pin. `caller_bindings.py` routes the eight rows before the inventory-group
+branch, so `try_copy_slice_from` keeps its group `G05` (the inventory counts
+are unchanged) and only its contract changes from `transferred_credit`. The
+`try_init_struct` macro, the library caller of the three public unsafe
+functions, keeps its own rows stated.
+
+**Controls.** Unit tests (`GroupATrustRowTests`, 6) refuse: an added
+conjunct, a changed spec, a function made `pub(crate)` or safe, each removed
+`# Safety` clause, each changed product function (the length guard removed,
+the kernel given another length, the local array changed, the slice count
+changed), a body-pinned contract under another item or over an `unsafe fn`,
+a row in another function, file or impl, and the `assume_init` block of
+`array_from_fn` under the new contract. Two solver controls in
+`verify_owner_protocol.py --mutations`: the model of `try_copy_slice`
+without its length guard, and `slice_capacity_caller` without its `requires`.
+
+**Run** (this session, one after another, no file edited during the run;
+the coordinator reruns them before counting):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass, 67 results, the owner composition 631 verified and 0 errors, 66 mutation controls detected (the two new ones 630 verified and 1 error each), `source_closure_complete`, no reused prerequisite; bindings 481 (91, 10, 132, 180), unchanged | 23 min 57 s |
+| `python3 scripts/test_verify.py` | 136 tests OK | 6 min 3 s |
+| `python3 scripts/check_unsafe_inventory.py` | pass (group counts unchanged) | 19 s |
+| `python3 scripts/charge_closure.py --controls` | pass | 21 s |
+| `bash scripts/verify.sh --check docs --check format` | PASS | 4 s |
+
+Not run: `scripts/source_certificate.py`, Kani, `cargo test` and clippy (no
+Rust file changed), Miri.
+
+**Rows** (dispositions on the bindings of the owner-protocol run above): the
+eight rows are `trust-boundary`, `public-unsafe-caller` 3 and
+`core-semantics` 5. Before: `prefix_storage_connection` 6 (`init.rs:108`,
+`:120`, `:126`, `clone.rs:225`, `:297`), `boxed_to_owner` 2
+(`capacity.rs:74`, `:75`), `transferred_credit` 1 (`clone.rs:244`), all
+stated. The other 46 rows of group A are unchanged.

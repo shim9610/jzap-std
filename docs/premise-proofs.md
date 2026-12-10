@@ -14154,6 +14154,28 @@ without the controls, or a site outside the B-tree files, grants nothing.
 - Quick profile on Rust 1.95.0: pass.
 - The full source certificate was not run in this step.
 
+**Rerun after the merge of `ef68ded` (2026-12-10), unverified draft.**
+The jobs ran one at a time on Rust 1.95.0, at source `917e353`, under the
+existing rules (temporary non-blocking exception, model-theorem for the map
+words `root`, `height` and `len` only, `not-owner-word` grants nothing). No
+new kind of trust or proof form was added.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, receipt complete; Verus model 111 verified; 18 Verus controls detected |
+| `btree_local.py --samples` | 8 of 8 sample harnesses pass (66 s to 907 s each, peak child RSS up to 11.8 GB); receipt not complete because merge-internal, steal-left-internal and steal-right-internal at a free index stay open (out of memory, 2026-12-08); campaign not run |
+| `btree_rowmap.py` | 53 contracts, 221 rows: needs-map-word 121, needs-model 62, needs-callers 30, candidate 4, needs-local-step 4 |
+| `btree_rowcheck.py --controls` | would move 2 rows (`btree_actual_split`, `local-induction@projection`); 219 stay; map-word closure closed (49 model-theorem, 5 not-owner-word); 8 of 8 controls detected |
+
+The `btree_actual_insert` candidate stays: its pin of `search` and
+`VacantEntry::try_insert_with` is missing. The three sampled contracts
+(`merge`, `steal_left`, `steal_right`) and their border callers stay because
+`remove_at`, `fix_border` and `fix_packed_border` are not projected bodies.
+The other contracts list no model theorem yet. Some of their reason texts
+still name models that are now verified in `btree-tree-model.rs` (removal,
+`split_off`, clone); the mapping does not list those theorems for the rows,
+so they grant nothing.
+
 #### Hash table, local-plus-model step 1: the iterator retire step (owner decision `be2bd7f`, 2026-12-09)
 
 **Where.** The harnesses are in `iter::scan_proofs::retire`

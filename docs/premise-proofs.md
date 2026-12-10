@@ -14996,3 +14996,31 @@ in `verify_scratch_slice.py` (a nonzero empty length, a rollback that keeps
 `original`, the byte cast without the slice premise); the two existing `pop`
 controls were moved to the new text. Script controls:
 `test_group_b_rows_refuse_each_unsound_case`.
+
+**Run**, one at a time on the final tree (`3085d27` plus the control fix
+`guard-heap-peek-construct`):
+
+| Check | Result |
+| --- | --- |
+| the six guard harnesses alone (`cargo kani --lib --exact`, `--object-bits 10`) | 6 of 6 verified (PeekMut end 78.8 s, the others under 3 s); 14 covers satisfied |
+| `python3 scripts/verify_source.py --group heap-closure --mutations` | pass, 1,107 s; 15 of 15 controls detected (6 new) |
+| `python3 scripts/verify_binary_heap.py --kani --mutations` | pass, 1,214 s, `complete=True`; 438 maintained functions verified, 0 errors; 6 model harnesses; 41 solver and 9 compiled controls detected; 50 bindings |
+| `python3 scripts/verify_scratch_slice.py --kani --mutations` | pass, 337 s, `complete=True` |
+| `python3 scripts/owner_closure.py --controls` | pass, 35 of 35 controls detected |
+| `python3 scripts/test_verify.py` | 131 tests OK |
+| `cargo fmt --all --check`, machine-code check above | clean; identical |
+
+Two first runs failed and were repeated: `heap-closure --mutations` stopped
+because the new control `guard-heap-peek-construct` did not compile (the
+mutation named `self` after it was moved; replaced by `Some(2)`), and
+`verify_binary_heap.py --mutations` stopped at its existing Miri control
+because `cargo-miri` was not installed for `nightly-2026-10-30` in this
+container (installed with `rustup component add miri`). A Verus probe of the
+heap model was run once while a Kani job was running; it is not counted.
+
+**Recount** (binding lists of `verify_scratch_slice.py` and
+`verify_binary_heap.py`, `16fca60` against this tree, every owner closed): the
+18 rows moved, no other row of these files changed. They are 11
+`instantiated-kani+guard` (PeekMut 5, `set_len` 2, heap `Drain` 4), 2
+`instantiated-kani+trust` (`pop`), 4 `no-premise` and 1 `trust-boundary`. The
+one row of these files left stated is `Hole::drop`.

@@ -3681,7 +3681,32 @@ class BTreeRowMapTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'mapping does not cover'):
             btree_rowmap.check(rows[1:])
         statuses = {row['status'] for row in btree_rowmap.MAP.values()}
-        self.assertLessEqual(statuses, {'candidate', 'needs-map-word', 'needs-model', 'needs-local-step', 'needs-callers'})
+        self.assertLessEqual(statuses, {'candidate', 'needs-map-word', 'needs-model', 'needs-local-step', 'needs-callers',
+                                        'needs-projection'})
+
+    def test_every_listed_theorem_is_in_the_model_and_every_blocker_is_missing(self):
+        import copy
+        import btree_rowmap
+        rows = [(name, 'stated-not-proved') for name in btree_rowmap.MAP]
+        known = btree_rowmap.model_theorems()
+        for name, row in btree_rowmap.MAP.items():
+            for kind, items in row['blockers'].items():
+                self.assertEqual(len(items), sum(1 for m in row['missing'] if m.split(': ')[0] in
+                                                 {'projection': 'new projection', 'local_step': 'local step',
+                                                  'model': 'model'}[kind] and m.split(': ', 1)[1] in items), name)
+            if row['status'] == 'candidate':
+                continue
+            self.assertTrue(row['missing'], name)
+        broken = copy.deepcopy(btree_rowmap.MAP)
+        broken['btree_clone_caller']['theorem'] = 'clone_words, a_theorem_not_in_the_model'
+        saved = btree_rowmap.MAP
+        try:
+            btree_rowmap.MAP = broken
+            with self.assertRaisesRegex(AssertionError, 'theorem not in the model'):
+                btree_rowmap.check(rows)
+        finally:
+            btree_rowmap.MAP = saved
+        self.assertIn('clone_words', known)
 
 
 class BTreeMapWordTests(unittest.TestCase):

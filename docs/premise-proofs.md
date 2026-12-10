@@ -14176,6 +14176,83 @@ still name models that are now verified in `btree-tree-model.rs` (removal,
 `split_off`, clone); the mapping does not list those theorems for the rows,
 so they grant nothing.
 
+**Mapping of the verified theorems per contract (2026-12-10), unverified draft.**
+The coordinator asked for two things under the existing rules only:
+
+1. List, per row, which verified model theorems (removal, `split_off`, clone,
+   map-word closure) cover its premise. Wire the rowmap so that those rows can
+   take an existing approved basis.
+2. Do not wire a row that would need a new kind of trust, a new proof form, or
+   a model-theorem use beyond `root`/`height`/`len`. List it with the reason.
+
+`scripts/btree_rowmap.py` now lists, per contract, the verified theorems that
+cover a part of the premise (`theorem`). It also lists what is still needed
+(`blockers`):
+
+- `projection`: a new reviewed projection, which is a new trust item for the
+  owner;
+- `local_step`: a Kani local step that has not been built;
+- `model`: a model, or a node-level model-theorem use beyond the map words,
+  that does not exist.
+
+`btree_rowmap.check()` refuses a theorem name that is not a `proof fn` of
+`tools/direct-verus/btree-tree-model.rs`. The checker accepts those names only
+while the counting receipt matches the pinned model. A row that also names a
+map word is marked `map_words`, and needs the closed map-word closure. No
+product source, model or proof file changed, and the Kani receipt pins are
+unchanged.
+
+Result: no further row can take an existing basis. Every stated contract
+other than `btree_actual_split` has at least one blocker.
+
+| Blocker kind | Rows |
+| --- | ---: |
+| `model` | 175 |
+| `projection` | 152 |
+| `local_step` | 79 |
+
+The kinds overlap, because a contract can carry several.
+
+The recurring reasons are these:
+
+- **`search` is not projected.** `path_ok` (the vacant edge index and the leaf
+  cursor) comes from the user-comparison replies of `search`, so it needs a new
+  projection. This blocks `btree_actual_insert`, `btree_plan_caller`,
+  `btree_commit_fit_caller` and `btree_commit_split_caller`.
+- **The `set_child` kernel has unprojected callers.** `clone_node`,
+  `try_split_off` and `node::fix` call it and are not projected bodies. This
+  blocks the packed construction (`btree_bulk_push_caller`,
+  `btree_pillar_caller`), `btree_commit_split_caller` and `btree_clone_caller`.
+- **The removal model is not connected.** The removal theorems (`rem_props`,
+  `fix_step` and others) need a Kani local step of `remove_leaf` and a
+  projection of `remove_at`.
+- **The `split_off` model is not connected.** Its theorems (`msplit_props`,
+  `border_props` and others) need a Kani local step of `move_suffix` and a
+  projection of `try_split_off` and `fix_border`.
+- **The clone model stops at the map words.** The identity clone model is
+  approved for `root`/`height`/`len` only. Its node-level use is beyond that
+  approval.
+- **`fix_packed_border` has no model.**
+- **The descent, cursor, iterator, range, view, destruction, traversal and
+  append-credit premises have no model.**
+
+Runs, one at a time, on Rust 1.95.0:
+
+- `btree_rowmap.py`. The status counts are:
+
+  | Status | Rows |
+  | --- | ---: |
+  | needs-model | 141 |
+  | needs-callers | 30 |
+  | needs-projection | 24 |
+  | needs-local-step | 22 |
+  | candidate | 4 |
+
+- `btree_rowcheck.py --controls`, run against the Kani and sample receipts of
+  the rerun above. It would move 2 rows (`btree_actual_split`) and 219 stay.
+  The map-word closure is closed, and all 8 controls were detected.
+- B-tree tests: 6, OK.
+
 #### Hash table, local-plus-model step 1: the iterator retire step (owner decision `be2bd7f`, 2026-12-09)
 
 **Where.** The harnesses are in `iter::scan_proofs::retire`

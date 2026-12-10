@@ -148,6 +148,9 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             sample_reasons.append('a sample did not pass')
     passed = {k['statement'] for k in (local_receipt or {}).get('kani') or [] if k.get('outcome') == 'pass'}
     theorems = set(btree_local.THEOREMS) | set(btree_local.MAP_WORD_THEOREMS)
+    if local_receipt is not None and not local_reasons:
+        # The counting receipt verified the whole pinned model file (--no-cheating).
+        theorems |= btree_rowmap.model_theorems()  # the model pinned by btree_local.check()
     callers = kernel_callers(root, sorted({v[0] for v in KERNELS.values()}))
     projected = projected_functions()
     kernel_functions = {('src/collections/btree_map/node.rs', v[0]) for v in KERNELS.values()}
@@ -191,7 +194,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             reasons += ['missing: ' + m for m in row['missing']]
         if row.get('pins_needed'):
             reasons += ['pin needed: ' + p for p in row['pins_needed']]
-        uses_map_words = row.get('status') == 'needs-map-word'
+        uses_map_words = row.get('map_words') or row.get('status') == 'needs-map-word'
         if uses_map_words and not (map_words or {}).get('closed'):
             reasons.append('the map-word closure of BTreeMap is not closed')
         basis = SAMPLED if sampled else LOCAL
@@ -202,6 +205,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             labels.append('map words by model projection')
         out[contract] = dict(rows=count, would_move=not reasons, basis=basis if not reasons else None,
                              candidate_basis=basis, statements=statements, theorems=named, labels=labels,
+                             blockers=row.get('blockers'),
                              reasons=reasons)
     moving = {c: r for c, r in out.items() if r['would_move']}
     return dict(moved=0, note='no row moved; premise_status.py is unchanged',

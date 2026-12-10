@@ -14896,3 +14896,73 @@ section above). Under the precedent rule of 2026-12-08 the coordinator applies:
   in a shared file with callers from two owners would widen rule A.
 - **Stay, as reported**: the 17 String and `Hole` rows (UTF-8 out of scope;
   String owner not closed; guard plus rule C would be a new form).
+
+## Group A of the unassigned rows: step 1, classification (2026-12-10)
+
+Owner decision "Owner decision: start the unassigned rows (2026-12-10)"
+(`eacfad4`): group A is the 54 stated rows of `src/init*`, `src/clone.rs`,
+`src/storage.rs` and `src/capacity.rs` on `ef68ded`. Step 1 is a report only:
+no row is moved, no checker or harness was written, no product file changed.
+Each row was read on the source together with its earlier records in this
+document. Three classes: candidates by a recorded precedent (to be confirmed
+before any work), rows that need an owner decision, and rows that stay stated
+for a reason already recorded.
+
+### Candidates by precedent (12 rows)
+
+| Rows | Premise at the row | Basis and precedent | What the work would be |
+| --- | --- | --- | --- |
+| `src/init.rs:120` `from_raw`, `:108` `mark_initialized`, `:126` `disarm_field` (3) | exactly the `# Safety` contract of the `pub unsafe fn` the row is in (aligned writable exclusive storage for `T`; every field initialized and owned by the slot; cleanup ownership transferred to the parent) | `trust-boundary`, item `public-unsafe-caller`; precedent `string_raw_parts_caller` (2026-11-29) and `raw_parts_owner` (applied by precedent, `05d0fd0`) | one contract per function whose `requires` is one pinned spec conjunct, the signature and the `# Safety` clause pinned (`TRUST_TEXT`). The library caller of these functions is the `try_init_struct` macro; its own rows stay stated (below), so the library's obligation stays visible |
+| `src/clone.rs:297` `try_copy_slice` (1) | the two safe slices are valid and disjoint (`&` and `&mut`), and the copy length equals both lengths, which the guard `source.len() != destination.len()` in the same function establishes | `trust-boundary`, item `core-semantics`; precedent `shared_non_null_caller` and the NEON rows ("a Rust guarantee is not blocked"), with the guard modelled inside the maintained function as the VecDeque entry callers do (unit 4, continued) | a maintained function whose `requires` is one spec of the slice facts and whose body models the guard and proves the copy extent; the product body pinned |
+| `src/clone.rs:244` `try_copy_slice_from` (1) | the slices of `[T; N]` read as `T` are valid for `len` elements, `len` from the verified kernel `clone::geometry::flatten_count` (`source == destination`, `len == source * N`) | the same as the row above | as above, calling the product kernel. The row is now bound to `transferred_credit` by its unsafe-inventory group (`G05`); rebinding it touches the group routing of `caller_bindings.py` and the count of `check_unsafe_inventory.py` |
+| `src/clone.rs:225` `array_from_fn` (1) | the pointer of the local `MaybeUninit<[T; N]>` cast to `T` names exclusive, uninitialized storage for `N` elements (array layout and a safe `&mut`) | the same as the rows above, with the two statements that make the pointer pinned | a one-spec contract and the source pin |
+| `src/capacity.rs:74`, `:75` `for_slice` (2) | `values.len() * size_of::<T>() <= isize::MAX` for the safe slice argument; the stored count is `logical_capacity(size, len, limit)`, whose only byte content is that product | the same as the rows above | rebind from `boxed_to_owner` to a one-spec contract over the slice argument |
+| `src/clone.rs:255`, `:261`, `:273`, `:283` (4) | the index `i` given to `get_unchecked` is below `N`; it comes from `init::driver::run` (verified directly, target `init-prefix`) through `prefix::initialize` (from `0`), `initialize_one` and `try_init_array`/`array_from_fn`, each body already pinned (`callsite_projection.PINNED_BODIES`) | `no-premise`, if the precedent `guarded_increment` (a requires-free contract connected to the product by pinned text) is taken to cover a pinned call chain over three functions; otherwise this needs a decision | a requires-free maintained function that runs the product driver from `0` to `n` and proves `index < n` in the step |
+
+### Need an owner decision (35 rows)
+
+| Rows | Why no approved basis applies as defined | The decision that would open them |
+| --- | --- | --- |
+| `InitSlot` (`src/init.rs:31`, `:32`, `:33`, `:44`, `:45`, `:50`, `:59`, `:67`, `:85`, `:87`), `Prefix` and `initialize_one` (`src/init/prefix.rs:17`, `:33`, `:35`, `:54`, `:55`, `:58`, `:61`) (17) | the premise is the validity of a raw slot pointer (aligned, writable, exclusively borrowed storage for `T` or for `length` elements). It is established by the callers of the `pub(crate) unsafe` constructors `InitSlot::new` and `prefix::initialize`, which are in nine files of five units (`vec`, `boxed`, `scratch`, `shared`, `btree_map`, besides `init` and `clone`). An owner closure of a pointer-validity invariant whose constructor obligation is each caller's own row is a provenance argument across callers: rule B covers only the pairing of the Vec and VecDeque pointers with their own allocations, and the widening for `Allocation` is limited to that owner | whether `InitSlot` (and `Prefix`) may be closed as owners whose invariant includes the slot pointer's validity, with each `InitSlot::new` and `prefix::initialize` call counted as a constructor site discharged by that caller's own row (stated rows keep the owner open) |
+| `src/clone.rs:229` `array_from_fn`, `storage.assume_init()` (1) | all `N` elements are initialized after `prefix::initialize` returns `Ok`; that is the success postcondition of `prefix::initialize`, which is not verified (it takes `NonNull`, and the `InitSlot` probe of unit 8 stopped at `NonNull`) | the same decision, or a verified `prefix::initialize` |
+| `Capacity` (`src/capacity.rs:63`, `:64`, `:83`, `:84`, `:97`) (5) | the premise is `count * size_of::<T>() <= isize::MAX` for every `Capacity`. `Capacity` is pointer-free and its sites are four literals and two calls of the unsafe constructor (`Vec::from_raw_parts`, a public unsafe site; `VecDeque::into_vec`, a site of the closed VecDeque), so an `instantiated-kani` owner at `T = ()` and the sized pointer-free instantiations is the approved form, except for one site: the `for_slice` literal, whose bound comes from the validity of a safe slice. `owner_closure.py` admits only `public-unsafe-caller` and `std-adoption` at a closure site. Earlier records left `capacity_bytes` stated (`from_validated_raw` is `pub(crate)`) | whether `core-semantics` may be the disposition of the one `for_slice` literal site of a `Capacity` closure |
+| `src/storage.rs` (`allocate_impl:25`, `:33`, `:46` twice; `reallocate:103`, `:105`, `:106`, `:118`, `:120`, `:126` twice, `:128`) (12) | the credit premises inside the allocator boundary itself. Two routes, each beyond the record: (a) `direct-source` of `allocate_impl` and `reallocate`, as for `deallocate`, needs trusted std entries for `alloc`, `alloc_zeroed`, `realloc`, `NonNull::new`, `NonNull::without_provenance`, `NonZeroUsize::new` and `Layout::align` beyond the five approved on 2026-11-30; (b) adding these rows to the charge rows of `pinned-ownership-induction` widens its scope from owner rows to the storage functions, which owners of every unit reach, closed or not | (a) whether those std entries may be added under the same rule as the five of 2026-11-30, or (b) whether the storage functions may be charge rows of the basis |
+
+### Stay stated (7 rows)
+
+| Rows | Reason (earlier record) |
+| --- | --- |
+| `src/init.rs:146`, `:162`, `:163` (`try_init_struct`) (3) | macro rows expanded at user sites; their premise is the library's own obligation, not a caller's promise (the "Excluded" list of `pinned-ownership-induction`) |
+| `src/init/driver.rs:48` `admitted_cursor` (1) | step 2 of unit 1: the `requires` of `init::driver::run` must hold at every caller; the callers of `collection::fill` include `Splice::fill` and `stage_batch`, whose facts are stated |
+| `src/init/collection.rs:38`, `:76` `buffer_span` (2) | the rows are shared with the Vec callers `Splice::fill` and `stage_batch` (unit 1, step 9; this section, "Left stated") |
+| `src/clone.rs` `try_extend_vec` (`commit_reserved_owner`) (1) | the dispatch row is outside `Vec<T, P, L>` (unit 4, step E; this section) |
+
+Nothing was run for this step except reading the source and the records.
+
+#### Group A (init, clone, storage, capacity), step 1: applied by precedent (2026-12-10)
+
+The Vec and Box session reported step 1 for the 54 group A rows (section
+above). Under the precedent rule of 2026-12-08 the coordinator applies:
+
+- **Applied by precedent, `public-unsafe-caller`** (as
+  `string_raw_parts_caller` and the Rc count functions): `init.rs:120`
+  `from_raw`, `:108` `mark_initialized`, `:126` `disarm_field` (3 rows). The
+  `# Safety` section of each must state the premise; the library caller (the
+  `try_init_struct` macro) keeps its own rows stated.
+- **Applied by precedent, `core-semantics`** (as question 5 of unit 6: a Rust
+  guarantee about safe references, slices and local arrays, with the block
+  pinned): `clone.rs:297` `try_copy_slice`, `:244` `try_copy_slice_from`,
+  `:225` `array_from_fn`, `capacity.rs:74, :75` `for_slice` (5 rows). The
+  equal-length guard of `try_copy_slice` is modelled in the maintained
+  function, as in unit 4.
+- **Not applied, kept stated until the owner decides**:
+  - `clone.rs:255, :261, :273, :283` `get_unchecked` (4): the bound comes
+    through a pinned chain of three functions; `guarded_increment` covered
+    one body.
+  - Questions 1 to 3 of the survey: `InitSlot`/`Prefix` as owners (18 rows),
+    the `for_slice` site of a `Capacity` closure (5 rows), and the
+    `storage.rs` rows (12 rows).
+- **Stay, as reported**: 7 rows.
+
+None of these rows is counted until the session's step 2 checks and controls
+pass and the coordinator reruns them.

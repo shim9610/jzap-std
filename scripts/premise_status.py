@@ -834,15 +834,15 @@ TRUST_TEXT = {
     # Issue #16 unit 6, question 5. `rows` names the pinned row table: (file, function, block) -> the
     # statement that reads the operand out of a NonNull, directly before the block.
     # Issue #16, group B (applied by precedent, 2026-12-10): the cast of the safe `&mut [u8]`
-    # argument of Scratch::from_bytes. `function_text` is the whole function and `block` the
-    # unsafe block in it (whitespace removed).
+    # argument of Scratch::from_bytes, in the body-pinned form of group A: `body` is the whole
+    # function and `block` the call each bound row must contain (whitespace removed).
     'scratch_bytes_storage_caller': dict(
         model='tools/memory-proof/scratch.verus.rs',
         requires=['safe_byte_slice(s)'],
         spec=('spec fn safe_byte_slice(', 'specfnsafe_byte_slice(s:RawStorage)->bool{raw_valid(s)&&s.size==1&&s.align==1'),
         file='src/scratch.rs', impl='Scratch', function='from_bytes',
-        function_text="pubfnfrom_bytes(bytes:&'amut[u8])->Self{letstorage=unsafe{slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(),bytes.len())};Self::new(storage)}",
-        block='unsafe{slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(),bytes.len())}'),
+        body="pubfnfrom_bytes(bytes:&'amut[u8])->Self{letstorage=unsafe{slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(),bytes.len())};Self::new(storage)}",
+        block='slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(),bytes.len())'),
     # Issue #16 unit 4: the whole function is pinned, and `adopts` are the std
     # conversion and the three words read from its result, inside that body.
     'deque_raw_parts_caller': dict(
@@ -1117,14 +1117,6 @@ def check_trusted(root, rows=(), table=None):
                 body = block[len('unsafe'):] if block.startswith('unsafe') else block
                 found = re.findall(re.escape(origin) + r'(?:letptr=)?unsafe' + re.escape(body), source)
                 assert len(found) == 1, ('pinned NonNull row changed', file, function, block)
-            continue
-        if row.get('block'):
-            # A Rust guarantee about a safe slice operand (core-semantics): the block is
-            # inside the pinned whole function, whose argument is that slice.
-            assert TRUST_BOUNDARY[name] == 'core-semantics', ('block-pinned trust contract of another item', name)
-            source = local_acceptance.compact((Path(root) / row['file']).read_text())
-            assert source.count(row['function_text']) == 1 and row['block'] in row['function_text'], \
-                ('pinned trust block changed', name)
             continue
         if row.get('calls'):
             import hash_map_bindings
@@ -1452,11 +1444,6 @@ STATED = {
               'staged_collection_extent (tools/direct-verus/vec-adapters.rs) restates the same '
               'requires',
               ['staged_collection_extent']),
-    **_stated('Requires wf and read < original. compact_one (src/vec/compaction_driver.rs) is verified '
-              'and establishes it, but VecDeque::try_retain_mut (src/deque/edit.rs) also calls '
-              'keep_live/remove_live and is unverified Rust; caller_bindings.py does not see that '
-              'caller because deque files are filtered out',
-              ['c_keep_live', 'c_remove_live']),
     **_stated('Capacity cap * size <= isize::MAX: Capacity::from_validated_raw is an unsafe constructor '
               'whose bound is a caller obligation (src/capacity.rs), not a verified invariant',
               ['capacity_bytes']),

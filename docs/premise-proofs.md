@@ -15163,9 +15163,9 @@ counted here; the coordinator reruns the checks.
 | `scratch.rs:222`, `scratch/owned.rs:180` (`original` of `Rollback` and `OwnedRollback`) | `scratch_rollback_original` (no `requires`; models `truncate(original)`, which keeps or shortens for every word) | `no-premise` | unit 6 question 4 |
 | `scratch.rs:239` (`from_bytes`) | `scratch_bytes_storage_caller`, `requires safe_byte_slice(s)` (pinned spec: `raw_valid(s) && s.size==1 && s.align==1`) | `trust-boundary`, `core-semantics` | unit 6 question 5 |
 
-`premise_status.check_trusted` has a block-pinned form for `core-semantics`:
-the whole function text of `Scratch::from_bytes` is pinned and the unsafe
-block is inside it. The bodies of `new`, `try_extend` (both), `from_bytes` and
+The trust row uses the body-pinned `core-semantics` form of group A in
+`premise_status.check_trusted`: the whole function text of `Scratch::from_bytes`
+is pinned, and a bound row must contain the pinned cast. The bodies of `new`, `try_extend` (both), `from_bytes` and
 the two rollback `Drop` bodies are pinned in `scripts/scratch_callers.py`.
 
 ### BinaryHeap (12 rows): the `PeekMut` and `Drain` guards
@@ -15273,3 +15273,59 @@ heap model was run once while a Kani job was running; it is not counted.
 `instantiated-kani+guard` (PeekMut 5, `set_len` 2, heap `Drain` 4), 2
 `instantiated-kani+trust` (`pop`), 4 `no-premise` and 1 `trust-boundary`. The
 one row of these files left stated is `Hole::drop`.
+
+## Group B: the compaction rows, verified-caller discharge across two owners (2026-12-10)
+
+Authority: "Owner decision: the compaction rows take the verified-caller
+discharge across two owners (2026-12-10)" (commit `0e0fc66`). Rows
+`compaction.rs:190`, `:191` (`c_keep_live`) and `:203` (`c_remove_live`). No
+product change; no file under `src/` changed in this step.
+
+**Basis.** `instantiated-kani+local` (rule A's verified-caller discharge,
+widened for these two functions only). The two contracts are entries of
+`local_acceptance.CONTRACTS` with the owners `Vec` and `VecDeque` (both must be
+closed); every conjunct of their `requires` (`cv(*old(s))`,
+`old(s)@.read<old(s)@.original`, `tools/direct-verus/state-adapters.rs`) is
+discharged by the callers. Instantiations listed with the rows: every word for
+`compact_one` (direct-source); `T = ()` for `VecDeque::try_retain_mut` through
+`deque_retain_caller` on the jointly closed owner.
+
+**Checks** (`local_acceptance.check_compaction`):
+
+1. *Call sites.* `compaction_scan` reads every `.rs` file under `src/` with
+   comments removed and the items under `#[cfg(kani)]` or `#[cfg(test)]`
+   removed; files named `*proofs.rs` are skipped only when every
+   `#[path = ..]` declaration of them is under `#[cfg(kani)]`. The occurrences
+   of `keep_live` and `remove_live` must be exactly: their definitions in
+   `src/compaction.rs`, one each in `compact_one`
+   (`src/vec/compaction_driver.rs`) and one each in `try_retain_mut`
+   (`src/deque/edit.rs`).
+2. *Direct caller.* The whole body of `compact_one` is pinned, it keeps its
+   `verus_spec`, and the target `direct:vec-compaction` is in the verified
+   set.
+3. *Maintained caller.* The pinned body of `try_retain_mut`
+   (`deque_callers.BODIES`) has `guard.state.keep_live();` and
+   `guard.state.remove_live();`; `deque_retain_caller` lists `state.keep_live()`
+   and `state.remove_live()` and is accepted under rule A (verified, both owners
+   closed).
+4. *Scope.* Only `c_keep_live` and `c_remove_live`, and only rows in
+   `Compaction::keep_live` and `Compaction::remove_live`.
+
+**Controls** (`test_compaction_discharge_across_two_owners_refuses_each_unsound_case`),
+each refused: a new call of `keep_live` in another product function; the two
+pinned calls of `compact_one` swapped, and the deque body without its call; the
+direct target, `deque_retain_caller` or the VecDeque closure removed, and the
+maintained caller without its call; the discharge applied to `c_keep_next`
+and rows in `keep_next` or in the other function. A call inside a
+`#[cfg(kani)]` item or a `#[cfg(test)]` module is not counted as a product
+call.
+
+**Run** (this tree, one at a time): `python3 scripts/test_verify.py` 139 tests
+OK (one new test; after merging group A, its `core-semantics` body-pinned form
+replaced the separate block-pinned form of the `from_bytes` row, and the test
+copies of `tools/memory-proof` now also copy `tools/direct-verus`, where the
+compaction contracts live); `cargo fmt --all --check` clean; docs check PASS.
+The direct target `vec-compaction` was not rerun in this step (its source did
+not change). Recount on the owner-protocol rows: `compaction.rs:190`, `:191`
+and `:203` are `instantiated-kani+local` with `Vec` and `VecDeque` closed and
+`direct:vec-compaction` verified.

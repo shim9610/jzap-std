@@ -36,7 +36,7 @@ def correspondence(root=ROOT):
 # Weakened maintained callers; Verus must report an error for each.
 SOLVER_CONTROLS=[
  ('push_past_capacity','crate::slice::geometry::admitted_end(len,1,cap) {','crate::slice::geometry::admitted_end(len,0,cap) {'),
- ('pop_empty',' requires raw_valid(s),s.cap==cap,0<len,len<=cap,\n ensures index<cap,index+1==len,',' requires raw_valid(s),s.cap==cap,len<=cap,\n ensures index<cap,index+1==len,'),
+ ('pop_empty',' if len==0 {\n  return None;\n }\n let index=crate::slice::geometry::retired_last(len);',' let index=crate::slice::geometry::retired_last(len);'),
  ('truncate_unchecked',' if len>=old {\n  return 0;\n }\n',''),
  ('copy_from_capacity_free_length','len+count>cap},\n{\n match crate::slice::geometry::admitted_end(len,count,cap) {','len+count>cap},\n{\n match crate::slice::geometry::admitted_end(0,count,cap) {'),
  ('cloned_index_before_start',' requires start<=cap,\n ensures match out {Some(offset) => offset<count,None => true},\n{\n match crate::slice::geometry::admitted_end(start,count,cap) {\n  Some(end) => {\n   if start<=index && index<end {',' requires start<=cap,\n ensures match out {Some(offset) => offset<count,None => true},\n{\n match crate::slice::geometry::admitted_end(start,count,cap) {\n  Some(end) => {\n   if index<end {'),
@@ -47,7 +47,11 @@ SOLVER_CONTROLS=[
  ('copy_without_disjoint_storage',' requires raw_valid(s),s.cap==cap,len<=cap,\n  raw_valid(source),source.cap==count,source.size==s.size,source.align==s.align,\n  source.base as int+source.cap as int*source.size as int<=s.base as int\n   || s.base as int+s.cap as int*s.size as int<=source.base as int,\n',' requires raw_valid(s),s.cap==cap,len<=cap,\n  raw_valid(source),source.cap==count,source.size==s.size,source.align==s.align,\n'),
  ('copy_destination_at_end','storage.add(len), source.len())`.\n   let _destination=offset_storage(s,len);\n   distinct_nonoverlap_caller(source,s,0,len,count);','storage.add(len), source.len())`.\n   let _destination=offset_storage(s,len);\n   distinct_nonoverlap_caller(source,s,0,end,count);'),
  ('prefix_beyond_capacity',' requires raw_valid(s),len<=s.cap,\n ensures doc_slice_from_raw_parts',' requires raw_valid(s),\n ensures doc_slice_from_raw_parts'),
- ('pop_slot_at_length',' let _slot=initialized_caller(s,index,cap);\n index',' let _slot=initialized_caller(s,len,cap);\n index'),
+ ('pop_slot_at_length',' let _slot=initialized_caller(s,index,cap);\n Some(index)',' let _slot=initialized_caller(s,len,cap);\n Some(index)'),
+ # Issue #16, group B: the requires-free callers and the from_bytes trust row.
+ ('empty_owner_nonzero',' ensures len==0,len<=cap,\n{\n 0\n}',' ensures len==0,len<=cap,\n{\n 1\n}'),
+ ('rollback_original_kept',' if original>=len {\n  len\n } else {\n  original\n }',' original'),
+ ('bytes_storage_without_slice',' requires safe_byte_slice(s),\n{',' requires s.size==1,\n{'),
  # Issue #16, unit 8: the ScratchBuf callers. Without the rule B pairing the
  # destination is not raw_valid; without the disjointness the copy precondition fails.
  ('buf_copy_without_pairing',' requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),\n',' requires len<=cap<=limit,byte_valid(cap,size),\n'),

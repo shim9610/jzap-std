@@ -935,7 +935,11 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual([job['command'][i + 1] for i, a in enumerate(job['command']) if a == '--harness'],
                          verify_binary_heap.HARNESSES)
         closure = verify_source.CLOSURE['heap-closure']
-        self.assertTrue(closure and all(n.startswith('collections::binary_heap::proofs::closure::') for n in closure))
+        # Issue #16, group B: the guard harnesses of PeekMut and of the heap Drain.
+        self.assertTrue(closure and all(n.startswith(('collections::binary_heap::proofs::closure::',
+                                                      'collections::binary_heap::proofs::peek_guard::',
+                                                      'collections::binary_heap::iter::drain_guard_proofs::'))
+                                        for n in closure))
         self.assertFalse(set(closure) & set(verify_binary_heap.HARNESSES))
         source = (ROOT / 'scripts/verify_binary_heap.py').read_text()
         self.assertIn("'--exact',*[a for n in HARNESSES for a in ('--harness',n)]", source)
@@ -1476,7 +1480,8 @@ class PremiseTests(unittest.TestCase):
                                           **{n: 'public-unsafe-caller' for n in ('init_from_raw_caller', 'init_mark_initialized_caller',
                                                                                  'init_disarm_field_caller')},
                                           **{n: 'core-semantics' for n in ('copy_slice_trust_caller', 'array_slice_trust_caller',
-                                                                           'local_array_initialize_caller', 'slice_capacity_caller')}})
+                                                                           'local_array_initialize_caller', 'slice_capacity_caller')},
+                                          'scratch_bytes_storage_caller': 'core-semantics'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'adopted_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
@@ -1495,8 +1500,9 @@ class PremiseTests(unittest.TestCase):
         # 30 instantiated-kani contracts, 11 instantiated-kani+local heap contracts,
         # the eight scratch contracts (rules A and C, issue #16 unit 8), the VecDeque callers
         # (issue #16 unit 4) and the two
-        # Vec capacity contracts of rule A.
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 79)
+        # Vec capacity contracts of rule A, and the nine group B contracts (issue #16:
+        # scratch_pop_caller, seven heap guard callers and the set_len wrapper).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 88)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -1974,6 +1980,126 @@ class PremiseTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'body changed'):
                 check_trusted(Path(tmp))
 
+    def test_group_b_rows_refuse_each_unsound_case(self):
+        # Issue #16, group B (applied by precedent on 2026-12-10): the Scratch rows,
+        # the PeekMut and heap Drain guards and the set_len wrapper.
+        import heap_callers
+        import local_acceptance as la
+        import owner_closure
+        import verify_source
+        from premise_status import (INSTANTIATED_GUARD, INSTANTIATED_TRUST, TRUSTED, TRUST_BOUNDARY, TRUST_TEXT,
+                                    check_trusted, disposition, premise)
+        closed = {o: dict(closed=True) for o in ('Buffer', 'Vec', 'BinaryHeap', 'ScratchBuf', 'Scratch', 'VecDeque', 'IntoIter')}
+        accepted = la.check(ROOT, closed)
+        guards = set(la.HEAP_GUARD_CALLERS) | {'heap_set_len_caller'}
+        self.assertTrue(guards <= set(accepted))
+        for name in guards:
+            self.assertEqual(la.basis(name), INSTANTIATED_GUARD)
+            self.assertEqual(disposition(name, guards, closed), INSTANTIATED_GUARD)
+            for open_owner in ('Vec', 'BinaryHeap'):
+                with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                    disposition(name, guards, {**closed, open_owner: dict(closed=False)})
+        self.assertEqual(la.basis('scratch_pop_caller'), INSTANTIATED_TRUST)
+        for name in ('scratch_empty_owner', 'scratch_rollback_original', 'heap_drain_set_len_zero'):
+            self.assertEqual(premise(name)['basis'], 'no-premise')
+        self.assertEqual((TRUST_BOUNDARY['scratch_bytes_storage_caller'], disposition('scratch_bytes_storage_caller',
+                          {'scratch_bytes_storage_caller'}, None)), ('core-semantics', TRUSTED))
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+
+        def edited(file, old, new, message, check=la.check):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / file).read_text()
+                self.assertEqual(text.count(old), 1, (file, old))
+                (root / file).write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    check(root, closed) if check is la.check else check(root)
+        # (1) Guard predicates, constructors and preservation.
+        edited(la.MODEL, ' 0<len && (original==0 || (len==1 && 1<original && original<=cap))', ' 0<len',
+               'guard invariant definition changed')
+        edited(la.MODEL, ' ensures heap_drain_guard(0,cap,out),', ' ensures true,', 'guard constructor does not ensure the invariant')
+        edited(la.MODEL, ' ensures peek_guard(out.0,out.1,cap),out.0<=cap,', ' ensures out.0<=cap,', 'guard caller does not preserve the invariant')
+        edited(la.MODEL, 'heap_drain_guard(len,cap,*old(span)),\n ensures heap_drain_guard(len,cap,*final(span)),\n{\n proof { paired_raw(s,cap,size); }\n match span.next_back() {',
+               'span.wf(),\n ensures heap_drain_guard(len,cap,*final(span)),\n{\n proof { paired_raw(s,cap,size); }\n match span.next_back() {',
+               'undischarged or missing local fact')
+        edited(la.MODEL, 'fn heap_drain_set_len_zero(cap:usize)->(out:usize)\n ensures out==0,',
+               'fn heap_drain_set_len_zero(cap:usize)->(out:usize)\n requires cap>0,\n ensures out==0,', 'no-premise heap caller has a requires clause')
+        # (2) The Kani proofs: out of the group, an assumption, a weaker invariant or
+        # assertion, a missing product defect control.
+        groups = owner_closure.harness_groups()
+        for guard in la.HEAP_GUARDS.values():
+            for harness in guard['harnesses']:
+                with self.subTest(harness=harness), self.assertRaisesRegex(AssertionError, 'guard harness not in a group'):
+                    la.check(ROOT, closed, groups={k: v for k, v in groups.items() if k != harness})
+        edited('src/collections/binary_heap/peek_guard_proofs.rs', '    let mut guard = closure_peek(&mut heap);\n',
+               '    let mut guard = closure_peek(&mut heap);\n    kani::assume(guard.original_len.is_none());\n', 'guard harness not admissible')
+        edited('src/collections/binary_heap/drain_guard_proofs.rs', '        && drain.span.back() <= drain.heap.capacity()\n', '\n',
+               'Kani guard invariant changed')
+        edited('src/collections/binary_heap/drain_guard_proofs.rs', '    assert!(heap.len() == 0 && heap.capacity() == cap);',
+               '    assert!(heap.capacity() == cap);', 'guard harness assertion changed')
+        without = [row for row in verify_source.CONTROLS if row[0] != 'guard-heap-peek-construct']
+        with patch.object(verify_source, 'CONTROLS', without):
+            with self.assertRaisesRegex(AssertionError, 'without its product defect control'):
+                la.check(ROOT, closed)
+        # (3) The writer sets and the set_len call table (hash pins lifted to reach the scan).
+        for file, old, new, message in [
+                ('src/collections/binary_heap.rs', '    pub fn peek_mut(&mut self) -> Option<PeekMut<\'_, T, P, L>> {',
+                 '    fn reset_peek(guard: &mut PeekMut<\'_, T, P, L>) {\n        guard.original_len = None;\n    }\n'
+                 '    pub fn peek_mut(&mut self) -> Option<PeekMut<\'_, T, P, L>> {', 'guard (writer set|word uses) changed'),
+                ('src/collections/binary_heap/iter.rs', '        self.span.clear();\n', '        self.span.clear();\n        self.span.clear();\n',
+                 'guard (writer set|word uses) changed'),
+                ('src/collections/binary_heap/iter.rs', '        unsafe { super::core::set_len(&mut heap.data, 0) };\n',
+                 '        unsafe { super::core::set_len(&mut heap.data, 0) };\n        unsafe { super::core::set_len(&mut heap.data, 0) };\n',
+                 'heap set_len call table changed')]:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / file).read_text()
+                self.assertEqual(text.count(old), 1, old)
+                (root / file).write_text(text.replace(old, new))
+                with patch.object(la, 'check_scratch', lambda root: None), \
+                        patch('verify_binary_heap.REVIEWED', {f: __import__('hashlib').sha256((root / f).read_bytes()).hexdigest()
+                                                             for f in __import__('verify_binary_heap').FILES}), \
+                        patch('verify_binary_heap.correspondence', lambda root: None), \
+                        patch.object(la, 'call_table', lambda root: la.CALLS):
+                    with self.assertRaisesRegex(AssertionError, message):
+                        la.check(root, closed)
+                with self.assertRaisesRegex(AssertionError, 'heap files changed'):
+                    la.check(root, closed)
+        # (4) Rows: a guard caller refused for a row of another method or type.
+        site = dict(file='src/collections/binary_heap.rs', function='deref', context="PeekMut < '_ , T , P , L >", expression='x')
+        la.check(ROOT, closed, [(site, 'heap_peek_deref_guard')])
+        for other in (dict(site, function='deref_mut'), dict(site, context='BinaryHeap < T , P , L >'),
+                      dict(site, file='src/collections/binary_heap/iter.rs')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(other, 'heap_peek_deref_guard')])
+        # (5) A set_len caller that no longer reaches the wrapper.
+        weakened = dict(heap_callers.CALLERS, heap_peek_restore_guard=['iforiginal!=0{'])
+        with patch.object(heap_callers, 'CALLERS', weakened), patch('verify_binary_heap.CALLERS', weakened):
+            with self.assertRaisesRegex(AssertionError, 'does not reach the contract'):
+                la.check(ROOT, closed)
+        # (6) Scratch: the no-premise callers and the from_bytes trust row.
+        edited(la.SCRATCH_MODEL, ' requires safe_byte_slice(s),', ' requires safe_byte_slice(s),s.cap>0,', 'not exactly its item', check_trusted)
+        edited('src/scratch.rs', '            slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), bytes.len())',
+               '            slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), 1)', 'pinned trust block changed', check_trusted)
+        site = dict(file='src/scratch.rs', function='from_bytes', context="Scratch < 'a , u8 >", expression='x')
+        for other in (dict(site, function='new'), dict(site, file='src/scratch/owned.rs')):
+            with self.assertRaisesRegex(AssertionError, 'trust-boundary row outside'):
+                check_trusted(ROOT, [(other, 'scratch_bytes_storage_caller')])
+        import verify_scratch_slice
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            path = root / la.SCRATCH_MODEL
+            old = ' if len==0 {\n  return None;\n }\n let index=crate::slice::geometry::retired_last(len);'
+            self.assertEqual(path.read_text().count(old), 1)
+            path.write_text(path.read_text().replace(old, ' let index=crate::slice::geometry::retired_last(len);'))
+            with patch.object(verify_scratch_slice, 'MODEL', path):
+                with self.assertRaisesRegex(AssertionError, 'lost a product call'):
+                    verify_scratch_slice.correspondence(root)
+
     def test_trust_rule_refuses_each_unsound_case(self):
         # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the
         # five source conjuncts under core-semantics; the clone caller has none.
@@ -1987,7 +2113,8 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},
                          {'scratch_buf_copy_caller', 'scratch_prefix_caller', 'scratch_push_caller', 'scratch_truncate_caller',
-                          'scratch_resize_init_caller', 'scratch_copy_caller', 'deque_extend_copy_entry', 'deque_resize_entry'})
+                          'scratch_resize_init_caller', 'scratch_copy_caller', 'deque_extend_copy_entry', 'deque_resize_entry',
+                          'scratch_pop_caller'})
         closed['Scratch'] = dict(closed=True)
         names = {n for n in la.CONTRACTS if n.startswith('scratch_')} | {'scratch_pop_caller'}
         self.assertEqual(disposition('scratch_buf_copy_caller', names, closed), INSTANTIATED_TRUST)
@@ -2001,8 +2128,8 @@ class PremiseTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
                 disposition(name, names, {**closed, 'Scratch': dict(closed=False)})
         self.assertEqual(disposition('scratch_cloned_caller', names, closed), INSTANTIATED_LOCAL)
-        self.assertEqual(disposition('scratch_pop_caller', names, closed), STATED_NOT_PROVED)
-        self.assertNotIn('scratch_pop_caller', la.CONTRACTS)
+        # Issue #16, group B: pop models its is_empty guard (rule C, no local fact).
+        self.assertEqual(disposition('scratch_pop_caller', names, closed), INSTANTIATED_TRUST)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             la.check(ROOT, {**closed, 'Scratch': dict(closed=False)})
         # A Scratch row outside its owner's pinned functions (another function, the u8 constructor).

@@ -12,7 +12,10 @@ use ::core::{mem, ptr::NonNull};
 
 /// An arbitrary heap of zero-sized elements under the Vec invariant
 /// `len <= cap <= limit`, read through the reviewed one-expression getters.
-fn closure_heap<P: AllocationPolicy, L: LengthPolicy>(policy: P, limit: L) -> BinaryHeap<(), P, L> {
+pub(in crate::collections::binary_heap) fn closure_heap<P: AllocationPolicy, L: LengthPolicy>(
+    policy: P,
+    limit: L,
+) -> BinaryHeap<(), P, L> {
     // SAFETY: zero-sized elements need no storage; the words are restricted below.
     let owner = unsafe {
         Vec::from_raw_parts(NonNull::dangling(), kani::any(), kani::any(), policy, limit)
@@ -22,7 +25,10 @@ fn closure_heap<P: AllocationPolicy, L: LengthPolicy>(policy: P, limit: L) -> Bi
 }
 
 /// The exit check: the Vec invariant of the heap's field, under the same limit.
-fn closure_exit<P: AllocationPolicy, L: LengthPolicy>(heap: &BinaryHeap<(), P, L>, limit: usize) {
+pub(in crate::collections::binary_heap) fn closure_exit<P: AllocationPolicy, L: LengthPolicy>(
+    heap: &BinaryHeap<(), P, L>,
+    limit: usize,
+) {
     assert!(heap.len() <= heap.capacity() && heap.capacity() <= heap.max_len());
     assert!(heap.max_len() == limit);
     // Rule B pairing of the Vec word at a zero-sized element, read through as_ptr.

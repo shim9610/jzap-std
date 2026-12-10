@@ -13,7 +13,7 @@ import storage_kernel
 from heap_callers import BODIES,CALLERS,SITES,RESTATED_MAINTAINED
 ROOT=Path(__file__).resolve().parents[1]
 FILES=['src/collections/binary_heap.rs', 'src/collections/binary_heap/core.rs', 'src/collections/binary_heap/geometry.rs', 'src/collections/binary_heap/iter.rs']
-REVIEWED={'src/collections/binary_heap.rs': '44ddd5b61797f7a1558084ebef99d32578e2c711fa66ea7f715a13d5b758096f', 'src/collections/binary_heap/core.rs': '5cdf53d1f9c40c0884e88eb86c421e17881b9610c97b2b182f26d7158213afa8', 'src/collections/binary_heap/geometry.rs': '40b5ca3551b89f3f89ab657e621b4e71e1cc1c159ed100a979d212be66759179', 'src/collections/binary_heap/iter.rs': '7cd265abcd69b3b489f1f74be4405e30c6e5f0ef0b2e483bf12c9b6d8d7e62e3'}
+REVIEWED={'src/collections/binary_heap.rs': '44ddd5b61797f7a1558084ebef99d32578e2c711fa66ea7f715a13d5b758096f', 'src/collections/binary_heap/core.rs': '5cdf53d1f9c40c0884e88eb86c421e17881b9610c97b2b182f26d7158213afa8', 'src/collections/binary_heap/geometry.rs': '40b5ca3551b89f3f89ab657e621b4e71e1cc1c159ed100a979d212be66759179', 'src/collections/binary_heap/iter.rs': '185ded5a0786bdcd97e92d109be75990d24b2c8690e912b4c3b68e9ae44b7596'}
 HARNESSES=['collections::binary_heap::proofs::'+n for n in (
  'geometry_all_words','actual_sifts_preserve_permutation_order_and_bounds',
  'actual_owner_pop_peek_and_drain_protocols','actual_tail_repair_and_sorted_recovery',
@@ -32,6 +32,16 @@ def correspondence(root=ROOT):
  return dict(result,restated=['heap_first_child'])
 # Weakened maintained callers; Verus must report an error for each.
 SOLVER_CONTROLS=[
+ # Issue #16, group B: the heap guard callers and the set_len wrapper.
+ ('restore_set_len_limit',' if original!=0 {\n  return heap_set_len_caller(original,cap);',' if original!=0 {\n  return heap_set_len_caller(limit,cap);'),
+ ('pop_set_len_limit',' let _shortened=heap_set_len_caller(last,cap);',' let _shortened=heap_set_len_caller(limit,cap);'),
+ ('peek_guard_original_past_capacity','(len==1 && 1<original && original<=cap))','(len==1 && 1<original))'),
+ ('peek_entry_empty',' if len==0 {\n  return None;\n }\n Some(0)',' Some(0)'),
+ ('peek_deref_mut_hides_two',' original=len;\n  len=heap_set_len_caller(1,cap);',' original=len;\n  len=heap_set_len_caller(2,cap);'),
+ ('peek_restore_without_hidden_tail',' if original!=0 {\n  return heap_set_len_caller(original,cap);\n }\n len',' return heap_set_len_caller(original,cap);'),
+ ('drain_guard_past_capacity',' len==0 && span.wf() && span@.back<=cap\n',' len==0 && span.wf()\n'),
+ ('drain_entry_capacity_span',' let span=crate::span::Span::full(len);',' let span=crate::span::Span::full(limit);'),
+ ('drain_drop_whole_capacity',' let count=span.len();\n span.clear();',' let count=cap;\n span.clear();'),
  ('first_child_unbounded_slice',' requires pos<end,!zst ==> end<=isize::MAX,\n ensures child>pos,zst ==> child<=end,',' requires pos<end,\n ensures child>pos,zst ==> child<=end,'),
  ('sift_up_from_end',' requires raw_valid(s),end<=s.cap,pos<end,\n ensures hole<=pos,',' requires raw_valid(s),end<=s.cap,pos<=end,\n ensures hole<=pos,'),
  ('descend_inclusive_last',' while child<last\n',' while child<=last\n'),
@@ -95,7 +105,8 @@ def bindings(root=ROOT):
   # PeekMut::drop, PeekMut::pop) is the set_len protocol of the owner kernel
   # harness, not a call of the maintained caller named for its function.
   if row['file']=='src/collections/binary_heap.rs' and re.sub(r'\s+','',row.get('expression','')).startswith('unsafe{core::set_len('):
-   contract,caller=HARNESSES[2],None
+   # Issue #16, group B: these blocks are bound to the PeekMut guard callers.
+   contract,caller=HARNESSES[2],('heap_peek_deref_mut_guard' if fn=='deref_mut' else 'heap_peek_restore_guard')
   result.append(dict(site=row,contract=caller or 'kani:'+contract,also=['kani:'+contract] if caller else [],role='reviewed guarded heap frontier / initialized hole / exclusive peek / retired drain',boundary=__doc__))
  return phases,result
 def main():

@@ -15012,3 +15012,10 @@ outside product builds: the `Debug` bodies of `LedgerAtomic`
 only under `cfg(verus_keep_ghost)`, and `ConcurrentMemoryBudget::new`
 (`concurrent.rs:33`), compiled only under `cfg(jzap_loom)`. The question 4
 precedent is not widened to bodies outside product builds.
+
+#### Owner decision: `Accounting::reserve` and `AccountingReservation::commit` stay stated (2026-12-10)
+
+The `cfg_attr`-only spec verifies, but it needs cfg-only ghost arguments at 16
+product call sites whose text is pinned by the VecDeque, Box, Vec and B-tree
+units (21 `test_verify` failures). The Rc/Arc session reverted it. The owner
+chose to leave the two rows stated rather than re-pin those call sites.

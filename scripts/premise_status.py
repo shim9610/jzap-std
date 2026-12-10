@@ -129,6 +129,16 @@ ESTABLISHED = {
             'logical_capacity) satisfy the VecDeque invariant for every limit and element size, as '
             'empty_owner does for Vec',
             ['deque_empty_owner']),
+    **_rows('no-premise', 'Issue #16, group B (applied by precedent, 2026-12-10): heap_drain_set_len_zero has no '
+            'requires (tools/memory-proof/binary-heap.verus.rs): the set_len(&mut heap.data, 0) of the heap Drain::new '
+            'is admitted for every capacity. Body pinned in scripts/heap_callers.py',
+            ['heap_drain_set_len_zero']),
+    **_rows('no-premise', 'Issue #16, group B (applied by precedent, 2026-12-10): scratch_empty_owner and '
+            'scratch_rollback_original have no requires (tools/memory-proof/scratch.verus.rs). The first is the '
+            'literal len 0 of Scratch::new over any storage; the second is the guard word original of the Rollback '
+            'and OwnedRollback guards of try_extend, which is only passed to the safe truncate and is admitted for '
+            'every word. Bodies pinned in scripts/scratch_callers.py',
+            ['scratch_empty_owner', 'scratch_rollback_original']),
     **_rows('no-premise', 'replaced_owner has no requires (tools/memory-proof/operation-closure.verus.rs): '
             'each bound row is `*self = replacement`, the move of one complete safe value into a Box '
             'owner (src/boxed.rs, src/boxed/foreign.rs, src/boxed/slice.rs, src/boxed/string.rs, '
@@ -664,7 +674,9 @@ TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
                   # Vec that std hands over in VecDeque::try_from_std_in ("a value handed over by std").
                   'deque_raw_parts_caller': 'std-adoption',
                   # Issue #16, Vec and Box local premises: the literal of Vec::from_raw_parts.
-                  'raw_parts_owner': 'public-unsafe-caller'}
+                  'raw_parts_owner': 'public-unsafe-caller',
+                  # Issue #16, group B: the from_bytes cast of a safe &mut [u8] (core-semantics).
+                  'scratch_bytes_storage_caller': 'core-semantics'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -806,6 +818,16 @@ TRUST_TEXT = {
             'pubunsafefndecrement_strong_count(ptr:NonNull<Control<C,P,T>>){drop(unsafe{Self::from_raw(ptr)});}'))},
     # Issue #16 unit 6, question 5. `rows` names the pinned row table: (file, function, block) -> the
     # statement that reads the operand out of a NonNull, directly before the block.
+    # Issue #16, group B (applied by precedent, 2026-12-10): the cast of the safe `&mut [u8]`
+    # argument of Scratch::from_bytes. `function_text` is the whole function and `block` the
+    # unsafe block in it (whitespace removed).
+    'scratch_bytes_storage_caller': dict(
+        model='tools/memory-proof/scratch.verus.rs',
+        requires=['safe_byte_slice(s)'],
+        spec=('spec fn safe_byte_slice(', 'specfnsafe_byte_slice(s:RawStorage)->bool{raw_valid(s)&&s.size==1&&s.align==1'),
+        file='src/scratch.rs', impl='Scratch', function='from_bytes',
+        function_text="pubfnfrom_bytes(bytes:&'amut[u8])->Self{letstorage=unsafe{slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(),bytes.len())};Self::new(storage)}",
+        block='unsafe{slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(),bytes.len())}'),
     # Issue #16 unit 4: the whole function is pinned, and `adopts` are the std
     # conversion and the three words read from its result, inside that body.
     'deque_raw_parts_caller': dict(
@@ -999,6 +1021,14 @@ def check_trusted(root, rows=(), table=None):
                 body = block[len('unsafe'):] if block.startswith('unsafe') else block
                 found = re.findall(re.escape(origin) + r'(?:letptr=)?unsafe' + re.escape(body), source)
                 assert len(found) == 1, ('pinned NonNull row changed', file, function, block)
+            continue
+        if row.get('block'):
+            # A Rust guarantee about a safe slice operand (core-semantics): the block is
+            # inside the pinned whole function, whose argument is that slice.
+            assert TRUST_BOUNDARY[name] == 'core-semantics', ('block-pinned trust contract of another item', name)
+            source = local_acceptance.compact((Path(root) / row['file']).read_text())
+            assert source.count(row['function_text']) == 1 and row['block'] in row['function_text'], \
+                ('pinned trust block changed', name)
             continue
         if row.get('calls'):
             import hash_map_bindings
@@ -1406,11 +1436,6 @@ STATED = {
                'deque_remove_caller', 'deque_drain_fmt_guard', 'deque_slot_caller', 'deque_resize_copy_caller',
                'deque_rotate_caller', 'deque_shrink_caller',
                'deque_slices_caller', 'deque_split_off_caller', 'deque_write_slice_caller']),
-    **_stated(f'The scratch owner length is at most the fixed capacity: stated; {MIGRATION}:2532. Issue #16 unit 8: '
-              f'Scratch is closed (scripts/owner_closure.py, rule D for the loop store), but the requires also has '
-              f'0<len, which the is_empty guard inside pop establishes; neither discharge of rule A covers a guard '
-              f'inside the function and rule C does not',
-              ['scratch_pop_caller']),
     **_stated(f'Shared counter words of a live owner (shared_valid) and the allocation/payload extents '
               f'are stated; {MIGRATION}:2970-2975, 2991-2996',
               ['shared_buffered_clone_caller', 'shared_bytes_copy_caller', 'shared_count_credit',

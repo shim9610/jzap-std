@@ -1,7 +1,10 @@
 //! Actual product kernels; no extracted or rewritten function bodies.
 use super::*;
 #[path = "closure_proofs.rs"]
-mod closure;
+pub(in crate::collections::binary_heap) mod closure;
+// Kani harnesses of the PeekMut guard invariant (issue #16, group B).
+#[path = "peek_guard_proofs.rs"]
+mod peek_guard;
 #[kani::proof]
 fn geometry_all_words() {
     let pos: usize = kani::any();

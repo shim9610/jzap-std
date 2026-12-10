@@ -134,3 +134,7 @@ impl<'a, T: Copy + 'a, I: TryIterator<Item = &'a T>> TryIterator for Copied<I> {
         self.0.try_size_hint()
     }
 }
+// Kani harnesses of the heap Drain guard invariant (issue #16, group B).
+#[cfg(kani)]
+#[path = "drain_guard_proofs.rs"]
+mod drain_guard_proofs;

@@ -15125,3 +15125,23 @@ whose callers belong to two owners, on these conditions:
 
 No product change. The rows are not counted until the checks and controls
 pass and the coordinator reruns them.
+
+#### Coordinator verification of group A, step 2 (merge `338365c`, 2026-12-10)
+
+The coordinator merged `0eefb30` (as `338365c`) and reran on that tree, one
+job at a time. No product file changed in the merge.
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `verify_owner_protocol.py --mutations` | pass; 67 results; 66 mutation controls detected (including `copy_slice_without_length_guard` and `slice_capacity_without_extent`); `source_closure_complete` | 1472 s |
+| `test_verify.py` | 137 tests, OK (includes the six group A trust-row tests) | 343 s |
+| `check_unsafe_inventory.py` | pass | |
+| `charge_closure.py --controls` | pass; 7 trust-row controls refused | |
+| `verify.sh` quick | PASS | |
+
+One owner decision (the compaction rows) was appended to the docs while the
+run was in progress; no script or source read by the run changed.
+
+Recount on this tree: `trust-boundary` 33 → 41 (3 `public-unsafe-caller`, 5
+`core-semantics`); stated 480 → 472. Not run: Kani, the full
+`source_certificate.py`, Miri, Loom and the link profiles.

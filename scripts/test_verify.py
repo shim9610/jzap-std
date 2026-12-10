@@ -156,6 +156,7 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(disposition(old, {old}), STATED_NOT_PROVED)
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
             text = model.read_text()
@@ -253,6 +254,7 @@ class ReplayTests(unittest.TestCase):
                 ps.check_budget_kernels(ROOT, [(moved, 'budget_field_caller')])
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
             text = model.read_text()
             # Control: a requires added to a contract.
@@ -317,6 +319,7 @@ class ReplayTests(unittest.TestCase):
         self.assertFalse([k for k in sb.NON_NULL_ROWS if 'from_raw' in k[2]])
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
             text = model.read_text()
@@ -478,6 +481,7 @@ class ReplayTests(unittest.TestCase):
                 check_trusted(ROOT, [(other, 'string_raw_parts_caller')])
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             model = Path(tmp) / 'tools/memory-proof/string.verus.rs'
             text = model.read_text()
@@ -526,6 +530,7 @@ class ReplayTests(unittest.TestCase):
         # The NEON rows: the pinned reductions, their calls and the one-spec requires.
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             group = Path(tmp) / 'src/collections/hash_map/group.rs'
             source = group.read_text()
@@ -1370,8 +1375,14 @@ class PremiseTests(unittest.TestCase):
         from premise_status import PROVED, STATED_NOT_PROVED, UNPROVED, disposition
         verified = {'c_keep_next', 'c_keep_live', 'adopted_owner', 'direct:bplus-partial', 'lookup_path_read', 'unknown_contract'}
         self.assertEqual(disposition('c_keep_next', verified), PROVED)
-        # A second, unverified caller keeps a verified-caller premise stated.
-        self.assertEqual(disposition('c_keep_live', verified), STATED_NOT_PROVED)
+        # Issue #16, group B (owner decision of 2026-12-10): the second caller is accepted
+        # under rule A, so c_keep_live needs both owners closed.
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            disposition('c_keep_live', verified)
+        closed = {'Vec': dict(closed=True), 'VecDeque': dict(closed=True)}
+        self.assertEqual(disposition('c_keep_live', verified, closed), 'instantiated-kani+local')
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            disposition('c_keep_live', verified, {'Vec': dict(closed=True), 'VecDeque': dict(closed=False)})
         self.assertEqual(disposition('direct:bplus-partial', verified), PROVED)
         self.assertEqual(disposition('adopted_owner', verified), STATED_NOT_PROVED)
         # A projection-only backing is never reported as connected.
@@ -1387,7 +1398,8 @@ class PremiseTests(unittest.TestCase):
             for contract in contracts:
                 # instantiated-kani since issue #16 (Vec local premises): spare_view_before_slice. The modular
                 # ledger still reports such a call as stated (row_premise accepts established contracts only).
-                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved', 'pinned-drop-model', 'instantiated-kani'))
+                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved', 'pinned-drop-model', 'instantiated-kani',
+                                                            'instantiated-kani+local'))
 
     def test_modular_ledger_reports_each_call_premise(self):
         from verify_wrapping_memory import FAMILIES, coverage
@@ -1501,8 +1513,9 @@ class PremiseTests(unittest.TestCase):
         # the eight scratch contracts (rules A and C, issue #16 unit 8), the VecDeque callers
         # (issue #16 unit 4) and the two
         # Vec capacity contracts of rule A, and the nine group B contracts (issue #16:
-        # scratch_pop_caller, seven heap guard callers and the set_len wrapper).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 88)
+        # scratch_pop_caller, seven heap guard callers and the set_len wrapper), and the two
+        # compaction contracts (owner decision of 2026-12-10).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 90)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -1519,6 +1532,7 @@ class PremiseTests(unittest.TestCase):
                 check_instantiated(ROOT, closed, [(other, 'buffer_push')])
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             path = Path(tmp) / 'tools/memory-proof/operation-closure.verus.rs'
             text = path.read_text()
@@ -1548,7 +1562,8 @@ class PremiseTests(unittest.TestCase):
             dict(site=site, contract='buffer_span', role='state-lend')]))
         lookup = (ROOT / BPLUS_ANCESTOR['file']).read_text()
         import local_acceptance
-        verified |= set(local_acceptance.CONTRACTS) | set(local_acceptance.ENTRIES)
+        # The direct target of compact_one (issue #16, group B: the compaction discharge).
+        verified |= set(local_acceptance.CONTRACTS) | set(local_acceptance.ENTRIES) | {'direct:vec-compaction'}
         rows = obligations(owner, dict(bindings=[]), (), verified | {'lookup_path_read'}, lookup, closed)
         self.assertEqual(obligation_counts(rows)[INSTANTIATED], 1)
         self.assertEqual(obligation_counts(rows)[TRUSTED], 0)
@@ -1595,6 +1610,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
 
@@ -1676,6 +1692,7 @@ class PremiseTests(unittest.TestCase):
                          ('no-premise', 'solver-and-source-connected'))
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             path = Path(tmp) / la.DEQUE_MODEL
             text = path.read_text()
@@ -1706,6 +1723,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
         inv = 'len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),'
@@ -1811,6 +1829,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
 
@@ -1961,6 +1980,7 @@ class PremiseTests(unittest.TestCase):
                                    'trust-boundary spec changed')]:
             with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
                 shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+                shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
                 shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
                 path = Path(tmp) / la.DEQUE_MODEL
                 text = path.read_text()
@@ -1971,6 +1991,7 @@ class PremiseTests(unittest.TestCase):
         # A changed product body (the std conversion replaced) is refused by its pin.
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             path = Path(tmp) / 'src/deque.rs'
             text = path.read_text()
@@ -2007,6 +2028,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
 
@@ -2084,7 +2106,7 @@ class PremiseTests(unittest.TestCase):
         # (6) Scratch: the no-premise callers and the from_bytes trust row.
         edited(la.SCRATCH_MODEL, ' requires safe_byte_slice(s),', ' requires safe_byte_slice(s),s.cap>0,', 'not exactly its item', check_trusted)
         edited('src/scratch.rs', '            slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), bytes.len())',
-               '            slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), 1)', 'pinned trust block changed', check_trusted)
+               '            slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), 1)', 'pinned product function changed', check_trusted)
         site = dict(file='src/scratch.rs', function='from_bytes', context="Scratch < 'a , u8 >", expression='x')
         for other in (dict(site, function='new'), dict(site, file='src/scratch/owned.rs')):
             with self.assertRaisesRegex(AssertionError, 'trust-boundary row outside'):
@@ -2099,6 +2121,71 @@ class PremiseTests(unittest.TestCase):
             with patch.object(verify_scratch_slice, 'MODEL', path):
                 with self.assertRaisesRegex(AssertionError, 'lost a product call'):
                     verify_scratch_slice.correspondence(root)
+
+    def test_compaction_discharge_across_two_owners_refuses_each_unsound_case(self):
+        # Issue #16, group B (owner decision of 2026-12-10): keep_live and remove_live take
+        # the verified-caller discharge across two owners; the four controls of the decision.
+        import deque_callers
+        import local_acceptance as la
+        closed = {o: dict(closed=True) for o in ('Buffer', 'Vec', 'BinaryHeap', 'ScratchBuf', 'Scratch', 'VecDeque', 'IntoIter')}
+        verified = set(la.CONTRACTS) | set(la.ENTRIES) | {'direct:vec-compaction'}
+        accepted = la.check(ROOT, closed, verified=verified)
+        self.assertTrue({'c_keep_live', 'c_remove_live'} <= set(accepted))
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools', Path(tmp) / 'tools')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+
+        def refused(file, old, new, message, scan_only=False):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / file).read_text()
+                self.assertEqual(text.count(old), 1, (file, old))
+                (root / file).write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check_compaction(root, 'c_keep_live', verified)
+        # (1) A new call in another product function, also in a test-free, kani-free item.
+        refused('src/vec/compaction_driver.rs', 'fn compact_one<',
+                'fn extra(state: &mut Compaction) {\n    state.keep_live();\n}\nfn compact_one<', 'compaction call sites changed')
+        # A call inside a cfg(kani) item or a test is not a product call.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            path = root / 'src/vec/compaction_driver.rs'
+            path.write_text(path.read_text() + '\n#[cfg(kani)]\nfn probe(state: &mut Compaction) {\n    state.keep_live();\n}\n'
+                            '#[cfg(test)]\nmod t {\n    fn probe(state: &mut super::Compaction) {\n        state.remove_live();\n    }\n}\n')
+            self.assertEqual(la.compaction_scan(root), la.COMPACTION_SITES)
+        # (2) A changed pinned call site: the direct caller, or the deque body.
+        refused('src/vec/compaction_driver.rs', '        state.keep_live();\n    } else {\n        state.remove_live();',
+                '        state.remove_live();\n    } else {\n        state.keep_live();', 'pinned compaction call site changed')
+        key = la.COMPACTION_DEQUE[1]
+        with patch.dict(deque_callers.BODIES, {key: deque_callers.BODIES[key].replace('guard.state.keep_live();', 'guard.state.keep();')}):
+            with self.assertRaisesRegex(AssertionError, 'pinned compaction call site changed'):
+                la.check_compaction(ROOT, 'c_keep_live', verified)
+        # (3) A caller whose basis is removed: the direct target, the maintained caller, the owner.
+        with self.assertRaisesRegex(AssertionError, 'not verified'):
+            la.check(ROOT, closed, verified=verified - {'direct:vec-compaction'})
+        with self.assertRaisesRegex(AssertionError, 'not verified'):
+            la.check(ROOT, closed, verified=verified - {'deque_retain_caller'})
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            la.check(ROOT, {**closed, 'VecDeque': dict(closed=False)})
+        weakened = dict(deque_callers.CALLERS, deque_retain_caller=[c for c in deque_callers.CALLERS['deque_retain_caller']
+                                                                    if c != 'state.keep_live()'])
+        with patch.object(deque_callers, 'CALLERS', weakened), patch('verify_deque.CALLERS', weakened):
+            with self.assertRaisesRegex(AssertionError, 'lost'):
+                la.check(ROOT, closed)
+        # (4) The discharge applied to another function of src/compaction.rs.
+        with self.assertRaisesRegex(AssertionError, 'outside its two functions'):
+            la.check_compaction(ROOT, 'c_keep_next', verified)
+        row = dict(la.CONTRACTS['c_keep_live'])
+        with patch.dict(la.CONTRACTS, {'c_keep_next': row}):
+            with self.assertRaisesRegex(AssertionError, 'outside its two functions'):
+                la.check(ROOT, closed)
+        site = dict(file='src/compaction.rs', function='keep_live', context='Compaction', expression='x')
+        la.check(ROOT, closed, [(site, 'c_keep_live')])
+        for other in (dict(site, function='keep_next'), dict(site, function='remove_live')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(other, 'c_keep_live')])
 
     def test_trust_rule_refuses_each_unsound_case(self):
         # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the
@@ -2152,6 +2239,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
         head = ' requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),\n  raw_valid(source),source.cap==count,'
@@ -3316,6 +3404,7 @@ class VecLocalPremiseTests(unittest.TestCase):
 
     def copy(self, tmp):
         shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+        shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
         shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
         return Path(tmp)
 
@@ -3905,6 +3994,7 @@ class GroupATrustRowTests(unittest.TestCase):
 
     def copy(self, tmp):
         shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+        shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
         shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
         return Path(tmp)
 

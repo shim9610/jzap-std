@@ -433,6 +433,92 @@ HEAP_SET_LEN = dict(pattern=r'\bset_len\(', calls={
     (HEAP, 'PeekMut', 'pop'): (1, 'heap_peek_restore_guard'), (CORE, '', 'pop_nonempty'): (1, 'heap_pop_caller'),
     (HEAP_ITER, 'Drain', 'new'): (1, 'heap_drain_set_len_zero')})
 HEAP_NO_PREMISE = ('heap_drain_set_len_zero',)
+# Issue #16, group B (owner decision of 2026-12-10): the compaction transitions
+# keep_live and remove_live take the verified-caller discharge across two owners.
+# Every product call is one of the two pinned sites, each verified against the
+# function's requires: compact_one is direct-source (target vec-compaction), and
+# VecDeque::try_retain_mut has the accepted maintained caller deque_retain_caller.
+COMPACTION_FILE = 'src/compaction.rs'
+COMPACTION_MODEL = 'tools/direct-verus/state-adapters.rs'
+COMPACTION_FUNCTIONS = {'c_keep_live': 'keep_live', 'c_remove_live': 'remove_live'}
+COMPACTION_DIRECT = ('src/vec/compaction_driver.rs', 'fn compact_one<', 'letread=state.read();letwrite=state.written();letkeep=step(read,write)?;ifkeep{state.keep_live();}else{state.remove_live();}act(read,write,keep);Ok(keep)', 'direct:vec-compaction')
+COMPACTION_DEQUE = ('deque_retain_caller', ('deque/edit.rs', '', 'pub fn try_retain_mut<'))
+# (file, function) -> occurrences of each name in src/ outside cfg(kani) items, tests and comments.
+COMPACTION_SITES = {
+    (COMPACTION_FILE, 'keep_live'): {'keep_live': 1}, (COMPACTION_FILE, 'remove_live'): {'remove_live': 1},
+    ('src/vec/compaction_driver.rs', 'compact_one'): {'keep_live': 1, 'remove_live': 1},
+    ('src/deque/edit.rs', 'try_retain_mut'): {'keep_live': 1, 'remove_live': 1},
+}
+
+
+def strip_cfg_items(text, cfgs=('kani', 'test')):
+    """`text` without the items that carry `#[cfg(kani)]` or `#[cfg(test)]`."""
+    from owner_closure import block as item_block
+    for cfg in cfgs:
+        while True:
+            m = re.search(r'#\[cfg\(' + cfg + r'\)\]', text)
+            if not m:
+                break
+            rest = text[m.end():]
+            brace, semi = rest.find('{'), rest.find(';')
+            if semi != -1 and (brace == -1 or semi < brace):
+                end = m.end() + semi + 1
+            else:
+                end = m.end() + brace + 2 + len(item_block(text, m.end() + brace))
+            text = text[:m.start()] + text[end:]
+    return text
+
+
+def compaction_scan(root):
+    """(file, function) -> name -> count of keep_live/remove_live in src/, outside cfg(kani)
+    items (and the files only they include), tests and comments."""
+    from owner_closure import strip_comments
+    root = Path(root)
+    found = {}
+    for path in sorted((root / 'src').rglob('*.rs')):
+        rel = str(path.relative_to(root))
+        text = strip_comments(path.read_text())
+        if path.name.endswith('proofs.rs'):
+            continue
+        text = strip_cfg_items(text)
+        fns, _ = functions(text)
+        for m in re.finditer(r'\b(keep_live|remove_live)\b', text):
+            inside = [x for x in fns if x[3] <= m.start() < x[2]]
+            fn = max(inside, key=lambda x: x[3])[0] if inside else ''
+            found.setdefault((rel, fn), {})
+            found[(rel, fn)][m.group(1)] = found[(rel, fn)].get(m.group(1), 0) + 1
+    # A proof file is excluded only when every declaration of it is under cfg(kani).
+    for path in sorted((root / 'src').rglob('*proofs.rs')):
+        if not re.search(r'\b(keep_live|remove_live)\b', path.read_text()):
+            continue
+        decls = [p for p in (root / 'src').rglob('*.rs')
+                 if re.search(r'#\[path\s*=\s*"' + re.escape(path.name) + r'"\]', p.read_text())]
+        assert decls and all(re.search(r'#\[cfg\(kani\)\]\s*#\[path\s*=\s*"' + re.escape(path.name) + r'"\]', p.read_text())
+                             for p in decls), ('compaction proof file not only under cfg(kani)', str(path))
+    return found
+
+
+def check_compaction(root, name, verified):
+    """The verified-caller discharge of keep_live/remove_live across two owners."""
+    import deque_callers
+    from owner_closure import strip_comments
+    from verify_edit_loops import block
+    assert name in COMPACTION_FUNCTIONS, ('compaction discharge outside its two functions', name)
+    assert compaction_scan(root) == COMPACTION_SITES, ('compaction call sites changed', compaction_scan(root))
+    file, head, pinned, target = COMPACTION_DIRECT
+    source = strip_comments((Path(root) / file).read_text())
+    assert source.count(head) == 1 and compact(block(source, head)) == pinned, ('pinned compaction call site changed', file)
+    spec = compact(source[:source.index(head)].rsplit('#[inline', 1)[-1])
+    assert 'verus_spec(' in spec, ('direct-source caller lost its specification', file)
+    if verified is not None:
+        assert target in verified, ('direct-source caller of the compaction transition is not verified', target)
+    caller, key = COMPACTION_DEQUE
+    function = COMPACTION_FUNCTIONS[name]
+    assert ('guard.state.' + function + '();') in deque_callers.BODIES.get(key, ''), ('pinned compaction call site changed', key)
+    assert ('state.' + function + '()') in deque_callers.CALLERS.get(caller, []), ('maintained caller lost the call', caller)
+    return caller
+
+
 # contract -> entry. `owner_words`: the (i)/(ii) mapping, or None for a contract
 # discharged by its callers. `rows`: (file, impl, function, call text or None).
 CONTRACTS = {
@@ -521,6 +607,10 @@ CONTRACTS = {
        for name, (guard, rows, fact, preserved) in HEAP_GUARD_CALLERS.items()},
     'heap_set_len_caller': dict(area='heap-guard', owner='Vec', wrapper='BinaryHeap', product=None, kernel=True,
                                 heap_kernel=True, owner_words=None, local={}, rows=[(CORE, '', 'set_len', None)]),
+    **{name: dict(area='compaction', owner='VecDeque', owners=('Vec', 'VecDeque'), wrapper=None, model=COMPACTION_MODEL,
+                  product=None, compaction=True, owner_words=None, local=CALLERS,
+                  rows=[(COMPACTION_FILE, 'Compaction', function, None)])
+       for name, function in COMPACTION_FUNCTIONS.items()},
     # Rule C: the source of the copy is the borrowed `&[T]` argument.
     'scratch_buf_copy_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
                                     owner_words=WORDS, local={}, trust=dict(SOURCE_SLICE),
@@ -729,7 +819,9 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
         for owner in owners(row):
             assert closure.get(owner, {}).get('closed') is True, ('instantiated-kani+local owner is not closed', name, owner)
         local = split(root, name, row)
-        if row.get('heap_kernel'):
+        if row.get('compaction'):
+            accept(check_compaction(root, name, verified), stack + (name,))
+        elif row.get('heap_kernel'):
             table = deque_call_table(root, HEAP_SET_LEN['pattern'], (HEAP, CORE, HEAP_ITER))
             pinned = {site: count for site, (count, _) in HEAP_SET_LEN['calls'].items()}
             assert table == pinned, ('heap set_len call table changed', table)
@@ -958,6 +1050,8 @@ def check_guard(root, name, fact):
 
 def owners(row):
     """The closure owners a contract rests on: its owner and its wrapper, if any."""
+    if row.get('owners'):
+        return tuple(row['owners'])
     owner = row.get('owner', 'Vec')
     wrapper = row.get('wrapper', 'BinaryHeap' if owner == 'Vec' else None)
     return (owner,) + ((wrapper,) if wrapper else ())
@@ -966,6 +1060,9 @@ def owners(row):
 def instantiations(row):
     if row.get('area') == 'vec':
         return [VEC_INSTANTIATIONS]
+    if row.get('compaction'):
+        return ['every word for the direct-source caller compact_one (target vec-compaction); T = () for '
+                'VecDeque::try_retain_mut through deque_retain_caller on the VecDeque owner closed jointly with Vec']
     if row.get('owner') == 'VecDeque':
         return ['T = () (zero-sized element, where head is 0 and the pointer is dangling) for every VecDeque '
                 'constructor and write, jointly with Vec (scripts/owner_closure.py); 15 head stores are not executed '

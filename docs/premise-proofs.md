@@ -14896,3 +14896,103 @@ section above). Under the precedent rule of 2026-12-08 the coordinator applies:
   in a shared file with callers from two owners would widen rule A.
 - **Stay, as reported**: the 17 String and `Hole` rows (UTF-8 out of scope;
   String owner not closed; guard plus rule C would be a new form).
+
+## Group B of the unassigned rows: step 2 (2026-12-10)
+
+Authority: "Group B (String, BinaryHeap, Scratch, compaction), step 1: applied
+by precedent (2026-12-10)" (commit `16fca60`). Done: the 14 candidate rows of
+the survey and the 4 heap `Drain` rows. Not touched: the 3 compaction rows
+(owner question pending) and the 17 String and `Hole` rows. The rows are not
+counted here; the coordinator reruns the checks.
+
+### Scratch (6 rows)
+
+| Rows | Contract | Basis | Precedent |
+| --- | --- | --- | --- |
+| `scratch.rs:97`, `:99` (`pop`) | `scratch_pop_caller`, restated: `requires raw_valid(s), s.cap==cap, len<=cap`; the `if self.is_empty() { return None }` guard is modeled and the result is an `Option` | `instantiated-kani+trust` (rule C, the two storage conjuncts of the borrowed slice field, no local fact) | the VecDeque entry callers |
+| `scratch.rs:30` (`new`) | `scratch_empty_owner` (no `requires`) | `no-premise` | `empty_owner` |
+| `scratch.rs:222`, `scratch/owned.rs:180` (`original` of `Rollback` and `OwnedRollback`) | `scratch_rollback_original` (no `requires`; models `truncate(original)`, which keeps or shortens for every word) | `no-premise` | unit 6 question 4 |
+| `scratch.rs:239` (`from_bytes`) | `scratch_bytes_storage_caller`, `requires safe_byte_slice(s)` (pinned spec: `raw_valid(s) && s.size==1 && s.align==1`) | `trust-boundary`, `core-semantics` | unit 6 question 5 |
+
+`premise_status.check_trusted` has a block-pinned form for `core-semantics`:
+the whole function text of `Scratch::from_bytes` is pinned and the unsafe
+block is inside it. The bodies of `new`, `try_extend` (both), `from_bytes` and
+the two rollback `Drop` bodies are pinned in `scripts/scratch_callers.py`.
+
+### BinaryHeap (12 rows): the `PeekMut` and `Drain` guards
+
+Both guards take the basis `instantiated-kani+guard` by precedent of the
+VecDeque `Drain` (confirmed by the owner on 2026-12-08), each with its own
+Kani proof of the product guard.
+
+| Rows | Contract | What it requires |
+| --- | --- | --- |
+| `binary_heap.rs:315` (`deref`) | `heap_peek_deref_guard` | the Vec invariant of the borrowed heap, the pairing and `peek_guard(len,original,cap)`: `0<len && (original==0 \|\| (len==1 && 1<original<=cap))` |
+| `binary_heap.rs:323`, `:326` (`deref_mut`) | `heap_peek_deref_mut_guard` | the same; it ensures `peek_guard` of the words it leaves |
+| `binary_heap.rs:333`, `:343` (the `set_len` blocks of `Drop` and `pop`) | `heap_peek_restore_guard` | the same |
+| `binary_heap/iter.rs:33` (`remaining`) | `heap_drain_remaining_guard` | the Vec invariant, the pairing and `heap_drain_guard(len,cap,span)`: `len==0 && span.wf() && span.back<=cap` |
+| `iter.rs:46`, `:58`, `:75` (`next`, `next_back`, `Drop`) | `heap_drain_next_guard`, `heap_drain_next_back_guard`, `heap_drain_drop_guard` | the same over `*old(span)`; each ensures it of the final span |
+| `binary_heap/core.rs:176`, `:182` (`core::set_len`) | `heap_set_len_caller` (`requires new_len<=cap`) | discharged by its callers only: the pinned call table of `set_len(` (PeekMut `deref_mut`, `Drop`, `pop`; `pop_nonempty`; `Drain::new`), each inside the rows of an accepted maintained caller or the requires-free one below; reported with the guard basis, as `copy_ring` |
+| `binary_heap/iter.rs:27` (`Drain::new`) | `heap_drain_set_len_zero` (no `requires`) | `no-premise` (precedent `empty_owner`) |
+
+The constructor entries `heap_peek_entry` and `heap_drain_entry` have no rows
+and ensure the guard predicates. `heap_pop_caller` now also models the
+`set_len(data, last)` of `pop_nonempty`. `local_acceptance.check_heap_guard`
+requires: the pinned guard predicate; the constructor entry ensures it and
+every word-changing guard caller ensures it again; the writer set of the guard
+words in the hash-pinned product file (counts of literals, stores, borrows and
+method calls of `original_len`, `heap` and `span`); and the Kani proof below.
+
+**Kani proofs of the product guards** (`T = ()`, `Unmetered`, `LengthLimit`
+of every word and `Unlimited`; group `heap-closure`). Fixtures assume only the
+pair invariant over a `closure_heap` heap.
+
+| Harness | Asserts |
+| --- | --- |
+| `proofs::peek_guard::peek_constructor_establishes_the_invariant` | `peek_mut` gives a guard under the invariant, or `None` iff empty |
+| `proofs::peek_guard::peek_steps_preserve_the_invariant` | `deref` changes nothing; `deref_mut` hides the tail once; the invariant and capacity hold |
+| `proofs::peek_guard::peek_end_restores_the_owner_invariant` (`unwind(70)`) | `Drop` restores the hidden length, `pop` restores it less one; the Vec invariant |
+| `iter::drain_guard_proofs::drain_constructor_establishes_the_invariant` | `drain` gives span `0..len` over an emptied heap |
+| `iter::drain_guard_proofs::drain_steps_preserve_the_invariant` | `next`/`next_back` move the matching end; `remaining` reads inside the capacity; the invariant |
+| `iter::drain_guard_proofs::drain_drop_restores_the_owner_invariant` | `Drop` leaves the heap empty under the Vec invariant |
+
+`PeekMut` needed no product edit (its fields are visible from
+`binary_heap::proofs`). The heap `Drain` needed a `cfg(kani)`-only module
+inside `src/collections/binary_heap/iter.rs`; the whole product edit is four
+lines at the end of that file:
+
+```
+// Kani harnesses of the heap Drain guard invariant (issue #16, group B).
+#[cfg(kani)]
+#[path = "drain_guard_proofs.rs"]
+mod drain_guard_proofs;
+```
+
+In `cfg(kani)` proof files: `binary_heap/proofs.rs` (`mod closure` is
+`pub(in crate::collections::binary_heap)`, new `mod peek_guard`) and
+`closure_proofs.rs` (`closure_heap`, `closure_exit` likewise).
+
+**Machine code (rule F check).** The five benchmark executables (`deque`,
+`jzap-throughput-analysis`, `string`, `binary_heap`, `scratch_slice`), release,
+`RUSTFLAGS="-C symbol-mangling-version=v0"`, from `git archive 16fca60` (before)
+in `/home/user/cgA/w` and from the edited tree (`7e049d8`) in `/home/user/cgB/w`:
+691, 834, 706, 645 and 573 function bodies, 0 different and none in one build
+only (`tools/perf-audit/codegen_diff.py`). Then the edited sources were put in
+`/home/user/cgA/w`, `cargo clean`, rebuilt: all five files byte-identical to
+the `16fca60` build.
+
+**Controls.** Product defects (`verify_source.CONTROLS`, each a counterexample
+of the named harness; `FOUNDATION_CONTROLS` 199 to 205):
+`guard-heap-peek-construct` (`peek_mut` stores `Some(len)`),
+`guard-heap-peek-hidden-length` (`deref_mut` hides behind 2),
+`guard-heap-peek-restore-length` (`Drop` restores `len - 1`),
+`guard-heap-drain-span` (`Drain::new` spans `capacity + 1`),
+`guard-heap-drain-next-from-back`, `guard-heap-drain-drop-length` (`Drop`
+sets the length back). Solver controls: 9 new in `verify_binary_heap.py` (a
+restore or pop with a length above the capacity, a weaker `peek_guard` or
+`heap_drain_guard`, an entry without its guard, `deref_mut` hiding behind 2, a
+drain constructor spanning the limit, a drop reading a whole capacity) and 3
+in `verify_scratch_slice.py` (a nonzero empty length, a rollback that keeps
+`original`, the byte cast without the slice premise); the two existing `pop`
+controls were moved to the new text. Script controls:
+`test_group_b_rows_refuse_each_unsound_case`.

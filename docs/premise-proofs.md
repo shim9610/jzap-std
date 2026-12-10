@@ -15003,3 +15003,12 @@ Unverified draft; the coordinator reruns every check.
   `try_append` pin and phase correspondence (21 unit tests fail). Re-pinning
   them is outside the instruction, so the change was not kept and no machine
   code check was run for it.
+
+#### Owner decision: the three non-product-build budget rows stay stated (2026-12-10)
+
+The owner chose to leave stated the three group C rows whose bodies exist only
+outside product builds: the `Debug` bodies of `LedgerAtomic`
+(`ledger_atomic.rs:181`) and `LedgerCell` (`ledger_cell.rs:128`), compiled
+only under `cfg(verus_keep_ghost)`, and `ConcurrentMemoryBudget::new`
+(`concurrent.rs:33`), compiled only under `cfg(jzap_loom)`. The question 4
+precedent is not widened to bodies outside product builds.

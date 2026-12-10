@@ -14775,7 +14775,6 @@ Rules for every group:
 - Report the rows that would move, by contract and basis, before any row is
   counted. The coordinator reruns every check.
 
-<<<<<<< HEAD
 #### Group C (budget), step 1: applied by precedent (2026-12-10)
 
 The Rc/Arc session reported step 1 for the 25 budget rows (no code, no
@@ -14806,7 +14805,7 @@ checks run). Under the precedent rule of 2026-12-08 the coordinator applies:
 - **Stay, as reported**: 11 rows (8 Arc rows by question 3 of unit 6;
   `OwnedBudget::try_new`, `OwnedBudget::reserve` and `OwnedBudget::try_clone`,
   each needing a wider scope or a new rebinding).
-=======
+
 ## Group B of the unassigned rows: step 1 survey (2026-12-10)
 
 Authority: "Owner decision: start the unassigned rows (2026-12-10)" (commit
@@ -14871,7 +14870,6 @@ confirm; the `PeekMut` rows also need the step 2 proof before they count.
    `src/collections/binary_heap/iter.rs`, under the same conditions as the
    deque one (machine code identical, no visibility change outside
    `cfg(kani)`)? (4 rows.)
->>>>>>> 180c525f7d25a3d4f7798e24fee01b81d180444c
 
 #### Group B (String, BinaryHeap, Scratch, compaction), step 1: applied by precedent (2026-12-10)
 

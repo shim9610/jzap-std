@@ -14966,3 +14966,40 @@ above). Under the precedent rule of 2026-12-08 the coordinator applies:
 
 None of these rows is counted until the session's step 2 checks and controls
 pass and the coordinator reruns them.
+
+#### Group C (budget), step 1: implementation status (Rc/Arc session, 2026-12-10)
+
+Unverified draft; the coordinator reruns every check.
+
+- **Question 4 precedent, 9 rows, implemented.** Five maintained functions
+  without a `requires` in `tools/memory-proof/shared.verus.rs`:
+  `budget_same_domain_caller` (1 row), `budget_is_metered_caller` (1),
+  `budget_field_caller` (4: `MemoryBudget::limit`,
+  `ConcurrentMemoryBudget::limit`, `ConcurrentReservation::bytes`,
+  `ConcurrentCharge::bytes`), `budget_copy_clone_caller` (1:
+  `ConcurrentBudget::try_clone`) and `budget_retain_caller` (2: the two
+  `retain` bodies; the charge left in the ledger is not claimed). The rows are
+  routed by `shared_bindings.BUDGET_KERNELS`; the bodies were already pinned by
+  `shared_bindings.PHASES`. `premise_status.check_budget_kernels` (called from
+  `check_trusted`, like `check_total_kernels`) refuses a `requires` on the five
+  contracts and a row outside its named body. Controls in
+  `scripts/test_verify.py` (`test_group_c_budget_kernels_hold_for_every_word`):
+  an added `requires`, four moved rows (other function, file, impl, kind), and
+  a changed `ConcurrentReservation::bytes` body refused by the `PHASES` pin.
+  No product file changed.
+- **`Accounting::release` precedent, 2 rows, not applied; the rows stay
+  stated.** A `cfg_attr`-only spec for `Accounting::reserve`
+  (`requires self.reservable(old(g)@, old(token)@)`) and
+  `AccountingReservation::commit`
+  (`requires self.committable(old(g)@, token@, old(charge_token)@)`), with
+  `verus_verify` on `AccountingReservation` and `AccountingCharge`, verified
+  in the `local-budget` target (351 obligations, 0 errors). It needs
+  cfg-only ghost arguments at the 16 product call sites of the two functions
+  (`src/storage.rs`, `src/deque.rs`, `src/boxed/owned.rs`,
+  `src/boxed/slice.rs`, `src/vec/ownership.rs`,
+  `src/collections/btree_map/bulk.rs`). Those texts are pinned by other units:
+  the deque review table and `deque_raw_parts_caller` body pin, the charge
+  closure's `try_from_std_in`/`try_from_std_vec_in` pins, and the B-tree
+  `try_append` pin and phase correspondence (21 unit tests fail). Re-pinning
+  them is outside the instruction, so the change was not kept and no machine
+  code check was run for it.

@@ -230,6 +230,50 @@ class ReplayTests(unittest.TestCase):
         self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.DEFAULT_HARNESSES)+len(handle_closure.HARNESSES))",
                       (ROOT / 'scripts/verify_shared.py').read_text())
 
+    def test_group_c_budget_kernels_hold_for_every_word(self):
+        # Issue #16 group C: question 4 of unit 6 applied by precedent to 9 budget bodies (2026-12-10).
+        import shutil
+        import premise_status as ps
+        import shared_bindings as sb
+        bindings = sb.check()
+        rows = [(b['site'], b['contract']) for b in bindings]
+        count = lambda name: sum(c == name for _, c in rows)
+        self.assertEqual({n: count(n) for n in ps.BUDGET_KERNEL_CONTRACTS},
+                         {'budget_same_domain_caller': 1, 'budget_is_metered_caller': 1, 'budget_field_caller': 4,
+                          'budget_copy_clone_caller': 1, 'budget_retain_caller': 2})
+        self.assertEqual(ps.check_budget_kernels(ROOT, rows), ps.BUDGET_KERNEL_CONTRACTS)
+        for name in ps.BUDGET_KERNEL_CONTRACTS:
+            self.assertEqual(ps.disposition(name, {name}), ps.PROVED)
+            self.assertEqual(ps.disposition(name, set()), ps.UNPROVED)
+        # Control: a row outside the named body.
+        kernel = next(s for s, c in rows if c == 'budget_field_caller')
+        for moved in (dict(kernel, function='used'), dict(kernel, file='src/budget/owned.rs'),
+                      dict(kernel, context='OwnedBudget'), dict(kernel, kind='unsafe_block')):
+            with self.assertRaisesRegex(AssertionError, 'budget kernel row outside its body'):
+                ps.check_budget_kernels(ROOT, [(moved, 'budget_field_caller')])
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
+            text = model.read_text()
+            # Control: a requires added to a contract.
+            head = 'fn budget_retain_caller(used:usize)->(out:usize)\n'
+            self.assertEqual(text.count(head), 1)
+            model.write_text(text.replace(head, head + '    requires used<=1,\n'))
+            with self.assertRaisesRegex(AssertionError, 'budget kernel contract with a requires'):
+                ps.check_budget_kernels(tmp)
+            model.write_text(text)
+            ps.check_budget_kernels(tmp)
+        # Control: a changed product body is refused by the PHASES pin.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            source = Path(tmp) / 'src/budget/concurrent.rs'
+            original = source.read_text()
+            old = '    pub fn bytes(&self) -> usize {\n        self.bytes\n    }\n'
+            self.assertEqual(original.count(old), 2)
+            source.write_text(original.replace(old, '    pub fn bytes(&self) -> usize {\n        self.bytes - 1\n    }\n', 1))
+            with self.assertRaisesRegex(AssertionError, 'shared phase/actual-argument binding changed'):
+                sb.check(Path(tmp))
+
     def test_unit6_rows_applied_by_precedent_keep_their_pins(self):
         # Issue #16, unit 6: the owner's precedent rule of 2026-12-08 applied to questions 4 to 7.
         import shutil

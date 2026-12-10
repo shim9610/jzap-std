@@ -15099,3 +15099,29 @@ eight rows are `trust-boundary`, `public-unsafe-caller` 3 and
 `:120`, `:126`, `clone.rs:225`, `:297`), `boxed_to_owner` 2
 (`capacity.rs:74`, `:75`), `transferred_credit` 1 (`clone.rs:244`), all
 stated. The other 46 rows of group A are unchanged.
+
+#### Owner decision: the compaction rows take the verified-caller discharge across two owners (2026-12-10)
+
+Rows `compaction.rs:190`, `:191` (`c_keep_live`) and `:203`
+(`c_remove_live`). The coordinator checked the callers on the tree: the only
+product calls of `keep_live` and `remove_live` are
+`src/vec/compaction_driver.rs:79, :81` (`compact_one`, direct-source) and
+`src/deque/edit.rs:260, :266` (`VecDeque::try_retain_mut`, whose maintained
+caller `deque_retain_caller` is accepted and body-pinned). The only other
+calls are in `src/compaction_proofs.rs`, compiled under `cfg(kani)` only.
+
+The owner chose option 2: the verified-caller discharge is widened, for these
+two functions only, to a function in the shared file `src/compaction.rs`
+whose callers belong to two owners, on these conditions:
+
+- every product call of `keep_live` and `remove_live` is one of the two
+  pinned call sites above, and each of them is verified against the
+  function's `requires`;
+- a scan refuses any other occurrence of the two names in `src/` outside
+  `cfg(kani)` items, tests and comments;
+- controls that must be refused: a new call in another product function; a
+  changed pinned call site; a caller whose basis is removed; the discharge
+  applied to another function of `src/compaction.rs`.
+
+No product change. The rows are not counted until the checks and controls
+pass and the coordinator reruns them.

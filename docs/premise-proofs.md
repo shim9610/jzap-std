@@ -14153,3 +14153,643 @@ without the controls, or a site outside the B-tree files, grants nothing.
 - `test_verify.py`: 129 tests, OK.
 - Quick profile on Rust 1.95.0: pass.
 - The full source certificate was not run in this step.
+
+#### Hash table, local-plus-model step 1: the iterator retire step (owner decision `be2bd7f`, 2026-12-09)
+
+**Where.** The harnesses are in `iter::scan_proofs::retire`
+(`src/collections/hash_map/scan_proofs.rs`). `scan_proofs` is already
+declared in `src/collections/hash_map/iter.rs` as a `#[cfg(kani)]` child
+module (the precedent of the deque `guard_proofs`, decision `711ab1c`), so no
+new declaration was needed. The nested module reads the private `table` and
+`scan` fields of `IntoIter` and `Drain`. No product file changes.
+
+**The table.** It has `2^k` buckets and uses the layout `RawTable::allocate`
+admits (`raw::checked_layout` and its offset), with no `EMPTY` fill:
+- one full slot `index` in group 0, written by the product `set_control`;
+- the other 15 bytes of group 0 are `EMPTY`;
+- every other control byte is arbitrary;
+- `len` is an arbitrary positive word.
+
+The pair `(u8, D)` needs drop, so the retire branch runs.
+
+**What is checked.**
+
+- `IntoIter::next` and `Drain::next`: `table.len` and `scan.remaining` drop
+  by one; the slot byte and its mirror become `EMPTY`; any other control byte
+  (a free index) is unchanged.
+- `IntoIter::fold` with `len == 1`: inside the callback, before the item is
+  used, the slot and its mirror are `EMPTY`. `table.len` cannot be observed:
+  `fold` consumes the iterator and drops it at its end.
+
+**Loop bounds.** Group 0 holds the visited slot, so `Scan::fill_group` exits
+after one pass. With the global unwind of 17 it was unrolled 17 times, each
+time with `group::vacant`'s 16-byte loop (Kani builds the portable loop):
+
+- `IntoIter::next` ran 30 min and ran out of memory at the 11 GiB cap;
+- a first rebuild of the table still ran out of memory at k < 8 and at k < 4;
+- the `fold` harness ran 20 min (4.67 M program steps) and ran out of memory.
+
+Fix: CBMC `--unwindset` bounds of 2 on each outer loop that needs one pass:
+`fill_group`; for `fold`, also `fold_indices`' two loops and `Clear::run`'s
+three loops (the table drop at the end; after the retire the group is all
+`EMPTY`). CBMC's unwinding assertions stay on, so a loop that needed a
+second pass would fail the check. The bounds are in
+`scripts/hash_slot_trial.py`. Passing several loops as one comma-joined
+`--unwindset` did not apply the bounds; one `--unwindset` per loop does.
+
+| Harness | k | Result | Time (incl. build) | Peak RSS | Cover k ≥ 40 |
+| --- | --- | --- | --- | --- | --- |
+| `retire_into_iter_next_changes_len_and_slot_together` | 2–46 | pass | 35.1 s | 1.5 GiB | satisfied |
+| `retire_drain_next_changes_len_and_slot_together` | 2–46 | pass | 38.8 s | 1.5 GiB | satisfied |
+| `retire_into_iter_fold_changes_len_and_slot_together` | 2–4 | pass | 145.2 s | 9.8 GiB | unsatisfiable (k ≤ 4) |
+
+Controls are applied in place to `iter.rs` and restored, with the file's
+SHA-256 checked after each. The loop IDs name this crate build, so a scratch
+copy at another path would not get the bounds. All three were detected:
+
+| Control | Defect | Result |
+| --- | --- | --- |
+| `into-iter-next-len-kept` | `IntoIter::next` keeps `len` (line 221) | detected |
+| `drain-next-byte-kept` | `Drain::next` keeps the slot byte (line 382) | detected |
+| `into-iter-fold-byte-kept` | `IntoIter::fold` keeps the slot byte (line 234) | detected |
+
+Not covered: `Drain::fold` (it has the same two statements as
+`IntoIter::fold`); `fold` for k > 4 and `table.len` in `fold`; tables of
+`2^47` or more buckets.
+
+**Rule F (2).** The baseline is this tree with `proofs.rs` and
+`scan_proofs.rs` taken back to `24cfbb4`, isolating this unit's `cfg(kani)`
+changes. Both trees were built in the same directory with
+`RUSTFLAGS="-C symbol-mangling-version=v0"`, toolchain 1.95.0, and `cargo
+build --release --locked --offline --features hash-map,hash-set` of
+`tools/throughput-analysis` (15 executables). `cmp`: all 15 are
+byte-identical, including `hash_map` and `hash_set`, which contain `HashMap`
+code (160 and 139 `jzap::collections::hash_map` symbols). `codegen_diff.py`
+on those two: 800 and 835 bodies, 0 different. The offline build needed the
+locked optional dependency `brie-tree` in the local cache (`cargo fetch
+--locked`).
+
+#### Hash table, local-plus-model step 2: the Verus loop model (2026-12-09)
+
+`tools/direct-verus/hash-table-model.rs` is a standalone Verus crate, checked
+with `--no-cheating`. The runner `scripts/hash_local.py` checks that the code
+(comments stripped) has no `assume`, `admit`, `external_body`, external
+specification or `#[verifier::external...]`, and then runs Verus. No product
+file changes.
+
+**State and invariant.** The control array is `c: Seq<u8>` of
+`buckets + 16` bytes, with `buckets` a power of two (bit form) from 4 up to
+`usize::MAX / 2`. The invariant `layout` says:
+
+- every byte is full, `EMPTY` or `DELETED`;
+- each slot's mirror equals the slot;
+- a small table's bytes from `buckets` to 16 are `EMPTY` padding.
+
+The invariant `counted` says `len` is the number of full slots and
+`growth = capacity_for(mask) − len − tombstones`. `empty_table_exists`
+shows that a table of all `EMPTY` bytes satisfies `layout` and `counted`, so
+the invariant is not vacuous.
+
+**One-slot update.** `set_slot` writes a slot and its mirror:
+
+- `set_slot_counts`: the counts change by the class of the old and the new
+  byte;
+- `insert_keeps_table`, `erase_keeps_table` and `retire_keeps_len`: the deltas
+  that the trial and step 1 Kani harnesses check on the product writers.
+
+**Loop functions.** Each follows the product's control flow. Callback
+results (`equal`, `hash`, predicates, an unwind) come from arbitrary oracle
+sequences.
+
+| Model function | Product | Proved, at every size |
+| --- | --- | --- |
+| `read_group`, `read_vacant`, `first`, `clear` | `group::matching` / `vacant` / `any_empty` / `first_vacant`, `first`, `clear_first` (portable form) | lanes exactly the bytes of the class; lowest lane; one lane cleared |
+| `fill_group`, `take_cached`, `scan_next`, `fold_indices` | `Scan` | each full slot visited once, increasing; `remaining` exact; the `remaining = 0; return false` branch unreachable when `remaining > 0` |
+| `set_control`, `clear_run` | `set_control`, `Clear::run` (both `pending` values) | without `pending`: every full slot retired once, then all bytes `EMPTY`, `len = 0`, `growth = capacity`. With `pending`: every `DELETED` slot retired, valid table. Any group-aligned start: covers a run resumed after an unwind |
+| `find`, `find_insert`, `vacant` (with `wrap_lane`, `probe_next`, `groups`) | the probe loops | a returned slot is below the buckets and holds the tag (occupied) or a vacant byte. Termination is by the group count or the stride bound. The `first_vacant` fallback is reachable only in tables of 4 or 8 buckets |
+| `try_retain`, `extract_if_next`, `retire_next`, `retire_fold` (with `write_keeps_frontier`) | `HashMap::try_retain`, `ExtractIf::try_next`, `IntoIter`/`Drain` `next` and `fold` | erasing or retiring the visited slot keeps the scan frontier and the table; every pair visited once |
+| `try_clone`, `try_clone_copy`, `try_clone_in`, `insert_one` | `HashMap::try_clone`, `RawTable::try_clone_copy`, `HashMap::try_clone_in` (scan, then the raw insert step) | the copy is a valid table with the source counts; `try_clone_in` visits `len` pairs and keeps the result valid |
+| `resize` | `HashMap::resize` | every pair placed by `vacant` in a fresh table; the result holds `len` pairs with `growth = capacity − len`, or an error |
+| `rehash` | `RawTable::rehash` | `len` = full + pending throughout; the swap loop terminates (pending count drops); the end has no tombstones and `growth = capacity − len`; the `vacant` failure and an unwinding `hash` exit through `clear_run` with `pending` |
+
+`insert_one` returns "not placed" where the product's `try_insert` would
+first grow the table; the growth itself is `resize`.
+
+Result: 122 verified, 0 errors in 4 s.
+
+**Model controls** (`hash_local.py --controls`). Ten weakenings, each refused
+by Verus with a verification error and no compile error:
+
+- `mirror-one-past`;
+- `erase-growth-on-tombstone` and `insert-growth-kept`;
+- `scan-half-group` and `clear-len-kept`;
+- `probe-index-unmasked` and `vacant-without-byte-check`;
+- `rehash-move-on-tombstone`;
+- `layout-without-padding`;
+- `retain-growth-on-tombstone`.
+
+Found while building the model:
+- My first `layout` constrained bytes past the end of a small table's array.
+  It was corrected before any result was recorded.
+- `usize::MAX` is not fixed in Verus, so the size bound is
+  `buckets <= usize::MAX / 2` rather than a 64-bit constant.
+
+#### Hash table, local-plus-model step 3: the pinned projection (2026-12-09)
+
+`scripts/hash_local.py`, `PROJECTION` and `PINS`. There are 34 product
+bodies, each located by a unique anchor (its `impl` header or its own
+signature) followed by the first function with the given signature. Each body
+is pinned whole: comments and whitespace removed, then hashed with SHA-256.
+Each row is listed with its model function(s) in
+`tools/direct-verus/hash-table-model.rs`:
+
+- `raw.rs`: `set_control`, `groups`, `find`, `find_insert`, `vacant`,
+  `insert_at`, `erase`, `clear`, `rehash`, `try_clone_copy`, `Clear::run`;
+- `geometry.rs`: `mirror`, `probe_next`;
+- `group.rs`: `matching`, `vacant`, `any_empty`, `first_vacant`,
+  `Vacancy::load`, `first`, `clear_first`;
+- `iter.rs`: `Scan::new`, `fill_group`, `take_cached`, `next`,
+  `fold_indices`; `IntoIter` and `Drain` `next` and `fold`;
+  `ExtractIf::try_next`;
+- `hash_map.rs`: `try_retain`, `resize`, `try_clone`, `try_clone_in`.
+
+`check_projection` refuses three things:
+
+- a changed body;
+- a row naming a model function that does not exist;
+- a model loop function (`MODEL_LOOPS`) that no pinned body maps to.
+
+This is a reviewed projection: the match between a product body and its model
+function is checked by review of the pinned text, not by a solver. Under
+decision 1 of the fourth set of 2026-11-30, rows that rely on it block
+completion unless the owner decides otherwise. The group functions are
+modelled in their portable form, which Kani builds. The x86-64 SSE2 and
+AArch64 NEON forms are the same functions, related to the portable form by
+the existing Kani group harness and the NEON trust items.
+
+Text controls (`--controls`), all refused:
+
+| Control | Change | Refused because |
+| --- | --- | --- |
+| `scan-half-group` | `Scan::fill_group` steps by 8 | pinned product body changed |
+| `find-insert-stride-bound` | `find_insert` stride bound `mask + 16` | pinned product body changed |
+| `clear-run-len-kept` | `Clear::run` keeps `len` in the group loop | pinned product body changed |
+| `model-function-renamed` | `fill_group` renamed in the model | projection names a missing model function |
+
+#### Hash table, local-plus-model step 4: I3 at every writer of `ctrl` (2026-12-09)
+
+**Solver part.** These are in `tools/memory-proof/hash-map.verus.rs`,
+composed with the product crate, and run by `verify_hash_map.py`:
+
+- `hash_allocate_pairing_caller` calls the product
+  `geometry::checked_sizes`. It proves that a table built as `allocate` and
+  `try_clone_copy` build it is a live `paired_table`, and so a `hash_table`
+  (through `paired_table_valid`). "Built" means: `ctrl = start + offset`, on
+  an allocation of the admitted layout (`table_allocation`, the allocator
+  item); `buckets + 16` control bytes; `buckets` slots ending at `ctrl`. The
+  pair-layout facts (power-of-two alignment dividing the size) are compiler
+  facts, as in `paired_storage`.
+- `hash_empty_pairing`: the `empty` literal's `ctrl`
+  (`NonNull::<u8>::dangling()`, address 1, core semantics) is the empty case
+  of `paired_table`.
+
+The composed hash model gives 496 verified, 0 errors. Solver controls
+(`SOLVER_CONTROLS`), both refused with one error:
+
+- `writer_ctrl_past_offset`: the built `ctrl` is one group past `offset`;
+- `writer_without_allocator_item`: the allocator item is dropped.
+
+**Scanner part** (`scripts/hash_local.py`, `check_writers`). It reads the
+product text of the hash files with `cfg(test)` items and the `cfg(kani)`
+proof files removed, and checks three things:
+
+- no field assignment to `ctrl` or `mask`;
+- exactly three `RawTable` literals, those of the pinned bodies of `empty`,
+  `allocate` and `try_clone_copy` (`WRITER_PINS`), each naming its model
+  function;
+- the set of whole-table value moves equals the pinned `WRITER_MOVES`. The
+  moves are the `table:` and `.table =` sources (`RawTable::empty()`,
+  `RawTable::allocate(...)`, `try_clone_copy`), `mem::replace` with
+  `RawTable::empty()` (map drop, `into_iter`, `Drain::new`), `mem::swap` in
+  `resize` and in `Restore`, and the `Clear` guard's borrows. A move carries
+  a whole `RawTable` value with its own pairing.
+
+Text controls, all refused for the intended reason:
+
+| Control | Change | Refused because |
+| --- | --- | --- |
+| `ctrl-field-write` | `self.table.ctrl = NonNull::dangling()` in the unpinned `try_shrink_to` | field writer of `ctrl` or `mask` |
+| `allocate-offset-changed` | `allocate` places `ctrl` at `offset + 16` | pinned writer body changed |
+| `extra-table-move` | a `mem::replace` of the table in `try_shrink_to` | whole-table moves changed |
+
+Trusted, as in rule B: the allocator item (a live allocation of the
+requested layout is nonnull, aligned and within the address space), the pair
+layout compiler facts, and the dangling address of `NonNull<u8>`.
+
+#### Hash table, local-plus-model step 5: draft basis text and controls (2026-12-09)
+
+A draft for the owner. No basis is granted, no row moves, and nothing is
+wired into `premise_status.py` or the certificate.
+
+**Draft name.** `model-projection@kani-k46`. It follows the B-tree bases
+`model-projection@sampled-kani` and `local-induction@projection` and says
+what a row relies on:
+
+- actual-Rust Kani on the product's single-slot writers and iterator retire
+  step, with the bucket exponent free up to k ≤ 46;
+- the Verus model of the control array and the table loops at every size;
+- the reviewed projection that pins the product loop bodies to the model.
+
+**Draft rule text.** A hash-table row takes the basis only while all of the
+following hold:
+
+1. **Kani (step 1 and the trial).** The single-slot writers (`set_control`,
+   `insert_at`, `erase`) and the iterator retire step (`IntoIter` and `Drain`
+   `next`, `IntoIter::fold`) pass their harnesses. Each harness checks that
+   `len`, `growth` and the slot byte change together and that no other byte
+   changes. The free exponent goes up to k ≤ 46 (`fold` k ≤ 4). The harnesses
+   use the pinned CBMC loop bounds with unwinding assertions on.
+2. **Model (step 2).** `tools/direct-verus/hash-table-model.rs` verifies
+   with `--no-cheating`, with no `assume`, `admit` or `external_body` in its
+   code. Its one-slot lemmas state the same deltas as the Kani harnesses.
+3. **Projection (step 3).** Every product loop body in `PROJECTION` has its
+   pinned hash, every listed model function exists, and every model loop
+   function is mapped.
+4. **Storage pairing (step 4).** `paired_table` and `paired_table_valid`
+   verify in the composed hash model. The writers of `ctrl` are exactly the
+   pinned literals and moves, and their pairing callers verify.
+5. **Controls.** Every control below is detected or refused.
+
+**Label printed with every row.** "relies on a reviewed projection; Kani
+covers tables of at most 2^46 buckets, not 2^47 or more; model at every size".
+Under decision 1 of the fourth set of 2026-11-30, these rows block completion
+unless the owner decides otherwise. Whether they get a temporary exception
+like the B-tree bases is the owner's question when the work is confirmed.
+
+**Trusted** (each item of the fixed list):
+
+- the allocator item and the pair-layout compiler facts (rule B and I3);
+- the dangling address of `NonNull<u8>` (core semantics);
+- the SIMD forms of the group functions, related to the portable form by the
+  Kani group harness and the NEON trust items;
+- the review of the projection.
+
+**Controls**, in the manner of the B-tree bases:
+
+| Kind | Where | Count | Result |
+| --- | --- | ---: | --- |
+| product mutations detected by Kani | `hash_slot_trial.py --controls`: 5 trial (`raw.rs` writers) and 3 retire (`iter.rs`, in place and restored) | 8 | all detected |
+| model weakenings refused by Verus | `hash_local.py --controls`: 10 on the loop model; `verify_hash_map.py --mutations`: 3 `paired_table` and 2 writer-pairing | 15 | all refused |
+| text defects refused by the checker | `hash_local.py --controls`: 3 pinned loop bodies, 1 model rename, 1 `ctrl` field write, 1 writer body, 1 table move | 7 | all refused |
+
+**Not done:**
+
+- the mapping of the hash rows (the 104 stated rows of this unit) to the
+  model functions they rely on;
+- any certificate wiring;
+- the owner's confirmation of the name, the text and the blocking question.
+
+Final checks for steps 1–5 (run one at a time, `RUSTUP_TOOLCHAIN=1.95.0`;
+the only product-file changes are in the `cfg(kani)` files `proofs.rs` and
+`scan_proofs.rs`):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/hash_local.py --verus --controls` | model 122 verified, 0 errors; 10/10 model controls; 7/7 text controls; 34 pinned bodies; writers: 3 literals, 11 moves | 47 s |
+| `python3 scripts/hash_slot_trial.py --controls` | 6/6 harnesses pass (peak RSS 0.6 GiB, 1.5 GiB, 9.7 GiB for `fold`); 8/8 product controls detected; `src` restored | 624 s |
+| `python3 scripts/verify_hash_map.py --kani --mutations` | pass, `complete=True`; Kani 7/7; 63 controls detected | 1513 s |
+| `python3 -m unittest test_verify` | 125 OK | 391 s |
+| `bash scripts/verify.sh` (quick) | PASS | 437 s |
+| rule F (2), step 1 | 15 executables byte-identical, `hash_map` and `hash_set` included | — |
+
+Not run: `scripts/source_certificate.py` (nothing is wired), Miri, the link
+profiles, the Kani trial under `--object-bits 12`.
+
+#### Coordinator verification of the hash local-plus-model merge (claude/i16-hash `710d2f0`, merged as `48de302`)
+
+Runs on the merged tree, one at a time.
+
+| Check | Result |
+| --- | --- |
+| rule F machine-code identity, base `8208094` against the merged tree, release, v0 mangling, `--features hash-map,hash-set`; executables `hash_map`, `hash_set`, `deque`, `string` | all four byte-identical. `codegen_diff`: 800/835/691/706 functions the same, 0 different. Under `src/`, only the `cfg(kani)` file `scan_proofs.rs` changed |
+| `scripts/hash_local.py --verus --controls` | exit 0. Model weakenings detected, and the text and scanner controls refused, each with its named reason |
+| `scripts/hash_slot_trial.py --controls` | 6 of 6 harnesses pass, 8 of 8 product controls detected. `set_control`, `insert_at` and `erase` in 23 s to 50 s. `IntoIter::next` and `Drain::next` in 38 s, 1.5 GiB each. `IntoIter::fold` in 122 s, 9.7 GiB, close to the 11 GiB cap |
+| `scripts/verify_hash_map.py --kani --mutations` | `complete=True` |
+| `scripts/test_verify.py` | 128 tests OK |
+
+The coordinator checked the loop bounds. The trial passes `--unwindset <loop>:2`
+for each listed loop, with one flag per loop, and does not pass
+`--no-unwinding-checks`. Kani's unwinding assertions therefore stay on, and a
+reachable third pass of a bounded loop would fail the harness.
+
+Limits printed with the result:
+- `IntoIter::fold` is proved only for tables of at most 2^4 buckets. It checks
+  that the bytes are `EMPTY` before the callback, but not `len`, which cannot
+  be observed after `fold`.
+- `Drain::fold` is not covered.
+- The other single-slot harnesses cover `k <= 46`.
+- The 104 hash rows are not yet mapped to model functions. Nothing is wired
+  into the certificate, and no row has moved.
+
+#### Owner decision of 2026-12-09: the hash basis `model-projection@kani-k46`, closed as a follow-up and not as completion
+
+The owner was given the three parts of the hash evidence:
+
+1. actual-Rust Kani on the single-slot writers, for tables of at most `2^46`
+   buckets;
+2. a Verus model of the whole-table loops at every size;
+3. a reviewed projection from the model to the product loops.
+
+The owner was then asked whether these rows block completion, which decision
+1 of the fourth set of 2026-11-30 says they do, or take a temporary exception
+like the B-tree bases. The owner's answer, in the owner's words: "완료는 아님
+후속 과제로 하고 일단은 닫아" (not completion; make it a follow-up task, and
+close it for now).
+
+Recorded as follows. If the owner meant otherwise, this subsection is to be
+corrected.
+
+- **Basis.** The name is `model-projection@kani-k46`. It is reported under its
+  own name and count and is never merged into another basis. Each row is
+  printed with "relies on a reviewed projection; Kani covers tables of at most
+  2^46 buckets, not 2^47 or more; the model covers every size".
+- **Closed.** A row that the hash row checker grants leaves
+  `premise-stated-not-proved` and takes this basis.
+- **Not completion.** These rows still block completion, under decision 1 of
+  the fourth set, which is unchanged. Unlike the B-tree bases, they get no
+  non-blocking exception. The certificate lists them in a separate
+  "follow-up" group: the reviewed projection is to be replaced by a proof.
+  The count of this group is never added to a proved or completed count.
+- **Limits.** A row that relies on `IntoIter::fold` for tables of more than
+  `2^4` buckets, or on `Drain::fold`, does not take the basis. It stays stated
+  until those are covered.
+- **Rows.** A row moves only through the hash row checker, with its controls
+  detected and with the coordinator's verification.
+
+#### Wiring of `model-projection@kani-k46` (after owner decision `d2be10c`), unverified draft
+
+- `scripts/hash_rowcheck.py` uses the label of `d2be10c` word for word. A row
+  in `IntoIter::fold` or `Drain::fold` of `src/collections/hash_map/iter.rs`
+  stays stated (`LIMITED`), and the control `fold-limit-dropped` checks that the
+  limit is applied. `run` gives one token per granted row (contract, file,
+  owner, function), only when all six row-checker controls are detected.
+- `scripts/premise_status.py`: `HASH_FOLLOWUP` is a disposition, not a named
+  basis. `FOLLOW_UP = (HASH_FOLLOWUP,)` and
+  `BLOCKING = FOLLOW_UP + (premise-stated-not-proved, unproved)`.
+  `disposition` grants the basis only to a row whose token is verified.
+- `scripts/source_certificate.py`: the `hash-map` stage also runs
+  `hash_local.py --verus --controls` and `hash_slot_trial.py --controls`. The
+  row checker reads those receipts from the same run. Follow-up rows are added
+  to `open_source`, so they block completion. They are listed in a separate
+  `follow_up` group with the label and are never counted as proved or
+  completed.
+- Test: `test_hash_followup_rows_block_completion`.
+- Current result on this source: 104 stated hash rows. 51 would take the basis,
+  in 23 (contract, function) groups. 53 stay. Compared with the earlier count of
+  53, the 4 fold rows of `hash_retire_caller` now stay under the limit, and 2
+  rows were added by the `Drain::fold` harness. No row counts until the
+  coordinator has verified it.
+
+#### Coordinator verification of the hash follow-up wiring (claude/i16-hash `998a5cb`, merged as `ef31a42`)
+
+Runs on the merged tree, one at a time.
+
+| Check | Result |
+| --- | --- |
+| rule F identity, base `02cc31c`, `--features hash-map,hash-set` (`hash_map`, `hash_set`, `deque`, `string`) | 800/835/691/706 functions the same, 0 different |
+| `scripts/hash_local.py --verus --controls` | exit 0 |
+| `scripts/hash_slot_trial.py --controls` | 7 of 7 harnesses pass, `Drain::fold` at `k <= 4` among them; 9 of 9 product controls detected |
+| `scripts/verify_hash_map.py --kani --mutations` | `complete=True` |
+| `scripts/hash_rowcheck.py --controls` | 104 stated hash rows: 51 granted, 53 stay; 6 of 6 controls detected (a failed Kani harness, a missed model control, an unpinned body, a missing model function, a failed I3 receipt, the fold limit dropped) |
+| `scripts/test_verify.py` | 129 tests OK |
+| recount on the same inputs as the certificate, with the hash row-checker tokens | `model-projection@kani-k46`: **51**; `premise-stated-not-proved`: 576 → **525** |
+
+The 51 rows are in the blocking follow-up group. They are not a proved or
+completed count; under the owner decision `d2be10c` they still block
+completion.
+
+The 53 rows that stay, by first reason:
+- 13 auto-trait rows (the hash types have no owner closure);
+- 4 fold rows (the owner's limit);
+- 3 `get_disjoint_mut` duplicate-index rows;
+- 3 `replace_key` rows;
+- 2 `buckets_for` rows;
+- the rest are rows in functions whose bodies are not yet pinned: the
+  `HashMap` lookups, the `Entry` methods, `Iter`/`IterMut`, and the
+  `RawTable` accessors and drops.
+
+Not run on the merged tree: the full `source_certificate.py`, Miri, the link
+profiles.
+
+#### Hash table, step 6: the callers of the accessors (coordinator request after `652578e`), unverified draft
+
+No product file changed. The changes are the model, the pins and the
+scanners. No new trust item was added.
+
+- **Model** (`tools/direct-verus/hash-table-model.rs`, `--no-cheating`, 157
+  verified). Each new function is the image of pinned product bodies, and its
+  `ensures` is the `requires` of the contract its rows are bound to:
+  - `lookup` (`HashMap::find` and its users): a found index is a full slot
+    below the buckets, with `len >= 1` and `len + growth <= mask`.
+  - `occupied` (`find_insert` as used by `try_insert` and `try_replace_key`).
+  - `iter_next` and `iter_fold` (`Iter`/`IterMut`, read only).
+  - `disjoint_check` (the duplicate loop of `try_get_disjoint_mut`).
+  - `buckets_for` (zero, or a power of two of at least four whose capacity
+    covers the request; the doubling loop models
+    `checked_next_power_of_two`).
+  - `reserve_one` (`try_reserve(1)` from a table with no credit). A rehash or
+    a resize leaves `growth >= 1`, and the early return of `resize` is not
+    taken. A bucket count above `usize::MAX / 2` is modelled as failure,
+    because `checked_sizes` refuses it (`hash_allocate_caller` ensures
+    `controls == buckets + 16 <= isize::MAX`).
+  - `prepare_insert_at` (meets `hash_insert_at_caller`) and
+    `insert_vacant_at` (the slot is full after).
+  - `allocated_shape` (a live allocated table has a live shape).
+  - The `resize` `ensures` also gained `growth == capacity_for - len`, which
+    its body already returned.
+- **Pins** (`scripts/hash_local.py`, `PROJECTION`): 39 more bodies, 73 in
+  all.
+  - `hash_map.rs`: `find`, `get`, `get_key_value`, `get_mut`, `remove_entry`,
+    `try_get_disjoint_mut`, `get_disjoint_unchecked_mut`, `try_replace_key`,
+    `try_reserve`, `try_shrink_to`, `try_with_capacity_and_hasher_in`,
+    `prepare_insert(_at)`, `insert_vacant(_at)`, `try_insert`, `entry`, and
+    `Drop for HashMap`.
+  - The `OccupiedEntry` methods, plus `VacantEntry::try_insert_entry` and
+    `initialize`.
+  - `Iter`/`IterMut` `next`/`fold`, and `Drop for IntoIter`.
+  - `buckets_for`, `allocation`, `slot`, `replace_key`, `control`, and the
+    drops of `Free`, `Owner` and `Storage`.
+- **Caller scanner** (`check_callers`). In the product text, with tests and
+  comments removed, every call of these lies inside a pinned body:
+  - the accessors `slot`, `control`, `erase`, `insert_at`, `replace_key`,
+    `allocation`;
+  - `RawTable::allocate`, `resize`, `prepare_insert(_at)`,
+    `insert_vacant(_at)`;
+  - the direct slot pointer `cast::<(K,V)>().sub(`;
+  - the literals `Free{`, `Owner{`, `Storage{`, `OccupiedEntry{`.
+
+  `OccupiedEntry::index` has no writer.
+- **Controls**:
+  - model controls (Verus error): `prepare-without-credit-check`,
+    `buckets-for-half-round`, `disjoint-skip-last`, `reserve-keeps-full-table`;
+  - text controls (refused): `slot-call-outside`, `get-without-find`,
+    `entry-index-written`, `model-lookup-renamed`;
+  - row-checker control: `caller-check-missing`.
+- **Existing controls moved**: the step-4 text controls `ctrl-field-write`
+  and `extra-table-move` now insert into `try_shrink_to_fit`, because
+  `try_shrink_to` is now pinned. They are still refused for their own reasons.
+- **Rows that stay**:
+  - the 13 auto-trait rows;
+  - the 4 fold rows (owner decision `d2be10c`);
+  - the 2 `get_disjoint_unchecked_mut` rows, whose distinct-slot premise is
+    the promise of the caller of a public unsafe fn. That is not covered here.
+- **Note on `replace_key`**: the rows take the memory facts only. The index
+  is a full slot, and the key field is the only thing written. That the new
+  key keeps the hash and equality class is the `HashSet` caller's `Eq`/`Hash`
+  contract, as before.
+
+Results of step 6. All runs are on this source, one job at a time. The
+container had restarted, so Verus `0.2026.11.02.8bf68ee` was reinstalled from
+its release archive, and Rust 1.95.0 was used.
+
+| Check | Result |
+| --- | --- |
+| `hash_local.py --verus --controls` | exit 0; 157 verified; 14 of 14 model controls and 11 of 11 text controls detected; caller check passes |
+| `hash_slot_trial.py --controls` | 7 of 7 harnesses pass, 9 of 9 controls detected |
+| `verify_hash_map.py --kani --mutations` | `complete=True` |
+| `hash_rowcheck.py --controls` | 104 stated hash rows: 85 would take the basis, 19 stay; 7 of 7 controls detected |
+| `test_verify.py` | 129 tests; the one failure (this unit's own test fixture lacked the `callers` key) was fixed and the test reruns OK |
+| `verify.sh` quick | PASS |
+
+#### Coordinator verification of Hash step 6 (merge `3e06164`, 2026-12-09)
+
+The coordinator merged `65792fb` into `3e06164` and reran each check on that
+tree, one job at a time. No product file changed in the merge. Kani 0.68,
+Verus `0.2026.11.02`, Rust 1.95.0. Not run: the full `source_certificate.py`,
+Miri, Loom and the link profiles.
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `hash_local.py --verus --controls` | exit 0; 157 verified, 0 errors; 14 of 14 model controls and 11 of 11 text controls detected; the receipt has the `callers` key (15 call groups) | 90 s |
+| `hash_slot_trial.py --controls` | exit 0; 7 of 7 harnesses pass; 9 of 9 controls detected | 827 s |
+| `verify_hash_map.py --kani --mutations` | exit 0; status `pass`, `complete=True`, source unchanged; Kani 7 of 7; 63 controls | 1450 s |
+| `hash_rowcheck.py --controls` | exit 0; 104 stated hash rows: 85 would take the basis, 19 stay (13 auto-trait, 4 fold per `d2be10c`, 2 `get_disjoint_unchecked_mut`); 7 of 7 controls detected | |
+| `test_verify.py` | 129 tests, OK | 373 s |
+| `verify.sh` quick | PASS | |
+
+Review notes:
+
+- The three `replace_key` rows bind the Kani contract
+  `hash_set_replace_preserves_slot_class_length_and_credit`, whose stated
+  premise is a FULL index supplied by the occupied search. The `occupied`
+  model function gives exactly that. The hash and equality class of the new
+  key is not claimed; it stays the `HashSet` caller's `Eq`/`Hash` contract.
+- The two `get_disjoint_unchecked_mut` rows stay. No trust item was added for
+  them.
+
+Recount on this tree: `model-projection@kani-k46` 51 → 85; stated
+525 → 491. The 34 newly granted rows are hash rows; the hash area now has 19
+stated rows. The basis keeps its status as a blocking follow-up group
+(`d2be10c`).
+
+#### Owner decision: a hash-only trust-row check for `get_disjoint_unchecked_mut` (2026-12-09)
+
+The coordinator's earlier task (bind the two rows "exactly as the precedents
+do") was wrong. The Hash session stopped before any change and reported that
+the existing mechanism refuses these rows. The coordinator confirmed both
+refusals on the tree:
+
+- `check_trusted_rows` refuses a trust-boundary row of a contract outside the
+  four credit contracts (`scripts/premise_status.py:1053`; approved list of
+  2026-12-02 above). Both rows bind `hash_physical_duplicates`.
+- `safety_docs` asserts that `TRUST_DOCS` equals the set of documents used by
+  the charge-closure trust sites (`scripts/charge_closure.py:1143`).
+
+Also, unlike the precedents, this body does more than store the caller's
+words: it calls `find` and builds references.
+
+The owner chose option 1 of three (1: a separate hash-only check; 2: relax
+the existing refusal; 3: leave the rows stated):
+
+- A separate check, used only for
+  `('src/collections/hash_map.rs', 'HashMap', 'get_disjoint_unchecked_mut')`.
+  The existing `TRUST_BOUNDARY_ROWS`, `check_trusted_rows`, `TRUST_DOCS` and
+  `safety_docs` keep their meaning and refusals unchanged.
+- The item is the existing fixed item `public-unsafe-caller`. No new trust
+  item.
+- The premise taken on trust is only the distinct-slot premise. The `# Safety`
+  section must state "Every found value must occupy a distinct physical
+  slot." The function must be a `pub unsafe fn` with its pinned body text.
+  The product text must contain no library call of the function.
+- Controls that must be refused: a library call of the function; a `# Safety`
+  section without the distinct-slot sentence; a changed body; the check
+  applied to any other function or row.
+- No product change.
+
+#### Hash-only trust-row check of `get_disjoint_unchecked_mut` (owner decision `5957efd`), unverified draft
+
+`scripts/hash_trust_row.py` implements option 1. It applies to one row key
+only: `('src/collections/hash_map.rs', 'HashMap',
+'get_disjoint_unchecked_mut')`, with contract `hash_physical_duplicates` and
+the fixed item `public-unsafe-caller`. `TRUST_BOUNDARY_ROWS`,
+`check_trusted_rows`, `TRUST_DOCS` and `safety_docs` are unchanged, and the
+test checks that the key is in neither table.
+
+`check` refuses unless all of these hold:
+- the `# Safety` section of the one `pub unsafe fn` states "Every found value
+  must occupy a distinct physical slot.";
+- the whole body (comments and whitespace removed) has its pinned SHA-256;
+- the identifier `get_disjoint_unchecked_mut` appears in `src/` only in its
+  single definition, whatever follows it (a call, or the function used as a
+  value). Test items and comments are removed; proof files are scanned too.
+  This was tightened after the coordinator's review of `d9c32cb`: a use of
+  the function as a value was not refused before.
+
+`run` returns the token only when `check` passes and every control is
+refused. `premise_status.disposition` calls `hash_trust_row` after
+`trust_row`, and the certificate adds the token and reports the run under
+`hash_trust_row`. In `hash_rowcheck.py` the rows stay out of
+`model-projection@kani-k46`.
+
+Controls, all refused:
+- a library call (in `try_shrink_to_fit`);
+- the function used as a value, with a turbofish
+  (`Self::get_disjoint_unchecked_mut::<K, 0>`) and without one (an
+  `unsafe fn` binding);
+- a `# Safety` section without the sentence;
+- a changed body (`slot(0)`);
+- the basis applied to another function, file or contract.
+
+Results: the 2 rows become `trust-boundary`, so 17 hash rows stay stated
+(13 auto-trait, 4 fold). `test_verify` 130 OK; `verify.sh` quick PASS. No
+product change. After the fix: 8 of 8 controls refused, `test_verify` 130 OK.
+
+#### Coordinator verification of the hash-only trust-row check (merge `b0d4b16`, 2026-12-09)
+
+The coordinator merged `d9c32cb` (as `4c40036`) and reviewed it. The check
+and its six controls reproduced, but the caller scan had a hole: it required
+a `(` after the name, so a library use of the function as a value was not
+refused. The coordinator inserted two such lines on a copy of `src/` and
+neither was refused:
+
+- `let _f = Self::get_disjoint_unchecked_mut::<K, 0>;`
+- `let _f: unsafe fn(&mut Self, [&K; 0]) -> _ = Self::get_disjoint_unchecked_mut;`
+
+The session fixed it in `b0d4b16`: any occurrence of the identifier in `src/`
+(tests and comments removed) other than the single definition is refused, and
+both lines are controls. The merge was a fast-forward to `b0d4b16`. No
+product file changed.
+
+Reruns on that tree, one job at a time:
+
+| Check | Result |
+| --- | --- |
+| `hash_trust_row.py` | exit 0; check passes; token given; 8 of 8 controls refused |
+| The coordinator's own extra probes (not in the control list): the name inside `core::ptr::addr_of!(…)` in `hash_map.rs`; a reference through the full path from `hash_set.rs` | both refused |
+| `test_verify.py` | 130 tests, OK |
+| `verify.sh` quick | PASS |
+
+Recount: `trust-boundary` 31 → 33 (the two `get_disjoint_unchecked_mut` rows
+under `public-unsafe-caller`); stated 491 → 489. The hash area has 17 stated
+rows: 13 auto-trait and 4 fold. Not run: the full `source_certificate.py`,
+Miri, Loom and the link profiles.

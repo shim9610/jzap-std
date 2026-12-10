@@ -24,6 +24,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target/verification/hash-trial'
 MODULE = 'collections::hash_map::proofs::slot_trial::'
+# Owner decision be2bd7f, step 1: the iterator retire step (harnesses in the
+# cfg(kani) module iter::scan_proofs::retire). Group 0 always holds the
+# visited slot, so `Scan::fill_group` exits after one pass; its loop is bounded
+# at 2 (CBMC unwinding assertions stay on, so a second pass would fail).
+RETIRE = 'collections::hash_map::iter::scan_proofs::retire::'
+FILL_GROUP_LOOP = '_RNvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB2_4Scan10fill_group.0'
+RETIRE_ARGS = ['-Z', 'unstable-options', '--cbmc-args', '--unwindset', FILL_GROUP_LOOP + ':2']
+RETIRE_HARNESSES = [
+    'retire_into_iter_next_changes_len_and_slot_together',
+    'retire_drain_next_changes_len_and_slot_together',
+    'retire_into_iter_fold_changes_len_and_slot_together',
+    'retire_drain_fold_changes_len_and_slot_together',
+]
+ITER = 'src/collections/hash_map/iter.rs'
+# (name, file, line, old line, new line, harness): applied in place (the loop
+# id above names this crate build) and restored, the file hash checked after.
+RETIRE_CONTROLS = [
+    ('into-iter-next-len-kept', ITER, 221, '                self.table.len = Checked::new(sub(self.table.len.get(), 1));',
+     '                let _ = 0;', RETIRE_HARNESSES[0]),
+    ('drain-next-byte-kept', ITER, 382, '                self.table.set_control(index, group::EMPTY);',
+     '                let _ = index;', RETIRE_HARNESSES[1]),
+    ('into-iter-fold-byte-kept', ITER, 234, '                    table.set_control(index, group::EMPTY);',
+     '                    let _ = index;', RETIRE_HARNESSES[2]),
+    ('drain-fold-byte-kept', ITER, 396, '                    table.set_control(index, group::EMPTY);',
+     '                    let _ = index;', RETIRE_HARNESSES[3]),
+]
 CAP_GIB = 11
 HARNESSES = [
     'trial_set_control_writes_the_byte_and_its_mirror_only',
@@ -56,10 +82,43 @@ CONTROLS = [
 ]
 
 
+# `fold` with `len == 1` and one group (k <= 4): the scan loops of
+# `fold_indices` and the three loops of `Clear::run` (the table drop at the
+# end: after the retire the group is all EMPTY) each need at most one pass.
+FOLD_LOOPS = [
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsb_B3_INtB3_8IntoIterhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1M_51retire_into_iter_fold_changes_len_and_slot_together0E0EB9_.0',
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsb_B3_INtB3_8IntoIterhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1M_51retire_into_iter_fold_changes_len_and_slot_together0E0EB9_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.0',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.2',
+]
+
+
+# The same loops of `Drain::fold` (its own monomorphizations).
+DRAIN_FOLD_LOOPS = [
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsq_B3_INtB3_5DrainhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1J_47retire_drain_fold_changes_len_and_slot_together0E0EB9_.0',
+    '_RINvMNtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map4iterNtB3_4Scan12fold_indicesmNCINvXsq_B3_INtB3_5DrainhNtNtNtB3_11scan_proofs6retire1DENtNtNtNtCs8xvirJzNMvV_4core4iter6traits8iterator8Iterator4foldmNCNvB1J_47retire_drain_fold_changes_len_and_slot_together0E0EB9_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.0',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.1',
+    '_RNvMs_NtNtNtCsfSrrNDWuhSc_4jzap11collections8hash_map3rawINtB4_5ClearhNtNtNtNtB6_4iter11scan_proofs6retire1DE3runBa_.2',
+]
+
+
+def full(harness):
+    if harness == RETIRE_HARNESSES[3]:
+        bounds = [a for x in [FILL_GROUP_LOOP] + DRAIN_FOLD_LOOPS for a in ('--unwindset', x + ':2')]
+        return RETIRE + harness, ['-Z', 'unstable-options', '--cbmc-args', *bounds]
+    if harness == RETIRE_HARNESSES[2]:
+        bounds = [a for x in [FILL_GROUP_LOOP] + FOLD_LOOPS for a in ('--unwindset', x + ':2')]
+        return RETIRE + harness, ['-Z', 'unstable-options', '--cbmc-args', *bounds]
+    return (RETIRE + harness, RETIRE_ARGS) if harness in RETIRE_HARNESSES else (MODULE + harness, [])
+
+
 def run(harness, root=ROOT, log=None):
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     start = time.monotonic()
-    cmd = ['cargo', 'kani', '--lib', '--exact', '--harness', MODULE + harness]
+    path, extra = full(harness)
+    cmd = ['cargo', 'kani', '--lib', '--exact', '--harness', path, *extra]
     # An address-space cap per job (CAP_GIB), so a solver that runs out of
     # memory fails by itself rather than taking the session down.
     def cap():
@@ -105,6 +164,24 @@ def control(name, file, old, new, harness):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def retire_control(name, file, line, old, new, harness):
+    import hashlib
+    path = ROOT / file
+    original = path.read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    lines = original.decode().split('\n')
+    assert lines[line - 1] == old, ('control line moved', name)
+    try:
+        lines[line - 1] = new
+        path.write_text('\n'.join(lines))
+        r = run(harness, ROOT, OUT / ('control-' + name + '.log'))
+    finally:
+        path.write_bytes(original)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, ('product file not restored', file)
+    return dict(control=name, harness=harness, detected=r['status'] == 'fail', result=r['status'],
+                seconds=r['seconds'], failed=r['failed'])
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--harness', action='append')
@@ -112,7 +189,7 @@ def main():
     a = p.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     results = []
-    for h in a.harness or HARNESSES:
+    for h in a.harness or HARNESSES + RETIRE_HARNESSES:
         r = run(h, log=OUT / (h + '.log'))
         results.append(r)
         print(json.dumps({k: v for k, v in r.items() if k != 'command'}), flush=True)
@@ -122,6 +199,12 @@ def main():
             if a.harness and c[4] not in a.harness:
                 continue
             r = control(*c)
+            controls.append(r)
+            print(json.dumps(r), flush=True)
+        for c in RETIRE_CONTROLS:
+            if a.harness and c[5] not in a.harness:
+                continue
+            r = retire_control(*c)
             controls.append(r)
             print(json.dumps(r), flush=True)
     (OUT / 'summary.json').write_text(json.dumps(dict(harnesses=results, controls=controls), indent=1) + '\n')

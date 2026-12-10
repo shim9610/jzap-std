@@ -771,6 +771,78 @@ class ReplayTests(unittest.TestCase):
         hash_site = dict(file='src/collections/hash_map.rs', line=51, kind='unsafe_impl', expression='unsafe impl<K: Send> Send for HashMap<K> {}')
         self.assertIsNone(atb.basis('c', hash_site, set().union(*(atb.needed(r) for r in atb.ROWS)), closure))
 
+    def test_hash_followup_rows_block_completion(self):
+        # Owner decision d2be10c: model-projection@kani-k46 is a follow-up basis. A granted row
+        # leaves premise-stated-not-proved, yet it blocks completion, is not a named basis and is
+        # never counted as proved; rows in IntoIter::fold or Drain::fold never take it.
+        import hash_map_bindings
+        import hash_rowcheck as hr
+        import premise_status as ps
+        from source_certificate import obligation_counts
+        self.assertIn(ps.HASH_FOLLOWUP, ps.DISPOSITIONS)
+        self.assertNotIn(ps.HASH_FOLLOWUP, ps.NAMED_BASES)
+        self.assertIn(ps.HASH_FOLLOWUP, ps.FOLLOW_UP)
+        self.assertIn(ps.HASH_FOLLOWUP, ps.BLOCKING)
+        self.assertEqual(hr.BASIS, ps.HASH_FOLLOWUP)
+        self.assertEqual(hr.LABEL, 'relies on a reviewed projection; Kani covers tables of at most 2^46 buckets, '
+                                   'not 2^47 or more; the model covers every size')
+        found = hash_map_bindings.check()
+        bindings = found[1] if isinstance(found, tuple) else found
+        probe = next(b for b in bindings if b['contract'] == 'hash_probe_caller')
+        contract, site = probe['contract'], probe['site']
+        self.assertEqual(ps.disposition(contract, {contract}, {}, site), ps.STATED_NOT_PROVED)
+        granted = ps.disposition(contract, {contract, hr.token(contract, site)}, {}, site)
+        self.assertEqual(granted, ps.HASH_FOLLOWUP)
+        # A token of another row or contract does not grant it.
+        self.assertEqual(ps.disposition(contract, {contract, hr.token('hash_scan_caller', site)}, {}, site), ps.STATED_NOT_PROVED)
+        # Counted as blocking: a certificate with only this row and proved rows is not complete.
+        counts = obligation_counts([dict(disposition=granted), dict(disposition=ps.PROVED)])
+        self.assertEqual(sum(counts[n] for n in ps.BLOCKING), 1)
+        self.assertEqual(counts[ps.PROVED], 1)
+        text = (ROOT / 'scripts/source_certificate.py').read_text()
+        self.assertIn('open_source=counts[UNPROVED]+counts[STATED_NOT_PROVED]+sum(counts[name] for name in FOLLOW_UP)', text)
+        self.assertIn("'hash-map': ('verus kani panic-audit', ('hash-map','hash-local','hash-trial'))", text)
+        # The fold limit: with every receipt passing, a fold row still stays stated.
+        fold = [b for b in bindings if b['site'].get('function') == 'fold'
+                and b['site'].get('context', '').split('<')[0].strip() in ('IntoIter', 'Drain')
+                and b['site']['file'] == 'src/collections/hash_map/iter.rs']
+        self.assertTrue(fold)
+        rcpt = dict(local=dict(verus=dict(success=True), model_controls=[dict(detected=True)], text_controls=[dict(refused=True)],
+                              callers={}),
+                    trial=dict(harnesses=[dict(harness=h, status='pass') for e in hr.CONTRACTS.values()
+                                          for hs in (e['kani'].values() if isinstance(e['kani'], dict) else [e['kani']]) for h in hs],
+                               controls=[dict(detected=True)]),
+                    hash_map=dict(status='pass'))
+        rows = [(b['contract'], 'stated-not-proved', b['site']) for b in fold]
+        result = hr.evaluate(ROOT, rows=rows, rcpt=rcpt)
+        self.assertFalse(any(r['would_move'] for r in result['rows']), result['rows'])
+        self.assertTrue(all(any('d2be10c' in x for x in r['reasons']) for r in result['rows']))
+        result = hr.evaluate(ROOT, rows=rows, rcpt=rcpt, limited={})
+        self.assertTrue(all(r['would_move'] for r in result['rows']), result['rows'])
+
+    def test_hash_trust_row_binds_only_get_disjoint_unchecked_mut(self):
+        # Owner decision 5957efd: a hash-only trust-row check, item public-unsafe-caller; the
+        # credit trust-row table and TRUST_DOCS are unchanged and do not hold this row.
+        import charge_closure as cc
+        import hash_trust_row as htr
+        import premise_status as ps
+        self.assertNotIn(htr.KEY, ps.TRUST_BOUNDARY_ROWS)
+        self.assertNotIn((htr.FILE, htr.KEY[2]), cc.TRUST_DOCS)
+        self.assertIn(htr.ITEM, ps.TRUST_BOUNDARY_ITEMS)
+        self.assertTrue(htr.check(ROOT))
+        result, tokens = htr.run(ROOT)
+        self.assertEqual(tokens, {htr.TOKEN})
+        self.assertTrue(all(c['refused'] for c in result['controls']), result['controls'])
+        self.assertEqual({c['control'] for c in result['controls']},
+                         {'library-call', 'fn-value-turbofish', 'fn-value-plain', 'safety-without-sentence', 'body-changed', 'applied-to-other-function',
+                          'applied-to-other-file', 'applied-to-other-contract'})
+        site = dict(file=htr.FILE, context='HashMap < K , V , S , P >', function='get_disjoint_unchecked_mut')
+        c = 'hash_physical_duplicates'
+        self.assertEqual(ps.disposition(c, {c, htr.TOKEN}, {}, site), ps.TRUSTED)
+        self.assertEqual(ps.disposition(c, {c}, {}, site), ps.STATED_NOT_PROVED)
+        self.assertEqual(ps.disposition(c, {c, htr.TOKEN}, {}, dict(site, function='try_get_disjoint_mut')),
+                         ps.STATED_NOT_PROVED)
+
     def test_scratch_model_harnesses_are_selected_by_exact_name(self):
         # The closure harnesses of scratch::proofs::closure (issue #16, unit 8)
         # must not change the selection or count of the four scratch model harnesses.
@@ -1319,7 +1391,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, 'local-induction@projection': 0, 'model-projection@sampled-kani': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, 'local-induction@projection': 0, 'model-projection@sampled-kani': 0, 'model-projection@kani-k46': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):

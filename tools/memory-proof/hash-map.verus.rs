@@ -161,6 +161,48 @@ fn hash_paired_table_caller(size: usize, alignment: usize, mask: usize)
         }
     }
 }
+// I3 at the writers of `ctrl` (owner decision be2bd7f, step 4). `allocate`
+// and `try_clone_copy` build a live table from `checked_layout(size, align,
+// buckets)`: the allocation start is the allocator's result for that layout
+// (`table_allocation`, the allocator item), `ctrl = start + offset`, the
+// controls are `buckets + 16` bytes there and the slots are `buckets` pairs
+// ending at `ctrl`. Such a table is paired and so a `hash_table`.
+spec fn built(t: HashTable, mask: usize, size: usize, alignment: usize, start: usize, offset: usize) -> bool {
+    t.controls.base as int == start as int + offset as int
+        && t.controls.cap == mask + 17 && t.controls.size == 1 && t.controls.align == 1
+        && t.slots.size == size && t.slots.align == alignment && t.slots.cap == mask + 1
+        && t.slots.base as int + (mask as int + 1) * size as int == t.controls.base as int
+}
+fn hash_allocate_pairing_caller(size: usize, alignment: usize, mask: usize)
+    requires layout_align(alignment), table_shape(mask),
+        // Compiler facts of a pair layout, as in `paired_storage`.
+        is_pow2(alignment as int), size as int % alignment as int == 0,
+{
+    let buckets = hash_buckets(mask);
+    let Ok((bytes, offset)) = geometry::checked_sizes(size, alignment, buckets) else { return; };
+    let align: usize = if alignment < 16 { 16 } else { alignment };
+    proof {
+        if alignment < 16 {
+            assert(align & ((align - 1) as usize) == 0) by(bit_vector) requires align == 16;
+        }
+    }
+    assert(offset % align == 0) by(bit_vector)
+        requires offset & ((align - 1) as usize) == 0, align & ((align - 1) as usize) == 0, align > 0;
+    proof {
+        assert forall|t: HashTable, start: usize|
+            #[trigger] built(t, mask, size, alignment, start, offset) && table_allocation(start, bytes, alignment)
+            implies paired_table(t, mask, true, start, bytes, offset) && hash_table(t, mask) by {
+            paired_table_valid(t, mask, start, bytes, offset);
+        }
+    }
+}
+// `RawTable::empty`: `ctrl` is `NonNull::<u8>::dangling()`, address 1 (the
+// alignment of `u8`, core semantics); `mask` is 0. It is the empty case.
+proof fn hash_empty_pairing(t: HashTable, start: usize, bytes: usize, offset: usize)
+    requires t.controls.base == 1,
+    ensures paired_table(t, 0, false, start, bytes, offset),
+{
+}
 // RawTable::slot: `ctrl.cast::<(K, V)>().sub(index + 1)` and the access.
 spec fn hash_slot(t: HashTable, mask: usize, index: usize) -> bool {
     doc_ptr_sub(allocation_of(t.slots), slot_address(t.slots, (mask + 1) as usize),

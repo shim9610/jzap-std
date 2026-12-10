@@ -1427,7 +1427,12 @@ class PremiseTests(unittest.TestCase):
                                           'hash_entropy_caller': 'entropy-source',
                                           'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics',
                                           'deque_raw_parts_caller': 'std-adoption',
-                                          'raw_parts_owner': 'public-unsafe-caller'})
+                                          'raw_parts_owner': 'public-unsafe-caller',
+                                          # Issue #16, group A (applied by precedent on 2026-12-10).
+                                          **{n: 'public-unsafe-caller' for n in ('init_from_raw_caller', 'init_mark_initialized_caller',
+                                                                                 'init_disarm_field_caller')},
+                                          **{n: 'core-semantics' for n in ('copy_slice_trust_caller', 'array_slice_trust_caller',
+                                                                           'local_array_initialize_caller', 'slice_capacity_caller')}})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'adopted_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
@@ -3718,6 +3723,132 @@ class BTreeRowCheckTests(unittest.TestCase):
         sampled = result['contracts']['btree_actual_merge']
         self.assertEqual(sampled['candidate_basis'], btree_rowcheck.SAMPLED)
         self.assertTrue(any(label.startswith('sampled; campaign ') for label in sampled['labels']))
+
+
+class GroupATrustRowTests(unittest.TestCase):
+    """Issue #16, group A of the unassigned rows (applied by precedent on 2026-12-10): the eight rows bound
+    to one item of the trust boundary, and a refusal for each pinned condition."""
+    PUBLIC = ('init_from_raw_caller', 'init_mark_initialized_caller', 'init_disarm_field_caller')
+    CORE = ('copy_slice_trust_caller', 'array_slice_trust_caller', 'local_array_initialize_caller', 'slice_capacity_caller')
+    MODEL = 'tools/memory-proof/raw-owner.verus.rs'
+
+    def copy(self, tmp):
+        shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+        shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+        return Path(tmp)
+
+    def edit(self, root, file, old, new):
+        path = root / file
+        text = path.read_text()
+        self.assertEqual(text.count(old), 1, (file, old))
+        path.write_text(text.replace(old, new))
+
+    def refused(self, file, old, new, message):
+        from premise_status import check_trusted
+        with self.subTest(file=file, new=new), tempfile.TemporaryDirectory() as tmp:
+            root = self.copy(tmp)
+            self.edit(root, file, old, new)
+            with self.assertRaisesRegex(AssertionError, message):
+                check_trusted(root)
+
+    def test_the_eight_rows_take_their_item_only_while_verified(self):
+        from premise_status import TRUSTED, UNPROVED, check_trusted, disposition
+        items = check_trusted(ROOT)
+        for name in self.PUBLIC:
+            self.assertEqual(items[name], 'public-unsafe-caller')
+        for name in self.CORE:
+            self.assertEqual(items[name], 'core-semantics')
+        for name in self.PUBLIC + self.CORE:
+            self.assertEqual(disposition(name, {name}), TRUSTED)
+            self.assertEqual(disposition(name, set()), UNPROVED)
+
+    def test_rows_only_in_the_pinned_function_and_block(self):
+        from premise_status import check_trusted
+        good = [(dict(file='src/init.rs', function='from_raw', context='InitSlot < T >', expression='unsafe { InitSlot :: new (ptr) }'), 'init_from_raw_caller'),
+                (dict(file='src/init.rs', function='mark_initialized', context='InitSlot < T >', expression='self.initialized = true'), 'init_mark_initialized_caller'),
+                (dict(file='src/init.rs', function='disarm_field', context='InitSlot < T >', expression='self.initialized = false'), 'init_disarm_field_caller'),
+                (dict(file='src/clone.rs', function='try_copy_slice', context='', expression='unsafe { core :: ptr :: copy_nonoverlapping (a, b, n) ; }'), 'copy_slice_trust_caller'),
+                (dict(file='src/clone.rs', function='try_copy_slice_from', context='[T ; N]', expression='unsafe { (core :: slice :: from_raw_parts (a, len), x) }'), 'array_slice_trust_caller'),
+                (dict(file='src/clone.rs', function='array_from_fn', context='', expression='unsafe { crate :: init :: prefix :: initialize (ptr, N, & mut initialize) }'), 'local_array_initialize_caller'),
+                (dict(file='src/capacity.rs', function='for_slice', context='Capacity < T >', expression='count'), 'slice_capacity_caller')]
+        check_trusted(ROOT, good)
+        (iit, _), (mark, _), _, (copy, _), (array, _), (local, _), (capacity, _) = good
+        for site, contract in (
+                (dict(iit, function='new'), 'init_from_raw_caller'),
+                (dict(mark, function='write'), 'init_mark_initialized_caller'),
+                (dict(mark, context='Box < T , P >'), 'init_mark_initialized_caller'),
+                (dict(copy, function='try_copy_slice_from', context='[T ; N]'), 'copy_slice_trust_caller'),
+                (dict(array, context=''), 'array_slice_trust_caller'),
+                (dict(capacity, function='try_new'), 'slice_capacity_caller'),
+                (dict(capacity, file='src/vec/ownership.rs'), 'slice_capacity_caller')):
+            with self.assertRaisesRegex(AssertionError, 'outside its public unsafe fn'):
+                check_trusted(ROOT, [(site, contract)])
+        # The other unsafe block of array_from_fn (assume_init) is not the pinned block.
+        with self.assertRaisesRegex(AssertionError, 'not the pinned block'):
+            check_trusted(ROOT, [(dict(local, expression='unsafe { storage . assume_init () }'), 'local_array_initialize_caller')])
+
+    def test_public_unsafe_contracts_are_exactly_the_documented_clause(self):
+        # The one conjunct, its spec, the signature and the # Safety clause.
+        self.refused(self.MODEL, '    requires init_slot_raw_contract(a),\n', '    requires init_slot_raw_contract(a),a.cap>0,\n',
+                     'not exactly its item')
+        self.refused(self.MODEL, '    requires init_slot_written_contract(written),\n', '    requires written,\n', 'not exactly its item')
+        self.refused(self.MODEL, '    raw_valid(a) && a.cap==1\n}', '    raw_valid(a)\n}', 'spec changed')
+        self.refused('src/init.rs', '    pub unsafe fn from_raw<', '    pub(crate) unsafe fn from_raw<', 'not the public unsafe fn')
+        self.refused('src/init.rs', '    pub unsafe fn mark_initialized(', '    pub fn mark_initialized(', 'not the public unsafe fn')
+        self.refused('src/init.rs', '    /// The pointer must be aligned, writable storage for T, initially uninitialized.\n',
+                     '    /// The pointer must be aligned.\n', 'does not state the trusted requirement')
+        self.refused('src/init.rs', "    /// The value's cleanup ownership must have been transferred to its parent.\n",
+                     '    /// The value is dropped elsewhere.\n', 'does not state the trusted requirement')
+        self.refused('src/init.rs', '    /// All bytes/fields required by T must now be initialized and valid. Ownership\n',
+                     '    /// Ownership\n', 'does not state the trusted requirement')
+
+    def test_core_semantics_contracts_pin_the_whole_function(self):
+        # A changed product function (the length guard removed, the kernel replaced, the count
+        # changed, the local array changed) is refused; so is a changed spec or an added conjunct.
+        self.refused('src/clone.rs', '    if source.len() != destination.len() {\n        return Err(Error::Bounds);\n    }\n    // SAFETY: references',
+                     '    // SAFETY: references', 'pinned product function changed')
+        self.refused('src/clone.rs', 'let len = match geometry::flatten_count(source.len(), destination.len(), N) {',
+                     'let len = match geometry::flatten_count(source.len(), source.len(), N) {', 'pinned product function changed')
+        self.refused('src/clone.rs', 'let mut storage = core::mem::MaybeUninit::<[T; N]>::uninit();',
+                     'let mut storage = core::mem::MaybeUninit::<[T; 1]>::uninit();', 'pinned product function changed')
+        self.refused('src/capacity.rs', 'let count = logical_capacity(mem::size_of::<T>(), values.len(), limit);',
+                     'let count = logical_capacity(mem::size_of::<T>(), values.len() + 1, limit);', 'pinned product function changed')
+        self.refused(self.MODEL, '    requires safe_slice_pair(a,b,la,lb),\n', '    requires safe_slice_pair(a,b,la,lb),la==lb,\n',
+                     'not exactly its item')
+        self.refused(self.MODEL, '    len as int*size as int<=isize::MAX as int\n}', '    true\n}', 'spec changed')
+        # The guard is modelled in the maintained function, not assumed: the solver controls
+        # copy_slice_without_length_guard and slice_capacity_without_extent of
+        # verify_owner_protocol.py --mutations refuse the model without it.
+        text = (ROOT / 'scripts/verify_owner_protocol.py').read_text()
+        self.assertEqual(text.count("('copy_slice_without_length_guard',"), 1)
+        self.assertEqual(text.count("('slice_capacity_without_extent',"), 1)
+
+    def test_body_pinned_contracts_need_core_semantics_and_a_safe_fn(self):
+        import premise_status
+        from premise_status import check_trusted
+        with patch.dict(premise_status.TRUST_BOUNDARY, {'copy_slice_trust_caller': 'public-unsafe-caller'}):
+            with self.assertRaisesRegex(AssertionError, 'body-pinned trust contract of another item'):
+                check_trusted(ROOT)
+        row = premise_status.TRUST_TEXT['copy_slice_trust_caller']
+        unsafe_body = row['body'].replace('pubfntry_copy_slice<', 'pubunsafefntry_copy_slice<')
+        with patch.dict(premise_status.TRUST_TEXT, {'copy_slice_trust_caller': {**row, 'body': unsafe_body}}):
+            with self.assertRaisesRegex(AssertionError, 'pinned product function changed|of an unsafe fn'):
+                check_trusted(ROOT)
+
+    def test_binding_routes_the_eight_rows(self):
+        text = (ROOT / 'scripts/caller_bindings.py').read_text()
+        for line in ("contract={'mark_initialized':'init_mark_initialized_caller','disarm_field':'init_disarm_field_caller'}.get(fn,'prefix_storage_connection')",
+                     "contract='empty_owner' if fn=='empty' else 'slice_capacity_caller' if fn=='for_slice' else 'capacity_bytes'",
+                     "assert group=='G05' and compact(row['context']).startswith('[T;N]'),('unbound array slice block',row)",
+                     "elif (f,fn)==('src/clone.rs','try_copy_slice'):contract='copy_slice_trust_caller'",
+                     "elif (f,fn)==('src/clone.rs','array_from_fn') and 'prefix::initialize(' in compact(row['expression']):",
+                     "elif (f,fn)==('src/init.rs','from_raw'):contract='init_from_raw_caller'"):
+            self.assertEqual(text.count(line), 1, line)
+        # The routing comes before the group branch, so try_copy_slice_from keeps its inventory group G05.
+        self.assertLess(text.index("elif (f,fn)==('src/clone.rs','try_copy_slice_from'):"),
+                        text.index("elif group in ('G10','G11','G12','G09','G05'):contract='transferred_credit'"))
+        import check_unsafe_inventory
+        self.assertEqual(check_unsafe_inventory.EXPECTED['G05'], 31)
 
 
 if __name__=='__main__':unittest.main()

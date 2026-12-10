@@ -664,7 +664,12 @@ TRUST_BOUNDARY = {'string_raw_parts_caller': 'public-unsafe-caller',
                   # Vec that std hands over in VecDeque::try_from_std_in ("a value handed over by std").
                   'deque_raw_parts_caller': 'std-adoption',
                   # Issue #16, Vec and Box local premises: the literal of Vec::from_raw_parts.
-                  'raw_parts_owner': 'public-unsafe-caller'}
+                  'raw_parts_owner': 'public-unsafe-caller',
+                  # Issue #16, group A of the unassigned rows (applied by precedent on 2026-12-10).
+                  'init_from_raw_caller': 'public-unsafe-caller', 'init_mark_initialized_caller': 'public-unsafe-caller',
+                  'init_disarm_field_caller': 'public-unsafe-caller',
+                  'copy_slice_trust_caller': 'core-semantics', 'array_slice_trust_caller': 'core-semantics',
+                  'local_array_initialize_caller': 'core-semantics', 'slice_capacity_caller': 'core-semantics'}
 # Issue #16 unit 2, step 6 row bindings (owner approval of 2026-12-02): rows of
 # the four credit contracts inside a public unsafe fn whose premise is exactly
 # the charge promise of its caller, stated in the fn's # Safety section (the
@@ -845,6 +850,59 @@ TRUST_TEXT = {
         spec=('spec fn neon_comparison_pair(',
               'specfnneon_comparison_pair(lo:u8,hi:u8)->bool{(lo==0||lo==255)&&(hi==0||hi==255)'),
         file='src/collections/hash_map/group.rs', calls='neon_calls', functions=('neon_nibbles',)),
+    # Issue #16, group A (applied by precedent on 2026-12-10). The public unsafe fns of InitSlot: the
+    # one conjunct is the documented contract, which the `# Safety` section must state.
+    **{name: dict(model='tools/memory-proof/raw-owner.verus.rs', requires=[conjunct], spec=spec, file='src/init.rs', impl='InitSlot',
+                  function=function, signature=signature, safety_clause=clause)
+       for name, conjunct, spec, function, signature, clause in (
+           ('init_from_raw_caller', 'init_slot_raw_contract(a)',
+            ('spec fn init_slot_raw_contract(', 'specfninit_slot_raw_contract(a:RawStorage)->bool{raw_valid(a)&&a.cap==1'),
+            'from_raw', "pubunsafefnfrom_raw<'a>(ptr:NonNull<T>)->InitSlot<'a,T>whereT:'a,{",
+            'The pointer must be aligned, writable storage for T, initially uninitialized.'),
+           ('init_mark_initialized_caller', 'init_slot_written_contract(written)',
+            ('spec fn init_slot_written_contract(', 'specfninit_slot_written_contract(written:bool)->bool{written'),
+            'mark_initialized', 'pubunsafefnmark_initialized(&mutself)->Result<(),Error>{',
+            'All bytes/fields required by T must now be initialized and valid.'),
+           ('init_disarm_field_caller', 'init_slot_transferred_contract(transferred)',
+            ('spec fn init_slot_transferred_contract(', 'specfninit_slot_transferred_contract(transferred:bool)->bool{transferred'),
+            'disarm_field', 'pubunsafefndisarm_field(mutself){',
+            "The value's cleanup ownership must have been transferred to its parent."))},
+    # `core-semantics` with the whole product function pinned (`body`, comment-stripped and
+    # compacted); every row is an unsafe block or literal of that function containing `block`.
+    'copy_slice_trust_caller': dict(
+        model='tools/memory-proof/raw-owner.verus.rs', requires=['safe_slice_pair(a,b,la,lb)'],
+        spec=('spec fn safe_slice_pair(', 'specfnsafe_slice_pair(a:RawStorage,b:RawStorage,la:usize,lb:usize)->bool{'
+              'raw_valid(a)&&raw_valid(b)&&a.cap==la&&b.cap==lb&&a.size==b.size&&a.align==b.align'
+              '&&(a.baseasint+a.capasint*a.sizeasint<=b.baseasint||b.baseasint+b.capasint*b.sizeasint<=a.baseasint)'),
+        file='src/clone.rs', impl='', function='try_copy_slice', block='core::ptr::copy_nonoverlapping(',
+        body='pubfntry_copy_slice<T:Copy>(source:&[T],destination:&mut[T])->Result<(),Error>{ifsource.len()!=destination.len()'
+             '{returnErr(Error::Bounds);}unsafe{core::ptr::copy_nonoverlapping(source.as_ptr(),destination.as_mut_ptr(),'
+             'source.len());}Ok(())}'),
+    'array_slice_trust_caller': dict(
+        model='tools/memory-proof/raw-owner.verus.rs', requires=['safe_array_slice_pair(a,b,source,destination,width,size)'],
+        spec=('spec fn safe_array_slice_pair(', 'specfnsafe_array_slice_pair(a:RawStorage,b:RawStorage,source:usize,'
+              'destination:usize,width:usize,size:usize)->bool{raw_valid(a)&&raw_valid(b)&&a.cap==source&&b.cap==destination'
+              '&&a.size==b.size&&a.align==b.align&&a.sizeasint==widthasint*sizeasint&&sizeasint%a.alignasint==0'),
+        file='src/clone.rs', impl='[T;N]', function='try_copy_slice_from', block='core::slice::from_raw_parts(',
+        body='fntry_copy_slice_from(source:&[Self],destination:&mut[Self])->Option<Result<(),Error>>{letlen=match'
+             'geometry::flatten_count(source.len(),destination.len(),N){Ok(len)=>len,Err(error)=>returnSome(Err(error)),};'
+             'let(source,destination)=unsafe{(core::slice::from_raw_parts(source.as_ptr().cast::<T>(),len),'
+             'core::slice::from_raw_parts_mut(destination.as_mut_ptr().cast::<T>(),len),)};T::try_copy_slice_from(source,destination)}'),
+    'local_array_initialize_caller': dict(
+        model='tools/memory-proof/raw-owner.verus.rs', requires=['local_array_storage(a,n)'],
+        spec=('spec fn local_array_storage(', 'specfnlocal_array_storage(a:RawStorage,n:usize)->bool{raw_valid(a)&&a.cap==n'),
+        file='src/clone.rs', impl='', function='array_from_fn', block='crate::init::prefix::initialize(ptr,N,',
+        body="pub(crate)fnarray_from_fn<T,constN:usize>(mutf:implFnMut(usize)->Result<T,Error>,)->Result<[T;N],Error>{"
+             "letmutstorage=core::mem::MaybeUninit::<[T;N]>::uninit();letptr=core::ptr::NonNull::from(&mutstorage).cast::<T>();"
+             "letmutinitialize=|index,slot:&mutcrate::init::InitSlot<'_,T>|{slot.write(f(index)?).map(|_|()).map_err(|e|e.error)};"
+             "unsafe{crate::init::prefix::initialize(ptr,N,&mutinitialize)}.map_err(|e|matche{crate::error::InitError::Storage(e)"
+             "|crate::error::InitError::Initialize(e)=>e,})?;Ok(unsafe{storage.assume_init()})}"),
+    'slice_capacity_caller': dict(
+        model='tools/memory-proof/raw-owner.verus.rs', requires=['safe_slice_extent(len,size)'],
+        spec=('spec fn safe_slice_extent(', 'specfnsafe_slice_extent(len:usize,size:usize)->bool{lenasint*sizeasint<=isize::MAXasint'),
+        file='src/capacity.rs', impl='Capacity', function='for_slice', block='',
+        body='pub(crate)fnfor_slice(values:&[T],limit:usize)->Self{letcount=logical_capacity(mem::size_of::<T>(),values.len(),limit);'
+             'Self{count:Checked::new(count),element:PhantomData,}}'),
 }
 
 
@@ -1005,6 +1063,14 @@ def check_trusted(root, rows=(), table=None):
             assert row['file'] in (hash_map_bindings.ENTROPY_FILE, hash_map_bindings.NEON_FILE)
             getattr(hash_map_bindings, row['calls'])(root)
             continue
+        if 'body' in row and 'signature' not in row:
+            # Issue #16, group A: a Rust guarantee about the safe references, slices or local arrays
+            # of one product function, pinned whole; its guards are modelled in the maintained fn.
+            assert TRUST_BOUNDARY[name] == 'core-semantics', ('body-pinned trust contract of another item', name)
+            source = local_acceptance.compact(re.sub(r'//[^\n]*', '', (Path(root) / row['file']).read_text()))
+            assert source.count(row['body']) == 1, ('pinned product function changed', name)
+            assert 'unsafe' not in row['body'].split('{', 1)[0], ('a body-pinned trust contract of an unsafe fn', name)
+            continue
         assert TRUST_BOUNDARY[name] in ('public-unsafe-caller', 'std-adoption'), ('signature-pinned trust contract of another item', name)
         source = local_acceptance.compact((Path(root) / row['file']).read_text())
         if TRUST_BOUNDARY[name] == 'std-adoption':
@@ -1039,6 +1105,8 @@ def check_trusted(root, rows=(), table=None):
         context = re.sub(r'\s+', '', site.get('context', '')).split('<')[0]
         assert site.get('file') == row['file'] and context == row['impl'] and site.get('function') == row['function'], \
             ('trust-boundary row outside its public unsafe fn', contract, site)
+        if 'block' in row:
+            assert row['block'] in re.sub(r'\s+', '', site.get('expression', '')), ('trust-boundary row is not the pinned block', contract, site)
     check_trusted_rows(root)
     check_kani_trust_rows(root)
     check_total_kernels(root, rows)

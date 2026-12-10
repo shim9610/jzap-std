@@ -14775,6 +14775,7 @@ Rules for every group:
 - Report the rows that would move, by contract and basis, before any row is
   counted. The coordinator reruns every check.
 
+<<<<<<< HEAD
 #### Group C (budget), step 1: applied by precedent (2026-12-10)
 
 The Rc/Arc session reported step 1 for the 25 budget rows (no code, no
@@ -14805,3 +14806,95 @@ checks run). Under the precedent rule of 2026-12-08 the coordinator applies:
 - **Stay, as reported**: 11 rows (8 Arc rows by question 3 of unit 6;
   `OwnedBudget::try_new`, `OwnedBudget::reserve` and `OwnedBudget::try_clone`,
   each needing a wider scope or a new rebinding).
+=======
+## Group B of the unassigned rows: step 1 survey (2026-12-10)
+
+Authority: "Owner decision: start the unassigned rows (2026-12-10)" (commit
+`eacfad4`), group B (String, BinaryHeap, Scratch, compaction; 35 stated rows
+on `ef68ded`). Step 1 is a survey only: no row is moved, no binding, checker,
+harness or product file changed. For each contract the earlier records were
+read first (unit 1 design and step E for compaction, unit 7 for the heap,
+unit 8 for Scratch, unit 9 and rule E for String, the precedent rule, the
+`instantiated-kani+guard` confirmation and the Kani-contract decision of
+2026-12-08).
+
+### Candidates on an existing basis (14 rows)
+
+| Rows | Contract today | Proposed basis | Precedent or rule | What step 2 needs |
+| --- | --- | --- | --- | --- |
+| `scratch.rs:97`, `:99` (`Scratch::pop`) | `scratch_pop_caller` | `instantiated-kani+trust` (rule C, no local fact) | the VecDeque entry callers (unit 4, accepted under the precedent rule): the `is_empty` guard of `pop` is modeled in the maintained caller instead of `0<len` being a conjunct; unit 8 left it only because the fact was a conjunct | restate `scratch_pop_caller` to require `len<=cap` and the two storage conjuncts of rule C and model `if len == 0 { return None }`; a solver control that drops the guard |
+| `scratch.rs:30` (`Scratch::new`, `len: Checked::new(0)`) | `kani:` bounded scenario | `no-premise` | `empty_owner`, `deque_empty_owner` | a requires-free caller: length 0 is at most every storage length |
+| `scratch.rs:222` (`Rollback.original` in `Scratch::try_extend`), `scratch/owned.rs:180` (`OwnedRollback.original` in `ScratchBuf::try_extend`) | `kani:` bounded scenarios | `no-premise` | unit 6 question 4 (rows that hold for every word): the guard only passes `original` to the safe `truncate` (`Scratch::truncate`, whose caller contract has no premise on the target, and `Vec::truncate`), which accepts every word | a requires-free caller; pin the two `Drop` bodies |
+| `scratch.rs:239` (`Scratch::from_bytes`, `slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), bytes.len())`) | `kani:` bounded scenario | `trust-boundary`, item `core-semantics` | unit 6 question 5 (a Rust guarantee about an operand, with the block pinned): the operand is a safe `&mut [u8]` and `MaybeUninit<u8>` has the layout of `u8` | a pinned-row trust contract for this block |
+| `binary_heap/iter.rs:27` (`Drain::new`, `core::set_len(&mut heap.data, 0)`) | `kani:` bounded scenario | `no-premise` | as for `Rollback.original`: length 0 is admitted for every Vec state and needs no initialized element | a requires-free caller of the `set_len(.., 0)` call |
+| `binary_heap.rs:315` (`PeekMut::deref`), `:326` (`deref_mut`, the root reference) | `heap_peek_caller` | `instantiated-kani+guard` | the confirmed basis; the confirmation says "a guard of another type or file needs its own Kani proof" | a Kani proof of the product `PeekMut` guard (below) and a guard-form restatement of `heap_peek_caller` |
+| `binary_heap.rs:323`, `:333`, `:343` (the `set_len` blocks of `deref_mut`, `Drop`, `pop`) | `kani:` bounded scenario | `instantiated-kani+guard` | as above | the same proof; rebind the three rows to the guard callers |
+| `binary_heap/core.rs:176`, `:182` (`core::set_len`) | `kani:` bounded scenario | reported with the guard basis, as `copy_ring` | the helper rule of the `Drain` step: a helper discharged only by its callers | every caller accepted: the three `PeekMut` calls and `Drain::new` above |
+
+`PeekMut` needs no product edit: its fields are private to
+`collections::binary_heap`, and the proof modules are below it (the existing
+harness `closure_peek_mut_restores_the_length` already reads `guard.heap`).
+Its reachable states are few: after `peek_mut` (`original_len == None`, the
+heap nonempty) and after the first `deref_mut` (`Some(n)`, length 1,
+`n <= capacity`); a later `deref_mut` or `deref` changes nothing. A proof from
+an arbitrary guard state, as for the deque `Drain`, can be built in the heap
+proof files; its product-defect controls would be the existing
+`closure-heap-peek-*` mutations.
+
+Whether these 14 rows may use the precedents named is for the coordinator to
+confirm; the `PeekMut` rows also need the step 2 proof before they count.
+
+### Rows that stay stated (21), each with its reason
+
+| Rows | Contract | Reason |
+| --- | --- | --- |
+| `string.rs:85`, `:90`, `convert.rs:188`, `:199`, `:230`, `:243` (6) | `kani:string::proofs::scalar_encoding_fits_four_bytes_and_is_utf8` | the premise is the UTF-8 invariant, which the owner placed out of scope (unit 9, approval of 2026-11-29) |
+| `string.rs:175`, `encoding.rs:11` (2) | `string_push_caller` | `len<=cap` is the `Vec<u8>` invariant; the String wrapper is not closed (unit 9; rule E stopped at its first probes and is on hold) |
+| `edit.rs:89` (1) | `string_replace_caller` | as above |
+| `edit.rs:127`, `:138` (2) | `retain_next` | `width <= original - read` rests on the UTF-8 validity of the unread suffix (out of scope); the cursor words are a `Retain` guard of a String, which is not closed |
+| `edit.rs:186` (1) | `retain_restore` | the `Retain` guard state at its drop; the guard basis needs a closed owner and String is not closed |
+| `edit.rs:264` (1) | `string_drain_restore` | the String `Drain` guard; same |
+| `binary_heap/iter.rs:33`, `:46`, `:58`, `:75` (4) | `span_remaining_caller`, `span_next_caller`, `span_next_back_caller`, `span_clear_caller` | the heap `Drain` guard: its fields are private to `binary_heap::iter`, so a Kani proof from an arbitrary guard state needs a `cfg(kani)` module inside that product file, and the owner's permission for such a module covers only `src/deque/iter.rs` and its `Drain` (decision `711ab1c`). The four contracts are also shared with Vec rows and would need heap-specific guard callers |
+| `binary_heap/core.rs:38` (1) | `heap_restore_caller` | `Hole::drop` is drop glue of a guard over a `&mut [T]` slice, not over a closed owner; the guard basis needs a closed owner, and combining it with rule C for the slice is a new form (unit 7 left it for the same reason) |
+| `compaction.rs:190`, `:191`, `:203` (3) | `c_keep_live`, `c_remove_live` | the two product callers are now both checked: `compact_one` (`vec::compaction_driver`, direct-source) and `VecDeque::try_retain_mut`, whose maintained caller `deque_retain_caller` (accepted under rule A, body pinned) calls the product `keep_live`/`remove_live` under Verus. But rule A's caller discharge admits only rows in an owner's files (condition 4) and one owner, and these rows are in the shared `src/compaction.rs` with callers of two owners. The unit 1 design (section 5) put this to the owner; it is not decided. Using rule A here would widen its scope |
+
+### Decisions for the owner (from this survey)
+
+1. Confirm the precedents of the first table for the 14 rows, and the step 2
+   work they need (four restatements or requires-free callers, one pinned
+   trust row, the `PeekMut` Kani proof).
+2. Compaction: may `c_keep_live` and `c_remove_live` take rule A's
+   verified-caller discharge with rows in `src/compaction.rs`, when one caller
+   is direct-source and the other an accepted rule A maintained caller?
+   (3 rows.)
+3. Heap `Drain`: may a `cfg(kani)`-only module be added inside
+   `src/collections/binary_heap/iter.rs`, under the same conditions as the
+   deque one (machine code identical, no visibility change outside
+   `cfg(kani)`)? (4 rows.)
+>>>>>>> 180c525f7d25a3d4f7798e24fee01b81d180444c
+
+#### Group B (String, BinaryHeap, Scratch, compaction), step 1: applied by precedent (2026-12-10)
+
+The VecDeque session reported step 1 for the 35 group B rows (survey only,
+section above). Under the precedent rule of 2026-12-08 the coordinator applies:
+
+- **Applied by precedent, the 14 candidate rows** of the survey, each on the
+  precedent the survey names: `Scratch::pop` (2, rule C as for the VecDeque
+  entry callers); `Scratch::new` and `Heap Drain::new` (2, no-premise as
+  `empty_owner`); the two rollback guards (2, question 4 of unit 6); 
+  `Scratch::from_bytes` (1, `core-semantics` as question 5 of unit 6); the
+  `PeekMut` rows and `core::set_len` (7, the confirmed guard basis, with a
+  Kani proof of the product `PeekMut` guard). The rows are not counted until
+  the session's step 2 checks and controls pass and the coordinator reruns
+  them.
+- **Applied by precedent, the heap `Drain` guard (4 rows,
+  `binary_heap/iter.rs:33, :46, :58, :75`)**: a `cfg(kani)`-only proof module
+  inside `src/collections/binary_heap/iter.rs`, on the same conditions as
+  `711ab1c` for `src/deque/iter.rs` (machine code unchanged, product-defect
+  controls, rows not counted until the proof passes). If the proof fails, the
+  rows stay stated and the session reports.
+- **Not applied, kept stated until the owner decides**: the compaction rows
+  (`compaction.rs:190, :191, :203`). Taking rule A's caller discharge for rows
+  in a shared file with callers from two owners would widen rule A.
+- **Stay, as reported**: the 17 String and `Hole` rows (UTF-8 out of scope;
+  String owner not closed; guard plus rule C would be a new form).

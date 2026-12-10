@@ -14750,3 +14750,27 @@ Recount: `trust-boundary` 31 → 33 (the two `get_disjoint_unchecked_mut` rows
 under `public-unsafe-caller`); stated 491 → 489. The hash area has 17 stated
 rows: 13 auto-trait and 4 fold. Not run: the full `source_certificate.py`,
 Miri, Loom and the link profiles.
+
+#### Owner decision: start the unassigned rows (2026-12-10)
+
+The owner approved starting the rows that no unit session had taken. On
+`ef68ded` there are 114 such stated rows. They are split by area among the
+three idle sessions:
+
+| Group | Session | Files | Rows | Main contracts |
+| --- | --- | --- | ---: | --- |
+| A | Vec and Box | `src/init*`, `src/clone.rs`, `src/storage.rs`, `src/capacity.rs` | 54 | `prefix_storage_connection` 30, `reallocation_credit` 6, `allocation_credit` 5, `capacity_bytes` 5, others 8 |
+| B | VecDeque | `src/string*`, `src/collections/binary_heap*`, `src/scratch*`, `src/compaction.rs` | 35 | String, BinaryHeap and Scratch Kani contracts 16, caller contracts 19 |
+| C | Rc/Arc | `src/budget*` | 25 | `concurrent_commit_preserves_tokens` 12, `shared_typed_transfer` 6, others 7 |
+
+Rules for every group:
+
+- Use only bases the owner has already approved. A new kind of trust, a new
+  proof form or a wider scope is a stop-and-report point.
+- Before proposing a row, read the earlier records for it in this document
+  (several of these rows were considered at earlier steps and left stated,
+  for example `capacity_bytes` and `commit_reserved_owner`).
+- Proofs must not change product behaviour. A `cfg(kani)`-only product edit
+  needs the machine-code identity check.
+- Report the rows that would move, by contract and basis, before any row is
+  counted. The coordinator reruns every check.

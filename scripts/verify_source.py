@@ -1149,7 +1149,7 @@ CONTROLS = [
     # Issue #16, group B: product defects of the PeekMut and heap Drain guards.
     ('guard-heap-peek-construct', 'heap-closure', 'src/collections/binary_heap.rs',
      '                original_len: None,',
-     '                original_len: NonZeroUsize::new(self.len()),',
+     '                original_len: NonZeroUsize::new(2),',
      'collections::binary_heap::proofs::peek_guard::peek_constructor_establishes_the_invariant'),
     ('guard-heap-peek-hidden-length', 'heap-closure', 'src/collections/binary_heap.rs',
      '            unsafe { core::set_len(&mut self.heap.data, 1) };',

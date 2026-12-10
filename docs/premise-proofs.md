@@ -14983,7 +14983,7 @@ the `16fca60` build.
 
 **Controls.** Product defects (`verify_source.CONTROLS`, each a counterexample
 of the named harness; `FOUNDATION_CONTROLS` 199 to 205):
-`guard-heap-peek-construct` (`peek_mut` stores `Some(len)`),
+`guard-heap-peek-construct` (`peek_mut` stores `Some(2)`),
 `guard-heap-peek-hidden-length` (`deref_mut` hides behind 2),
 `guard-heap-peek-restore-length` (`Drop` restores `len - 1`),
 `guard-heap-drain-span` (`Drain::new` spans `capacity + 1`),

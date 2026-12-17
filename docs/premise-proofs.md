@@ -15700,3 +15700,74 @@ Not run:
 - `scripts/source_certificate.py`;
 - `cargo test` and clippy (only a `cfg(kani)` module changed);
 - Miri.
+
+### Group A: survey of the two Box caller rows that block `InitSlot` and `Prefix` (2026-12-17)
+
+A read-only survey, asked for by the coordinator after the stop-and-report on
+task (c) (decision `8ade2a6`). No product or checker change, no basis applied,
+nothing counted. Sources read on `422bfee`:
+- `src/boxed.rs`, `src/boxed/slice.rs` and `src/storage.rs`;
+- `scripts/caller_bindings.py`;
+- the binding list of the owner-protocol run on `4d9186e`;
+- rule B ("B. Storage validity", above);
+- the storage deferral of `b2935d0`.
+
+The two rows:
+- `src/boxed.rs:81`, in `Box::try_init_in`:
+  `unsafe { crate::init::InitSlot::new(ptr) }`.
+  `ptr` is the `Ok` value of `storage::allocate(Layout::new::<T>(), ..)`, cast to `T`.
+- `src/boxed/slice.rs:58`, in `try_init_slice_in`:
+  `unsafe { crate::init::prefix::initialize(ptr, len, &mut initialize) }`.
+  `ptr` is the `Ok` value of `storage::allocate(layout, ..)`, where
+  `layout = crate::layout::array::<T>(len)?` two lines above.
+
+Neither call has a contract of its own. Both rows reach `boxed_to_owner` only
+through the file-level mapping (`caller_bindings.py:767`, every unmatched
+unsafe block of `src/boxed.rs`, `src/boxed/owned.rs` and
+`src/boxed/slice.rs`).
+
+**(a) What the row states, and what the call needs.**
+
+| | `boxed.rs:81` | `boxed/slice.rs:58` |
+| --- | --- | --- |
+| Stated today (`boxed_to_owner`, `tools/memory-proof/operation-closure.verus.rs`) | `len <= limit`, `byte_valid(len, size)` | the same |
+| What the call needs (`# Safety` of `InitSlot::new` / `prefix::initialize`) | `ptr` non-null, aligned for `T`, valid for writes of one `T`, exclusive and unwritten for the slot's life | `ptr` non-null, aligned, valid for writes of `len` elements, exclusive and unwritten for the prefix's life |
+
+The stated premise is the Vec-from-Box factory contract (`Vec::from_boxed_slice`,
+`vec/ownership.rs:135`–`:140`), not the premise of these calls. Even with
+the stated conjuncts discharged, the pointer facts stay unstated.
+
+**(b) Which approved pattern discharges each premise.**
+
+| Premise | Row | Discharged by | Class |
+| --- | --- | --- | --- |
+| `byte_valid(1, size)` of `Layout::new::<T>()` | `:81` | a type's layout is valid: `core-semantics` (item 1, as `for_slice`) | closable by precedent |
+| `byte_valid(len, size)` | `slice.rs:58` | the `Ok` of the verified `layout::array::<T>(len)` two lines above, as in the `Capacity` invariant | closable by precedent |
+| `len <= limit` | both | no limit exists in `Box`; the conjunct belongs to the factory contract only | not a premise of the call; rebinding the row away from `boxed_to_owner` needs its own contract |
+| `ptr` non-null, aligned, valid for the layout | both | trust item (1) of rule B ("a successful allocation or reallocation returns storage valid for the requested layout"). Rule B takes it at the level of `storage::allocate` (the sized closure harnesses stub that function), and only for the pairing of a closed owner's pointer word with its capacity. Here the pointer is a local of a non-owner function | **needs a new owner decision**: whether trust item (1) may be taken at a local `Ok` value of `storage::allocate` passed directly to the call, outside an owner closure |
+| the same, through the body of `allocate_impl` (the zero-size branch `NonNull::without_provenance(align)`, the `NonNull::new(alloc(..))` branch) | both | not proved by any basis today. Rule B never reads that body, because it stubs `storage::allocate`. The deferred direct-source step of `42b8675`/`b2935d0` is about the credit rows of `allocate_impl` and `reallocate`; whether its spec would also state the pointer result is not recorded (my unverified reading of the record) | **needs the deferred storage step**, if the owner wants the body of `allocate_impl` proved rather than covered by trust item (1) |
+| exclusive and unwritten | both | the allocation is fresh. The only other holder is the local `AllocationGuard`, which only deallocates, in its `Drop`, after the slot or prefix is gone. This is a reading of the function body. No approved basis states "a fresh allocation is unaliased" for a local; rule B states it for an owner word through the closure | **needs a new owner decision** (the same one as the pointer row above, if it is stated to include exclusivity of the fresh result) |
+
+In plain terms, neither row is closable by precedent:
+- the arithmetic conjuncts are closable by precedent;
+- the pointer facts need a new owner decision (trust item (1) at a local
+  allocation result, with its exclusivity);
+- they need the deferred storage step only if the body of `allocate_impl` must
+  be proved instead of trusted.
+
+**(c) The other rows on `boxed_to_owner`.** 22 rows (owner-protocol bindings
+on `4d9186e`):
+
+| Rows | What they need | Would move with the two rows? |
+| --- | --- | --- |
+| `boxed.rs:47` `try_new_in` (`ptr.as_ptr().write(value)`) | the same fresh-allocation pointer facts for `Layout::new::<T>()` | yes, under the same decision |
+| `boxed.rs:152` `try_clone` (write of `self.ptr.read()` into a fresh allocation) | the same for the destination, plus the source `Box` pointer valid and initialized | only the destination half; the source half needs a `Box` owner invariant |
+| `boxed/slice.rs:82` `try_copy_from_slice_in` (`copy_nonoverlapping` from a safe slice into a fresh allocation) | the fresh-allocation facts for `layout::array::<T>(source.len())`, plus the safe source slice (`core-semantics`) | yes, under the same decision together with `core-semantics` for the source |
+| `boxed/slice.rs:61` `try_init_slice_in` (`Self::from_raw_parts`) | the `Ok` postcondition of `prefix::initialize` (all `len` initialized), the same open point as `clone.rs:229` | no; it needs that postcondition |
+| `boxed/slice.rs:69` `try_clone_from_slice_in`, `:200` `try_clone_in` (`get_unchecked(index)` in the initializer) | `index < len` from the driver through `prefix::initialize`. This is the pinned-chain form, which the decision `ebfc918` limited to the four `clone.rs` rows | no; it needs that form extended (owner decision) |
+| `boxed.rs:97`, `:102` `deref`/`deref_mut`, `:111` `drop`; `boxed/owned.rs:51` `leak`, `:57` `as_ref`, `:63` `as_mut` | the `Box` pointer valid and initialized for its whole life: a `Box` owner invariant | no; it needs `Box` closed as an owner (not decided) |
+| `boxed.rs:26` `AllocationGuard::drop` (`storage::deallocate`) | the guard's pointer and layout are the allocation's own (`released_credit` premise) | no; it needs the guard's pairing, and the storage rows are deferred |
+| `boxed/slice.rs:351` `try_from_std_vec_in` (`storage::reallocate` of a std `Vec`'s buffer) | `std-adoption` of the `Vec` pointer, plus the `reallocate` contract | no; it needs the deferred storage step for `reallocate` |
+| `vec/ownership.rs:135`–`:140` `Vec::from_boxed_slice` (6 literal fields) | the factory contract itself (`len <= limit`, `byte_valid`) | not affected; these are the rows the contract fits |
+
+Nothing was run for this survey except reading the source and the records.

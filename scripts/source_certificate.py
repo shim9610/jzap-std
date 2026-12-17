@@ -241,7 +241,7 @@ FOUNDATION_GROUPS=(
     'vec-element-loops deque-closure heap-closure scratch-closure '
 ).split()
 
-FOUNDATION_CONTROLS=210
+FOUNDATION_CONTROLS=214
 
 
 def commands(out,profiles):
@@ -687,7 +687,18 @@ def main():
     from ledger_refinement import check as ledger_refinement, MARKER as REFINEMENT_CHECKED
     refinement=ledger_refinement(ROOT)
     verified|={REFINEMENT_CHECKED}
-    source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
+    # Owner decision 8ade2a6 (scripts/slot_owners.py): InitSlot and Prefix close jointly only when every
+    # pinned constructor call has a non-blocking caller row, read from every area's rows of a first pass
+    # (in which the two owners are open, so their own rows are stated), and every body site is covered.
+    # The second pass computes every row with the resolved closure.
+    import slot_owners
+    slot_owners.check(ROOT,out/'slot-owners')
+    areas=(shared,btree,hash_map,binary_heap,deque,scratch)
+    lookup=(ROOT/BPLUS_ANCESTOR['file']).read_text()
+    slot_owner_report=slot_owners.resolve(obligations(owner,string,areas,verified,lookup,closure))
+    closure=dict(closure,**{name:dict(closed=slot_owner_report[name]['closed']) for name in slot_owners.OWNERS})
+    instantiations=check_instantiated(ROOT,closure,verified=verified)
+    source_obligations=obligations(owner,string,areas,verified,lookup,closure)
     counts=obligation_counts(source_obligations)
     auto_trait['dispositions']={f'{row["site"]["file"]}:{row["site"]["line"]}':row['disposition'] for row in source_obligations
                                 if auto_trait_basis.row(row['site']) is not None}
@@ -711,7 +722,7 @@ def main():
     complete=not args.reuse_models and full_profiles and not open_source and not unproved_edges and owner['source_closure_complete'] and all(
         row['disposition']=='guard-unreachable-under-verified-source-contracts' for row in branches)
     report=dict(complete=complete,status='pass' if complete else 'development-only',
-        source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
+        source_sha256=before,source_unchanged=True,slot_owners=slot_owner_report,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
         source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,btree_bases=btree_bases,follow_up=follow_up,hash_trust_row=hash_trust,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '

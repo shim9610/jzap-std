@@ -80,7 +80,8 @@ def audit_operations(rows,out):
 # hashes/symbols to excuse. Different publications require different contracts.
 WRITES={
  ('src/init/collection.rs','drop'):('kani:local_cursor_publication_preserves_every_word',['*self.output=*self.current']),
- ('src/init/prefix.rs','initialize'):('prefix_storage_connection',['prefix.state=Checked::new(0)']),
+ # Owner decision 8ade2a6 (scripts/slot_owners.py): the Prefix and InitSlot owner rows.
+ ('src/init/prefix.rs','initialize'):('prefix_owner',['prefix.state=Checked::new(0)']),
  ('src/init/driver.rs','run'):('admitted_cursor',['*state=Checked::new(wrapping_add(index,1))']),
  ('src/boxed/buffer.rs','reserve'):('buffer_reserve',['self.ptr=ptr.cast()','self.cap=Checked::new(proposed)','self.layout=layout']),
  ('src/boxed/buffer.rs','finish'):('buffer_finish',['self.ptr=ptr.cast()','self.layout=layout']),
@@ -94,7 +95,7 @@ WRITES={
  ('src/compaction.rs','stop'):('e_stop',['self.end=self.read']),
  ('src/compaction.rs','keep_next','Extraction'):('e_keep_next',['self.read=Checked::new(wrapping_add(self.read.get(),1))']),
  ('src/compaction.rs','remove_next','Extraction'):('e_remove_next',['self.read=Checked::new(wrapping_add(read,1))','self.deleted=Checked::new(wrapping_add(self.deleted.get(),1))']),
- ('src/init.rs','try_init_array'):('prefix_storage_connection',['self.initialized=true']),
+ ('src/init.rs','try_init_array'):('init_slot_owner',['self.initialized=true']),
  ('src/span.rs','clear'):('kani:both_transitions_preserve_order_and_exact_length',['self.front=self.back']),
  ('src/span.rs','next'):('kani:both_transitions_preserve_order_and_exact_length',['self.front=next']),
  ('src/span.rs','next_back'):('kani:both_transitions_preserve_order_and_exact_length',['self.back=next']),
@@ -373,7 +374,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
             assert e==expected,('unbound initialization state',row)
             # Issue #16, group A (applied by precedent on 2026-12-10): the two stores of the public
             # unsafe fns are bound to their documented contracts (trust-boundary, public-unsafe-caller).
-            contract={'mark_initialized':'init_mark_initialized_caller','disarm_field':'init_disarm_field_caller'}.get(fn,'prefix_storage_connection')
+            contract={'mark_initialized':'init_mark_initialized_caller','disarm_field':'init_disarm_field_caller'}.get(fn,'init_slot_owner')
         elif e=='*self=replacement':
             # A complete Rust owner/value is moved, not a raw numeric state.
             # New owners are covered by the constructor/transition closure.
@@ -518,7 +519,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
       ('MemoryBudget','new'):('ledger_new',dict(limit='limit',occupied='LedgerCell::new(0,#[cfg(verus_keep_ghost)]opening,)',available='LedgerCell::new(limit,#[cfg(verus_keep_ghost)]opening,)')),
       ('MemoryBudget','reserve'):('ledger_reserve',dict(budget='self',bytes='bytes')),
       ('Reservation','commit'):('ledger_commit',dict(budget='self.budget',bytes='bytes')),
-      ('InitSlot','new'):('prefix_storage_connection',dict(ptr='ptr',initialized='false',marker='PhantomData')),
+      ('InitSlot','new'):('init_slot_owner',dict(ptr='ptr',initialized='false',marker='PhantomData')),
       ('Compaction','full'):('c_full',dict(read='Checked::new(0)',write='Checked::new(0)',original='Checked::new(original)')),
       ('Compaction','first_kept'):('c_first_kept',dict(read='Checked::new(first)',write='Checked::new(first)',original='Checked::new(original)')),
       ('Compaction','try_prefix'):('c_try_prefix',dict(read='Checked::new(start)',write='Checked::new(start)',original='Checked::new(original)')),
@@ -568,7 +569,7 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif ctor == 'Prefix':
             assert f=='src/init/prefix.rs' and fn=='initialize', items
             assert actual==dict(ptr='ptr',state='Checked::new(0)'), items
-            contract='prefix_storage_connection'
+            contract='prefix_owner'
         elif ctor == 'Commit':
             assert f=='src/init/collection.rs' and fn=='fill' and not ctx, items
             assert actual==dict(output='state',current='&mutcurrent'), items
@@ -768,6 +769,10 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif f=='src/storage.rs':contract='allocation_credit' if fn=='allocate_impl' else 'released_credit' if fn=='deallocate' else 'reallocation_credit'
         elif f=='src/capacity.rs':contract='capacity_bytes'
         elif f=='src/init/collection.rs':contract='buffer_span'
+        # Owner decision 8ade2a6: the unsafe blocks of the InitSlot and Prefix bodies (exact contexts).
+        elif f=='src/init.rs' and fn in ('write','get','drop') and compact(row['context'])=="InitSlot<'_,T>":contract='init_slot_owner'
+        elif f=='src/init/prefix.rs' and ((fn=='drop' and compact(row['context'])=='Prefix<T>') or (fn=='initialize_one' and not row['context'])):
+            contract='prefix_owner'
         elif f in ('src/clone.rs','src/init.rs','src/init/prefix.rs'):contract='prefix_storage_connection'
         elif f in ('src/boxed.rs','src/boxed/owned.rs','src/boxed/slice.rs'):contract='boxed_to_owner'
         elif f=='src/boxed/buffer.rs':contract='buffer_finish' if fn=='finish' else 'buffer_collect'

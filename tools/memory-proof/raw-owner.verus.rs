@@ -516,4 +516,21 @@ fn fresh_allocation_prefix_caller(a:RawStorage,n:usize)
 {
     prefix_driver_caller(a,n)
 }
+
+// Owner decision 8ade2a6 (scripts/slot_owners.py): InitSlot and Prefix as owners over a
+// caller-supplied pointer. Each requires is exactly its owner invariant over the real fields:
+// `a` is the storage the slot pointer names (`ptr`), and for Prefix `state` is its state word.
+// The bodies are proved by actual-Rust Kani harnesses over real local storage at the listed
+// instantiations (default Kani checks; -Z uninit-checks not used).
+fn init_slot_owner(a:RawStorage)
+    requires raw_valid(a),a.cap==1,
+{
+    let _=slice_caller(a,0,1);
+}
+fn prefix_owner(a:RawStorage,state:usize)
+    requires raw_valid(a),state<=a.cap,
+{
+    let _=slice_caller(a,0,state);
+    prefix_driver_caller(a,a.cap)
+}
 }

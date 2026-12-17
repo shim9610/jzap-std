@@ -1478,7 +1478,9 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect', 'buffer_append',
                                                   'owned_iterator_cursor'} | vec | decided
                          # Owner decision of 2026-12-17: Capacity closed as an owner.
-                         | {'capacity_bytes'})
+                         | {'capacity_bytes'}
+                         # Owner decision 8ade2a6: InitSlot and Prefix, closed jointly by scripts/slot_owners.py.
+                         | {'init_slot_owner', 'prefix_owner'})
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'} | restated
                          | {'retained_in_owner', 'dedup_in_owner'})
@@ -1497,10 +1499,16 @@ class PremiseTests(unittest.TestCase):
                                                                            'local_array_initialize_caller', 'slice_capacity_caller')},
                                           'scratch_bytes_storage_caller': 'core-semantics'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'adopted_owner'}
+        slots = {'InitSlot': dict(closed=True), 'Prefix': dict(closed=True)}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
-            self.assertEqual(disposition(contract, verified, closed), INSTANTIATED)
+            self.assertEqual(disposition(contract, verified, {**closed, **slots}), INSTANTIATED)
             owner = INSTANTIATED_KANI[contract]['owner']
+            if owner in slots:
+                # An open slot owner leaves its rows stated rather than failing the certificate.
+                for closure in (None, {**closed, owner: dict(closed=False)}, {}):
+                    self.assertEqual(disposition(contract, verified, closure), STATED_NOT_PROVED)
+                continue
             for closure in (None, {**closed, owner: dict(closed=False)}, {}):
                 with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
                     disposition(contract, verified, closure)
@@ -1518,6 +1526,7 @@ class PremiseTests(unittest.TestCase):
         # scratch_pop_caller, seven heap guard callers and the set_len wrapper), and the two
         # compaction contracts (owner decision of 2026-12-10).
         self.assertEqual(len(check_instantiated(ROOT, closed)), 91)
+        self.assertEqual(len(check_instantiated(ROOT, {**closed, **slots})), 93)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -4165,7 +4174,8 @@ class GroupATrustRowTests(unittest.TestCase):
 
     def test_binding_routes_the_eight_rows(self):
         text = (ROOT / 'scripts/caller_bindings.py').read_text()
-        for line in ("contract={'mark_initialized':'init_mark_initialized_caller','disarm_field':'init_disarm_field_caller'}.get(fn,'prefix_storage_connection')",
+        # Owner decision 8ade2a6: the other two stores (write, finish) now default to init_slot_owner.
+        for line in ("contract={'mark_initialized':'init_mark_initialized_caller','disarm_field':'init_disarm_field_caller'}.get(fn,'init_slot_owner')",
                      "contract='empty_owner' if fn=='empty' else 'slice_capacity_caller' if fn=='for_slice' else 'capacity_bytes'",
                      "assert group=='G05' and compact(row['context']).startswith('[T;N]'),('unbound array slice block',row)",
                      "elif (f,fn)==('src/clone.rs','try_copy_slice'):contract='copy_slice_trust_caller'",
@@ -4355,5 +4365,134 @@ class FreshAllocationTests(unittest.TestCase):
         for item in ('not-an-item', 'core-semantics', 'public-unsafe-caller'):
             with self.subTest(item=item), self.assertRaisesRegex(AssertionError, 'trust item outside the fixed list'):
                 f.check(ROOT, self.receipt(), item_name=item)
+
+class SlotOwnerTests(unittest.TestCase):
+    """Owner decision 8ade2a6 (scripts/slot_owners.py) with the coordinator acceptances of
+    2026-12-17: InitSlot and Prefix over a caller-supplied pointer. Each control is refused."""
+
+    def rows(self, stated=()):
+        import slot_owners as s
+        rows = []
+        for key in s.CALL_SITES:
+            owner, file, context, function = key
+            disposition = 'premise-stated-not-proved' if key in stated else 'instantiated-kani'
+            rows.append(dict(site=dict(file=file, function=function, context=context + ('<T>' if context else ''),
+                                       kind='unsafe_block', expression='unsafe { ' + s.CALLEES[owner] + ' (ptr) }', line=1),
+                             contract='c', disposition=disposition))
+        return rows
+
+    def refused(self, file, old, new, message):
+        import slot_owners
+        with self.subTest(file=file, new=new), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / 'src', root / 'src')
+            path = root / file
+            text = path.read_text()
+            self.assertEqual(text.count(old), 1, (file, old))
+            path.write_text(text.replace(old, new))
+            with self.assertRaisesRegex(AssertionError, message):
+                slot_owners.check(root, root / 'out')
+
+    def test_source_matches_the_pins_and_the_owners_close_jointly(self):
+        import slot_owners as s
+        self.assertEqual(s.check(ROOT, ROOT / 'target/verification/test-slot-owners'), dict(calls=16, bodies=15, body_sites=9))
+        result = s.resolve(self.rows())
+        self.assertTrue(result['InitSlot']['closed'] and result['Prefix']['closed'])
+        # The two mutual calls are discharged by the joint closure, even while their rows are stated.
+        mutual = s.resolve(self.rows(stated=s.MUTUAL))
+        self.assertTrue(mutual['InitSlot']['closed'] and mutual['Prefix']['closed'])
+
+    def test_a_new_or_missing_constructor_call_is_refused(self):
+        self.refused('src/init/driver.rs', '#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;',
+                     '#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;\npub(crate) fn extra<T>(p: core::ptr::NonNull<T>) {\n'
+                     '    let _slot = unsafe { super::InitSlot::new(p) };\n}', 'unpinned site')
+        self.refused('src/clone.rs', 'unsafe { crate::init::prefix::initialize(ptr, N, &mut initialize) }',
+                     'unsafe { crate::init::prefix::initialize(ptr, N, &mut initialize) }.and(unsafe { '
+                     'crate::init::prefix::initialize(ptr, N, &mut initialize) })', 'call site changed or missing')
+
+    def test_a_stated_caller_row_keeps_both_owners_open(self):
+        import slot_owners as s
+        for key in (('InitSlot', 'src/scratch.rs', 'Scratch', 'try_resize_with_init'),
+                    ('Prefix', 'src/boxed/slice.rs', 'Box', 'try_init_slice_in')):
+            result = s.resolve(self.rows(stated={key}))
+            # One open owner keeps the other open (joint closure).
+            self.assertFalse(result['InitSlot']['closed'] or result['Prefix']['closed'])
+            self.assertEqual([(e['file'], e['function']) for e in result[key[0]]['blocking_callers']], [(key[1], key[3])])
+        missing = [r for r in self.rows() if r['site']['function'] != 'clone_node']
+        self.assertFalse(s.resolve(missing)['Prefix']['closed'])
+        forged = s.resolve(self.rows(stated={('InitSlot', 'src/scratch.rs', 'Scratch', 'try_resize_with_init')}))
+        forged['InitSlot']['closed'] = forged['Prefix']['closed'] = True
+        with self.assertRaisesRegex(AssertionError, 'closed while a caller row is stated'):
+            s.consistent(forged)
+        half = s.resolve(self.rows())
+        half['Prefix']['closed'] = False
+        with self.assertRaisesRegex(AssertionError, 'not closed jointly'):
+            s.consistent(half)
+
+    def test_an_uncovered_body_site_keeps_both_owners_open(self):
+        import slot_owners as s
+        key = ('Prefix', 'lend', 'src/init/prefix.rs', 'initialize', '&mutprefix.state')
+        table = {**s.BODY_SITES, key: ('uncovered', None)}
+        result = s.resolve(self.rows(), table)
+        self.assertFalse(result['InitSlot']['closed'] or result['Prefix']['closed'])
+
+    def test_a_trusted_write_outside_the_two_functions_is_refused(self):
+        import slot_owners as s
+        for key in (('InitSlot', 'write', 'src/init.rs', 'write', 'self.initialized=true'),
+                    ('InitSlot', 'write', 'src/init.rs', 'finish', 'self.initialized=false'),
+                    ('Prefix', 'write', 'src/init/prefix.rs', 'initialize', 'prefix.state=Checked::new(0)')):
+            with self.subTest(key=key), self.assertRaisesRegex(AssertionError, 'the acceptance does not list'):
+                s.check_dispositions(ROOT, {**s.BODY_SITES, key: ('trust-boundary', 'public-unsafe-caller')})
+        key = next(iter(s.TRUST_WRITES))
+        with self.assertRaisesRegex(AssertionError, 'trust item'):
+            s.check_dispositions(ROOT, {**s.BODY_SITES, key: ('trust-boundary', 'core-semantics')})
+        with self.assertRaisesRegex(AssertionError, 'not in a group'):
+            s.check_dispositions(ROOT, {**s.BODY_SITES, key: ('harness', ('init::proofs::not_a_harness',))})
+
+    def test_a_changed_pinned_body_is_refused(self):
+        for file, old, new in (
+                ('src/init.rs', '            Some(unsafe { self.ptr.as_ref() })', '            Some(unsafe { &*self.ptr.as_ptr() })'),
+                ('src/init/prefix.rs', '    if !core::mem::needs_drop::<T>() {', '    if !core::mem::needs_drop::<T>() || false {')):
+            self.refused(file, old, new, 'slot owner body changed')
+        # A new write of a word, in a body that had none.
+        self.refused('src/init.rs', '        Ok(self.ptr)\n', '        self.initialized = false;\n        Ok(self.ptr)\n', 'body sites changed')
+
+    def test_the_form_applied_to_another_type_is_refused(self):
+        import slot_owners as s
+        original = s.OWNERS
+        try:
+            s.OWNERS = original + ('Capacity',)
+            with self.assertRaisesRegex(AssertionError, 'applied to another type'):
+                s.resolve(self.rows())
+        finally:
+            s.OWNERS = original
+        result = s.resolve(self.rows())
+        result['Capacity'] = dict(closed=True, callers=[], uncovered=[])
+        with self.assertRaisesRegex(AssertionError, 'applied to another type'):
+            s.consistent(result)
+
+    def test_rows_only_in_the_listed_contexts(self):
+        from premise_status import (INSTANTIATED, STATED_NOT_PROVED, check_instantiated, disposition)
+        closed = {name: dict(closed=True) for name in ('Buffer', 'Vec', 'BinaryHeap', 'ScratchBuf', 'Scratch', 'VecDeque',
+                                                       'IntoIter', 'Capacity', 'InitSlot', 'Prefix')}
+        good = [(dict(file='src/init.rs', function='write', context="InitSlot < '_ , T >"), 'init_slot_owner'),
+                (dict(file='src/init.rs', function='try_init_array', context="InitSlot < '_ , [T ; N] >"), 'init_slot_owner'),
+                (dict(file='src/init/prefix.rs', function='drop', context='Prefix < T >'), 'prefix_owner'),
+                (dict(file='src/init/prefix.rs', function='initialize_one', context=''), 'prefix_owner'),
+                (dict(file='src/init/prefix.rs', function='initialize', context=''), 'prefix_owner')]
+        for site, contract in good:
+            self.assertEqual(disposition(contract, {contract}, closed, site), INSTANTIATED)
+            # An open owner leaves the row stated.
+            self.assertEqual(disposition(contract, {contract}, {}, site), STATED_NOT_PROVED)
+        near = [(dict(file='src/init.rs', function='write', context="InitSlot < 'a , T >"), 'init_slot_owner'),
+                (dict(file='src/init.rs', function='as_uninit_ptr', context="InitSlot < '_ , T >"), 'init_slot_owner'),
+                (dict(file='src/init.rs', function='try_init_array', context="InitSlot < '_ , [T ; M] >"), 'init_slot_owner'),
+                (dict(file='src/init/prefix.rs', function='drop', context='Prefix < U >'), 'prefix_owner'),
+                (dict(file='src/init/prefix.rs', function='initialize_two', context=''), 'prefix_owner'),
+                (dict(file='src/init/driver.rs', function='initialize', context=''), 'prefix_owner'),
+                (dict(file='src/init/prefix.rs', function='initialize', context=''), 'init_slot_owner')]
+        for site, contract in near:
+            with self.subTest(site=site), self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
+                check_instantiated(ROOT, closed, [(site, contract)])
 
 if __name__=='__main__':unittest.main()

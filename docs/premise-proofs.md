@@ -16017,3 +16017,29 @@ Not run:
 - `scripts/source_certificate.py`, including the full foundation run;
 - `cargo test`, clippy and Miri. Only a `cfg(kani)` file under `src/`
   changed.
+
+#### Coordinator verification of the two fresh-allocation rows (merge `771e689`, 2026-12-17)
+
+The coordinator merged `9f151e0` as `771e689` and reran the checks one at a
+time on the merged tree. Under `src/` only `src/proofs.rs` changed;
+`src/lib.rs` declares it under `#[cfg(kani)]`, so the machine-code comparison
+was not run.
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0 |
+| `python3 scripts/test_verify.py` | 149 tests OK |
+| `python3 scripts/check_unsafe_inventory.py` | pass |
+| `bash scripts/verify.sh` (quick) | PASS |
+| `python3 scripts/verify_source.py --group budget --group layout --mutations` | exit 0; the three part-2 controls detected |
+| `fresh_allocation.check` on that run's summary, then recount | `premise-stated-not-proved` 442 to 440, `instantiated-kani+trust@fresh-allocation` 2, `unproved` 0, 1197 rows |
+
+Three coordinator probes on a scratch copy of the tree were refused by
+`fresh_allocation.check_body`: `ptr.add(0)` at the `InitSlot::new` call, a
+shadowing `let ptr = ptr;` before `prefix::initialize`, and `len + 1` at that
+call.
+
+Limits, unchanged from the basis text: the allocator model is the trust item
+`allocator-storage`; "unwritten and exclusive against the local guard" rests
+on the pinned bodies by review and is not solver-proved. Not run:
+`scripts/source_certificate.py`, Miri, Loom and the link profiles.

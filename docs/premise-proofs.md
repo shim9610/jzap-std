@@ -15385,3 +15385,21 @@ widened, for these four rows only, to a chain of pinned bodies.
   other than 0; the form applied to any other row.
 - No product change. The rows are not counted until the checks and controls
   pass and the coordinator reruns them.
+
+#### Owner decision: `core-semantics` at the `for_slice` site of a `Capacity` closure (2026-12-17)
+
+Rows `capacity.rs:63, :64, :83, :84, :97` (`capacity_bytes`). The owner chose
+option 2 of two (1: leave stated; 2: allow the one site):
+
+- `Capacity` may be closed as an owner in the approved `instantiated-kani`
+  form (`T = ()` plus the sized pointer-free instantiations).
+- In that closure, the literal of `Capacity::for_slice` alone may take the
+  existing fixed item `core-semantics` (a valid Rust slice satisfies its
+  array byte bound). No new trust item. Every other site keeps the existing
+  admitted dispositions.
+- Controls that must be refused: `core-semantics` at any other site of the
+  `Capacity` closure; `core-semantics` at a closure site of any other owner;
+  a changed `for_slice` body.
+- No product behaviour change; a `cfg(kani)`-only product edit needs the
+  machine-code identity check. If the Kani closure does not pass, the rows
+  stay stated and the session reports.

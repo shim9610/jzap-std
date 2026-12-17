@@ -58,6 +58,9 @@ KERNELS = {
     'merge': ('merge', 'merge-leaves', 'merge-internal'),
     'steal_left': ('steal_left', 'steal-left-leaves', 'steal-left-internal'),
     'steal_right': ('steal_right', 'steal-right-leaves', 'steal-right-internal'),
+    'set_child (link)': ('set_child', 'link', None),
+    'move_suffix': ('move_suffix', 'move-suffix', None),
+    'remove_leaf': ('remove_leaf', 'remove-leaf', None),
 }
 CAMPAIGN_RESULTS = ROOT / 'target/verification/btree-campaign/results.json'
 
@@ -212,6 +215,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             labels.append('sampled; campaign ' + status)
         if uses_map_words:
             labels.append('map words by model projection')
+        labels += row.get('labels', [])
         out[contract] = dict(rows=count, would_move=not reasons, basis=basis if not reasons else None,
                              candidate_basis=basis, statements=statements, theorems=named, labels=labels,
                              blockers=row.get('blockers'),

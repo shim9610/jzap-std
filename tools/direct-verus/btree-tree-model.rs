@@ -1762,4 +1762,170 @@ pub proof fn searched_insert_premises(t: Tree, h: nat, reply: spec_fn(nat, nat) 
     }
 }
 
+
+// `node::move_suffix` and `node::remove_leaf` in the model, the two node
+// kernels of `try_split_off` and `remove_at`, with the refinement lemmas that
+// take exactly the Kani statements as hypotheses.
+pub open spec fn m_move_suffix(t: Tree, i: nat, r0: Tree) -> (Tree, Tree) {
+    if t.kids.len() == 0 {
+        (Tree { count: i, kids: Seq::empty() }, Tree { count: (t.count - i) as nat, kids: Seq::empty() })
+    } else {
+        (Tree { count: i, kids: t.kids.subrange(0, i + 1 as int) },
+         Tree { count: (t.count - i) as nat, kids: seq![r0] + t.kids.subrange(i + 1 as int, t.kids.len() as int) })
+    }
+}
+
+pub open spec fn m_remove_leaf(t: Tree) -> Tree {
+    Tree { count: (t.count - 1) as nat, kids: t.kids }
+}
+
+pub proof fn move_suffix_refines(ol: Node, or: Node, nl: Node, nr: Node, i: usize, internal: bool,
+    sub: spec_fn(usize) -> Tree)
+    requires spec_move_suffix_post(ol, or, nl, nr, i, internal),
+    ensures
+        abs(nl, internal, sub) == m_move_suffix(abs(ol, internal, sub), i as nat, sub(or.kids[0])).0,
+        abs(nr, internal, sub) == m_move_suffix(abs(ol, internal, sub), i as nat, sub(or.kids[0])).1,
+{
+    let t = abs(ol, internal, sub);
+    if internal {
+        assert(abs(nl, internal, sub).kids =~= t.kids.subrange(0, i + 1 as int));
+        assert(abs(nr, internal, sub).kids =~= seq![sub(or.kids[0])] + t.kids.subrange(i + 1 as int, t.kids.len() as int));
+    }
+}
+
+pub proof fn remove_leaf_refines(old: Node, new: Node, i: usize, sub: spec_fn(usize) -> Tree)
+    requires spec_remove_leaf_post(old, new, i),
+    ensures abs(new, false, sub) == m_remove_leaf(abs(old, false, sub)),
+{
+    assert(abs(new, false, sub).kids =~= abs(old, false, sub).kids);
+}
+
+/// `msplit` is `m_move_suffix` at every level: the left node keeps edge `i`,
+/// whose subtree is split further, and the pillar node's edge zero takes the
+/// right part of that child.
+pub proof fn msplit_is_move_suffix(t: Tree, h: nat, path: Seq<nat>)
+    requires loose(t, h), spath_ok(t, h, path),
+    ensures
+        h == 0 ==> msplit(t, h, path) == m_move_suffix(t, path[0], t),
+        h > 0 ==> ({
+            let rest = path.subrange(1, path.len() as int);
+            let (lc, rc) = msplit(t.kids[path[0] as int], (h - 1) as nat, rest);
+            let (l, r) = m_move_suffix(t, path[0], rc);
+            msplit(t, h, path) == (Tree { count: l.count, kids: l.kids.update(path[0] as int, lc) }, r)
+        }),
+{
+    if h > 0 {
+        let i = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let (lc, rc) = msplit(t.kids[i as int], (h - 1) as nat, rest);
+        let (l, r) = m_move_suffix(t, i, rc);
+        assert(t.kids.len() == t.count + 1);
+        assert(l.kids.update(i as int, lc) =~= t.kids.subrange(0, i as int).push(lc));
+        assert(r.kids =~= seq![rc] + t.kids.subrange((i + 1) as int, t.kids.len() as int));
+    } else {
+        assert(t.kids.len() == 0);
+    }
+}
+
+/// `rem` at a leaf is `m_remove_leaf`.
+pub proof fn rem_leaf_is_remove_leaf(t: Tree, path: Seq<nat>)
+    ensures rem(t, 0, path) == m_remove_leaf(t),
+{
+}
+
+
+// The path loop of `try_split_off` (a reviewed projection of the pinned
+// product body): at each level the index moves right while the user's
+// comparison says the stored key is below the split key. `below` is an
+// arbitrary function of the level and the index.
+pub open spec fn lscan(count: nat, i: nat, h: nat, below: spec_fn(nat, nat) -> bool) -> nat
+    decreases count - i,
+{
+    if i < count && below(h, i) { lscan(count, i + 1, h, below) } else { i }
+}
+
+pub proof fn lscan_props(count: nat, i: nat, h: nat, below: spec_fn(nat, nat) -> bool)
+    requires i <= count,
+    ensures lscan(count, i, h, below) <= count,
+    decreases count - i,
+{
+    if i < count && below(h, i) { lscan_props(count, i + 1, h, below); }
+}
+
+pub open spec fn m_split_path(t: Tree, h: nat, below: spec_fn(nat, nat) -> bool) -> Seq<nat>
+    decreases h,
+{
+    let i = lscan(t.count, 0, h, below);
+    if h == 0 { seq![i] } else { seq![i] + m_split_path(t.kids[i as int], (h - 1) as nat, below) }
+}
+
+/// Whatever the user's comparison replies, the path of `try_split_off` is
+/// admitted by `msplit`.
+pub proof fn split_path_ok(t: Tree, h: nat, below: spec_fn(nat, nat) -> bool)
+    requires loose(t, h),
+    ensures spath_ok(t, h, m_split_path(t, h, below)),
+    decreases h,
+{
+    let i = lscan(t.count, 0, h, below);
+    lscan_props(t.count, 0, h, below);
+    if h > 0 {
+        assert(loose(t.kids[i as int], (h - 1) as nat));
+        split_path_ok(t.kids[i as int], (h - 1) as nat, below);
+        let p = m_split_path(t, h, below);
+        assert(p.subrange(1, p.len() as int) =~= m_split_path(t.kids[i as int], (h - 1) as nat, below));
+    }
+}
+
+/// The cursor `commit_insert` returns: the inserted pair is at an index below
+/// the count of the node that holds it after the leaf step.
+pub proof fn place_returns_the_pair(t: Tree, e: nat, right: Option<Tree>)
+    requires t.count <= 11, e <= t.count,
+    ensures match place(t, e, right) {
+        Ins::Fit(n) => e < n.count,
+        Ins::Split(l, r) => if e <= splitpoint(e) { e < l.count } else { ((e - (splitpoint(e) + 1)) as nat) < r.count },
+    },
+{
+}
+
+
+// `node::set_child(node, i, child)` at any edge in the model, and the
+// construction of `clone_node`: a node with the source's count whose edges
+// `0..=count` are linked one by one to the clones of the source's children
+// (the identity model: clone faithfulness is projection-only).
+pub open spec fn m_link(t: Tree, i: nat, c: Tree) -> Tree {
+    Tree { count: t.count, kids: t.kids.update(i as int, c) }
+}
+
+pub proof fn link_refines(old: Node, new: Node, i: usize, child: usize, child_count: usize, sub: spec_fn(usize) -> Tree)
+    requires spec_link_post(old, new, i, child, child_count),
+    ensures abs(new, true, sub) == m_link(abs(old, true, sub), i as nat, sub(child)),
+{
+    assert(abs(new, true, sub).kids =~= abs(old, true, sub).kids.update(i as int, sub(child)));
+}
+
+pub open spec fn links(t: Tree, s: Tree, k: nat) -> Tree
+    decreases k,
+{
+    if k == 0 { t } else { m_link(links(t, s, (k - 1) as nat), (k - 1) as nat, m_clone(s.kids[k - 1])) }
+}
+
+proof fn links_prefix(t: Tree, s: Tree, k: nat)
+    requires t.kids.len() == s.kids.len(), k <= s.kids.len(),
+    ensures links(t, s, k).count == t.count, links(t, s, k).kids.len() == t.kids.len(),
+        forall|j: int| 0 <= j < k ==> #[trigger] links(t, s, k).kids[j] == s.kids[j],
+    decreases k,
+{
+    if k > 0 { links_prefix(t, s, (k - 1) as nat); }
+}
+
+/// After the pair loop (the count) and the child loop (every edge), the node
+/// `clone_node` builds is the source node.
+pub proof fn clone_links_give_the_source(t: Tree, s: Tree)
+    requires t.count == s.count, t.kids.len() == s.kids.len(),
+    ensures links(t, s, s.kids.len()) == s,
+{
+    links_prefix(t, s, s.kids.len());
+    assert(links(t, s, s.kids.len()).kids =~= s.kids);
+}
+
 }

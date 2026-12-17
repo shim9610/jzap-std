@@ -65,19 +65,18 @@ PACKED = 'push_keeps_loose, push_root_keeps_loose, pillar_is_loose, push_keeps_p
 SEARCH_THEOREMS = 'searched_insert_premises, search_paths_ok, scan_props'
 BULK_ENTRY = ('new reviewed projections of try_from_sorted_source and try_append (the empty map and leaf = None '
               'that the bulk_push call sites of the kernel start from)')
-RETURNED_CURSOR = 'model theorem: the cursor commit_insert returns names the inserted pair'
-SET_CHILD = ('new reviewed projections of the other callers of the set_child kernel: clone_node, '
-             'try_split_off, node::fix')
+REMOVE_AT = 'remove_at (removal group)'
+SPLIT_PATH = 'split_path_ok, lscan_props'
 ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the projected bodies (beyond root/height/len)'
 
 
 def row(status, kernels=(), theorem=None, callers=(), projection=(), local_step=(), model=(), map_words=False,
-        caller=None, pins_needed=()):
+        caller=None, pins_needed=(), labels=()):
     """One contract. `projection`: new reviewed projections (each a new trust item, owner);
     `local_step`: Kani local steps not built; `model`: models or theorem uses that do not exist."""
     blockers = dict(projection=list(projection), local_step=list(local_step), model=list(model))
     return dict(status=status, kernels=list(kernels), caller=caller, theorem=theorem, callers=list(callers),
-                pins_needed=list(pins_needed), blockers=blockers, map_words=map_words,
+                pins_needed=list(pins_needed), blockers=blockers, map_words=map_words, labels=list(labels),
                 missing=[f'{kind}: {item}' for kind, items in (('new projection', projection),
                                                                ('local step', local_step), ('model', model))
                          for item in items])
@@ -98,24 +97,19 @@ MAP = {
     'btree_actual_split': row('candidate', ['split'], 'split_refines; insert_premises_hold', ['commit_insert']),
     'btree_actual_merge': row('needs-projection', ['merge'], 'merge_refines, merge_keeps_loose, ' + REMOVAL + ', '
                               + SPLIT_OFF, ['remove_at', 'fix_border', 'fix_packed_border'],
-                              projection=['remove_at', 'fix_border', 'fix_packed_border'],
-                              local_step=['remove_leaf (runs before the rebalance of remove_at)',
-                                          'move_suffix (runs before fix_border)'],
+                              projection=[REMOVE_AT, 'fix_packed_border (bulk group)'],
                               model=['packed border model (fix_packed_border)']),
     'btree_actual_steal_left': row('needs-projection', ['steal_left'], 'steal_left_refines, steal_left_keeps_loose, '
                                    + REMOVAL + ', ' + SPLIT_OFF, ['remove_at', 'fix_border', 'fix_packed_border'],
-                                   projection=['remove_at', 'fix_border', 'fix_packed_border'],
-                                   local_step=['remove_leaf', 'move_suffix'],
+                                   projection=[REMOVE_AT, 'fix_packed_border (bulk group)'],
                                    model=['packed border model (fix_packed_border)']),
     'btree_actual_steal_right': row('needs-projection', ['steal_right'], 'steal_right_refines, '
                                     'steal_right_keeps_loose, ' + REMOVAL + ', ' + SPLIT_OFF,
-                                    ['remove_at', 'fix_border'], projection=['remove_at', 'fix_border'],
-                                    local_step=['remove_leaf', 'move_suffix']),
-    'btree_actual_move_suffix': row('needs-local-step', ['move_suffix'], SPLIT_OFF, ['try_split_off'],
-                                    projection=['try_split_off'],
-                                    local_step=['Kani local step of move_suffix at a free height']),
-    'btree_actual_remove_leaf': row('needs-local-step', ['remove_leaf'], REMOVAL, ['remove_at'],
-                                    projection=['remove_at'], local_step=['Kani local step of remove_leaf']),
+                                    ['remove_at', 'fix_border'], projection=[REMOVE_AT]),
+    'btree_actual_move_suffix': row('candidate', ['move_suffix'], 'move_suffix_refines, msplit_is_move_suffix, '
+                                    + SPLIT_PATH + ', ' + SPLIT_OFF, ['try_split_off']),
+    'btree_actual_remove_leaf': row('needs-projection', ['remove_leaf'], 'remove_leaf_refines, '
+                                    'rem_leaf_is_remove_leaf, ' + REMOVAL, ['remove_at'], projection=[REMOVE_AT]),
     'btree_actual_leaf_edge': row('needs-model', callers=['BorrowState'],
                                   model=['borrowed iterator model (leaf-edge frontier)']),
     'btree_actual_drop_skip': row('needs-model', callers=['IntoIter::drop_next'], map_words=True,
@@ -123,8 +117,7 @@ MAP = {
     # node.rs primitives: every caller must be covered (condition 6)
     **{name: row('needs-callers', callers=['the node kernels and every function that calls the primitive'],
                  projection=['every product caller of the primitive that is not projected (remove_at, '
-                             'try_split_off, fix_border, fix_packed_border, clone_node, search, the iterators)'],
-                 local_step=['move_suffix', 'remove_leaf'],
+                             'fix_packed_border, the bulk entry points, the iterators, the views)'],
                  model=['iterator, range, view, clone (node level) and destruction models'])
        for name in PRIMITIVES},
     'btree_cleanup_prefix': row('needs-model', callers=['NodeGuard', 'Spares', 'InsertPlan'],
@@ -140,55 +133,46 @@ MAP = {
        for name in LOOPS},
     'btree_plan_caller': row('candidate', [], SEARCH_THEOREMS + ', insert_premises_hold, insert_height_below',
                              caller='btree_plan_caller', map_words=True),
-    'btree_commit_split_caller': row('needs-projection', ['insert', 'split', 'set_child (root link)'],
+    'btree_commit_split_caller': row('candidate', ['insert', 'split', 'set_child (root link)'],
                                      INSERT + ', split_refines, insert_root_words, insert_height_below, '
-                                     + SEARCH_THEOREMS, caller='btree_commit_split_caller', map_words=True,
-                                     projection=[SET_CHILD], local_step=['move_suffix (try_split_off)']),
-    'btree_rebalance_caller': row('needs-local-step', ['remove_leaf', 'merge', 'steal_left', 'steal_right'],
-                                  REMOVAL + ', rem_root_words, shrink_root_words', caller='btree_rebalance_caller',
-                                  map_words=True, projection=['remove_at, pop_first, pop_last, remove_entry, '
-                                                              'OccupiedEntry::remove_entry'],
-                                  local_step=['Kani local step of remove_leaf']),
-    'btree_split_off_caller': row('needs-local-step', ['move_suffix', 'set_child (root link)'], SPLIT_OFF,
-                                  caller='btree_split_off_caller', map_words=True,
-                                  projection=['try_split_off and its search loop over user comparisons', SET_CHILD],
-                                  local_step=['Kani local step of move_suffix at a free height']),
+                                     + SEARCH_THEOREMS, caller='btree_commit_split_caller', map_words=True),
+    'btree_rebalance_caller': row('needs-projection', ['remove_leaf', 'merge', 'steal_left', 'steal_right'],
+                                  REMOVAL + ', rem_root_words, shrink_root_words, remove_leaf_refines, '
+                                  'rem_leaf_is_remove_leaf', caller='btree_rebalance_caller', map_words=True,
+                                  projection=[REMOVE_AT + ', pop_first, pop_last, remove_entry, '
+                                              'OccupiedEntry::remove_entry, first_cursor, last_cursor',
+                                              'fix_packed_border (bulk group; another caller of steal_left)'],
+                                  model=['predecessor path of an internal pair (Cursor::last) and the first and '
+                                         'last cursors']),
+    'btree_split_off_caller': row('candidate', ['move_suffix', 'set_child (root link)'],
+                                  SPLIT_OFF + ', ' + SPLIT_PATH + ', msplit_is_move_suffix, move_suffix_refines, '
+                                  'pillar_is_loose', caller='btree_split_off_caller', map_words=True),
     'btree_pillar_caller': row('needs-projection', ['set_child (root link)'], 'pillar_is_loose, pillar_is_packed, '
-                               'pillar_words', caller='btree_pillar_caller', map_words=True,
-                               projection=[SET_CHILD], local_step=['move_suffix (try_split_off)']),
+                               'pillar_words', caller='btree_pillar_caller', map_words=True, projection=[BULK_ENTRY]),
     'btree_bulk_push_caller': row('needs-projection', ['insert', 'set_child (root link)'],
                                   PACKED + ', first_pair_words, push_root_words, push_root_height_below',
-                                  caller='btree_bulk_push_caller', map_words=True,
-                                  projection=[SET_CHILD, 'try_from_sorted_source and try_append (the empty map and '
-                                              'leaf = None that bulk_push starts from)'],
-                                  local_step=['move_suffix (try_split_off)']),
+                                  caller='btree_bulk_push_caller', map_words=True, projection=[BULK_ENTRY]),
     'btree_cursor_state': row('needs-model', callers=['struct literals of State, BorrowState and the map',
                                                       'node::parent', '14 Send/Sync impls'], map_words=True,
                               model=['iterator model', 'the 14 auto-trait rows follow the Send/Sync direction']),
     'btree_borrow_interval_caller': row('needs-model', caller='btree_borrow_interval_caller',
                                         callers=['BorrowState::interval', 'try_range', 'try_range_mut'],
                                         model=['range model']),
-    'btree_shrink_caller': row('needs-local-step', [], 'shrink_root_words, rem_props, border_props',
+    'btree_shrink_caller': row('needs-projection', [], 'shrink_root_words, rem_props, border_props',
                                caller='btree_shrink_caller', callers=['shrink_root'], map_words=True,
-                               projection=['shrink_root and its callers remove_at, fix_border'],
-                               local_step=['remove_leaf (remove_at)', 'move_suffix (try_split_off)']),
-    'btree_commit_fit_caller': row('needs-projection', ['insert', 'split', 'set_child (root link)'],
-                                   'fit_changes_one_leaf, insert_premises_hold, ' + SEARCH_THEOREMS,
-                                   caller='btree_commit_fit_caller', map_words=True,
-                                   callers=['commit_fit', 'try_insert_at', 'try_insert_with'],
-                                   projection=[SET_CHILD + ' (try_insert_with reads the pair commit_insert returns)'],
-                                   local_step=['move_suffix (try_split_off)'], model=[RETURNED_CURSOR]),
-    'btree_clone_caller': row('needs-model', [], 'clone_words', caller='btree_clone_caller',
+                               projection=[REMOVE_AT + ' (the other caller of shrink_root)']),
+    'btree_commit_fit_caller': row('candidate', ['insert', 'split', 'set_child (root link)'],
+                                   'fit_changes_one_leaf, insert_premises_hold, place_returns_the_pair, '
+                                   + SEARCH_THEOREMS, caller='btree_commit_fit_caller', map_words=True,
+                                   callers=['commit_fit', 'try_insert_at', 'try_insert_with']),
+    'btree_clone_caller': row('candidate', ['set_child (link)'], 'clone_words, link_refines, '
+                              'clone_links_give_the_source', caller='btree_clone_caller',
                               callers=['clone_node', 'try_clone', 'try_clone_from', 'try_clone_in'], map_words=True,
-                              projection=['clone_node as a projected body of the local induction (its pin in '
-                                          'owner_closure.py serves the map words only)', SET_CHILD],
-                              local_step=['move_suffix (try_split_off)'],
-                              model=['node-level use of the identity clone model (approved for root/height/len '
-                                     'only; clone faithfulness is projection-only)']),
-    'btree_fix_border_caller': row('needs-local-step', ['merge', 'steal_left', 'steal_right'], SPLIT_OFF,
+                              labels=['identity model; clone faithfulness is projection-only']),
+    'btree_fix_border_caller': row('needs-projection', ['merge', 'steal_left', 'steal_right'], SPLIT_OFF,
                                    caller='btree_fix_border_caller', callers=['fix_border'], map_words=True,
-                                   projection=['fix_border, try_split_off', 'remove_at (other caller of the kernels)'],
-                                   local_step=['move_suffix', 'remove_leaf']),
+                                   projection=[REMOVE_AT + ' (another caller of the kernels)',
+                                               'fix_packed_border (bulk group; another caller of steal_left)']),
     'btree_packed_border_caller': row('needs-model', ['steal_left'], PACKED + ', full_is_packed, packed_is_loose',
                                       caller='btree_packed_border_caller',
                                       callers=['fix_packed_border', 'try_from_sorted_source', 'Repair::drop'],

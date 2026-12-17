@@ -3852,8 +3852,8 @@ class BTreeLocalTests(unittest.TestCase):
     def test_connection_holds_and_every_text_defect_is_refused(self):
         import btree_local
         report = btree_local.check(ROOT)
-        self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link', 'merge-leaves', 'steal-left-leaves', 'steal-right-leaves'])
-        self.assertEqual([row['refines'] for row in report['statements'][3:]], ['merge_refines', 'steal_left_refines', 'steal_right_refines'])
+        self.assertEqual([row['statement'] for row in report['statements']], ['split', 'insert', 'root-link', 'merge-leaves', 'steal-left-leaves', 'steal-right-leaves', 'move-suffix', 'remove-leaf', 'link'])
+        self.assertEqual([row['refines'] for row in report['statements'][3:]], ['merge_refines', 'steal_left_refines', 'steal_right_refines', 'move_suffix_refines', 'remove_leaf_refines', 'link_refines'])
         self.assertEqual(report['pins'], btree_local.PINS)
         self.assertEqual(sorted(report['open']), ['merge-internal', 'steal-left-internal', 'steal-right-internal'])
         self.assertTrue(all('out-of-memory' in text or 'not run' in text for text in report['open'].values()))
@@ -3863,6 +3863,7 @@ class BTreeLocalTests(unittest.TestCase):
                          ['statement-file-changed', 'harness-assertion-dropped', 'harness-assumption-added',
                           'model-hypothesis-widened', 'model-reads-another-statement-file', 'product-kernel-changed',
                           'projected-body-changed', 'projected-search-body-changed', 'projected-entry-body-changed',
+                          'projected-split-off-body-changed', 'projected-clone-body-changed', 'projected-fix-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 

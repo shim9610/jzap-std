@@ -15485,3 +15485,41 @@ other units' work has stopped, to be done in one step together with the two
 `reserve`/`commit` rows (re-pin of every affected call site, rule F on all
 binaries, and a rerun of the affected units' checks). It needs a new owner
 go-ahead at that time.
+
+#### Owner decision: the B-tree projections are widened under the temporary exception (2026-12-17)
+
+The B-tree session reported (`0ce04b9`) that nothing more can be wired under
+the existing rules: 2 rows would move, 219 stay. The owner chose option 2 of
+three (1: Kani local steps only; 2: widen the projections; 3: stop the
+B-tree unit):
+
+- (b) Kani local steps on the product code for `remove_leaf` and
+  `move_suffix`.
+- (a) New projections of `search`, `remove_at`, `try_split_off`,
+  `fix_border`, `fix_packed_border`, `clone_node`, `node::fix`, `shrink_root`
+  and the bulk entry points.
+- (c) New models where a contract has none: the packed border, iterator,
+  range, view, destruction, traversal and append credit.
+- A node-level use of a verified model theorem is allowed for a row whose
+  enclosing body is a pinned projected body. This goes beyond the earlier
+  `model-theorem` approval for BTreeMap `root`, `height` and `len`.
+
+Conditions:
+
+- Everything stays under the temporary non-blocking exception of `2edbc0f`.
+  Rows take only the two existing projection bases
+  (`local-induction@projection`, `model-projection@sampled-kani`), reported
+  under their own names and never as proved. The owner has said the
+  exception will end and these rows will block later; that is unchanged. The
+  faithfulness of each projection to the product body rests on review, not
+  on a tool.
+- Every projected body is pinned, and every projection has controls: a
+  changed product body is refused, and a defect seeded in the model or in
+  the correspondence is detected.
+- No new kind of trust beyond the projections above. Anything else is a
+  stop-and-report point. No product behaviour change; a `cfg(kani)`-only
+  product edit needs the machine-code identity check with the B-tree
+  binaries.
+- The 900-hour campaign is not run.
+- Work in checkpoints of one function group at a time. Rows are not counted
+  until the coordinator reruns the checks of a checkpoint.

@@ -15862,3 +15862,120 @@ covered by item (1) plus the pinned body. Neither exists today.
 Not done: step 2 (implementation). The task allows it only when everything fits
 existing forms. Nothing was counted; the two Box rows and the `InitSlot` /
 `Prefix` rows stay `premise-stated-not-proved`.
+
+### Basis `instantiated-kani+trust@fresh-allocation`: the two Box caller rows (2026-12-17)
+
+Applies:
+- part 2 of "Owner decision: the pointer returned by `storage::allocate`
+  (2026-12-17)" (`ec08913`);
+- the basis the coordinator accepted for it under rule A on 2026-12-17,
+  reported to the owner after the fact. The owner may reverse it.
+
+The rows are `src/boxed.rs:81` (`Box::try_init_in`, `InitSlot::new`) and
+`src/boxed/slice.rs:58` (`Box::<[T]>::try_init_slice_in`,
+`prefix::initialize`). No product file changed. The harness is in the existing
+`#[cfg(kani)]` file `src/proofs.rs` (`src/lib.rs:66`), so rule F does not
+apply.
+
+**Part 2: the Kani harness.**
+`proofs::allocate_pointer::allocate_returns_the_allocator_result_or_an_aligned_address`
+is in group `budget`, among its `EXTRA` stubbing runs.
+
+- `alloc::alloc::alloc` and `alloc_zeroed` are stubbed by one model. It
+  returns an arbitrary address, null included, and records the address and
+  the call count. This model is the trust item `allocator-storage` (part 1).
+- The harness calls `storage::allocate` and `allocate_zeroed` with these
+  inputs:
+  - every valid `Layout`;
+  - both `zeroed` values;
+  - `Unmetered`, and `Local` and `Concurrent` over a fresh budget with an
+    arbitrary limit.
+- It asserts:
+  - at zero size, there is no allocator call and an `Ok` address is
+    `layout.align()`;
+  - otherwise, `Ok` is the allocator's non-null result unchanged;
+  - a null result gives `Err`.
+- Two covers: `Ok` at zero size and `Ok` at non-zero size.
+- Kani controls in `budget`, each mutating `allocate_impl`:
+  - `fresh-allocation-pointer-offset`;
+  - `fresh-allocation-zero-size-unaligned`;
+  - `fresh-allocation-null-accepted`.
+- `FOUNDATION_CONTROLS` is 210.
+
+**The basis** (`scripts/fresh_allocation.py`). It is reported under its own
+name. It is in `NAMED_BASES` and is not blocking, like
+`no-premise@pinned-chain`. It is apart from `instantiated-kani+trust`.
+
+The two sites are a fixed list (`SITES`). Each row is bound to its own
+contract in `tools/memory-proof/raw-owner.verus.rs`:
+- `fresh_allocation_slot_caller` requires `raw_valid(a)` and `a.cap == 1`;
+- `fresh_allocation_prefix_caller` requires `raw_valid(a)` and `a.cap == n`.
+
+The rows are routed there in `caller_bindings.py` by function and exact
+block text, before the file-level `boxed_to_owner` mapping.
+
+`fresh_allocation.check` runs in `source_certificate.py` against that run's
+foundation summary. It establishes:
+1. The part-2 receipt: the harness ran in `budget` with exit 0 and no
+   counterexample, and the three controls were detected.
+2. The trust item is `allocator-storage`, from the fixed list.
+3. The layout fact:
+   - `Layout::new::<T>()` (`core-semantics`) at `boxed.rs:81`;
+   - at `slice.rs:58`, `let layout = crate::layout::array::<T>(len)...?;`
+     immediately before the allocation, with group `layout` in the summary.
+4. The body and its text:
+   - each function item is pinned by sha256;
+   - the compacted body contains, once, the allocation with that layout,
+     `.cast::<T>()`, the `AllocationGuard` with the same layout expression,
+     and the call on `ptr`;
+   - `ptr` is bound once and never reassigned or lent mutably.
+
+Only then does the certificate add `fresh-allocation:checked`. Without it a
+row is stated, and `row` refuses the contract on any other row.
+
+The evidence text of each row says: "exclusivity: pinned body, reviewed, not
+solver-proved". That the fresh storage is unwritten and exclusive against the
+local guard is read from the pinned body. No solver proves it.
+
+**Controls** (`FreshAllocationTests`), each refused:
+- A third site: `try_new_in`, `try_copy_from_slice_in`, another file,
+  another pointer, or the two contracts swapped.
+- A changed body:
+  - a write to `ptr` before the call, at both sites;
+  - a different layout in the guard, at both sites;
+  - another layout source;
+  - an extra statement elsewhere in the body.
+- A missing or broken part-2 receipt:
+  - no summary, a failed summary, or no run;
+  - exit 1, or a counterexample;
+  - a control not detected;
+  - the `layout` group absent.
+- A trust item outside the list: `not-an-item`, `core-semantics`, or
+  `public-unsafe-caller`.
+
+Left out, as instructed: `boxed.rs:47`, `boxed.rs:152` and `slice.rs:82`.
+
+**Run.** All in this session, one job at a time. The coordinator reruns
+before counting.
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `cargo kani --lib --exact --harness proofs::allocate_pointer::... -Z stubbing` (alone) | VERIFICATION SUCCESSFUL, 2 of 2 covers satisfied | 11.6 s |
+| `python3 scripts/verify_source.py --group budget --mutations` | pass, source unchanged; 5 harnesses verified (4 plus the new one); 4 controls detected (3 new) | 3 min 50 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass, `source_closure_complete`, no reused prerequisite; owner composition 634 verified, 0 errors (the two new contracts); bindings 481 (91, 10, 132, 180), unchanged | 24 min 50 s |
+| `python3 -m unittest test_verify` | 149 tests OK (5 new in `FreshAllocationTests`) | 5 min 57 s |
+| `python3 scripts/check_unsafe_inventory.py` | pass | under 1 min |
+| `bash scripts/verify.sh --check docs --check format` | PASS | under 1 min |
+
+`premise_status.disposition` was evaluated on the owner-protocol bindings
+with the contract and `fresh-allocation:checked` present. Both rows come out
+`instantiated-kani+trust@fresh-allocation`.
+
+`fresh_allocation.check_receipt` passed on the `budget` summary of this
+session. The `layout` group was supplied by hand, because that run did not
+include it; the full foundation run includes it.
+
+Not run:
+- `scripts/source_certificate.py`, including the full foundation run;
+- `cargo test`, clippy and Miri. Only a `cfg(kani)` file under `src/`
+  changed.

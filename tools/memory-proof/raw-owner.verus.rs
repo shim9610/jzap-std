@@ -493,4 +493,27 @@ fn pinned_index_chain(n:usize)
         Ok(())
     });
 }
+
+// Issue #16, basis instantiated-kani+trust@fresh-allocation (coordinator
+// acceptance of 2026-12-17; scripts/fresh_allocation.py). The fresh `Ok`
+// pointer of storage::allocate handed straight to the call: its validity for
+// the layout is the trust item allocator-storage (what the allocator returns)
+// with the Kani-proved body of allocate_impl (what the library returns), and
+// the layout fact is Layout::new::<T>() or the verified layout::array result.
+// Exclusivity against the local guard: pinned body, reviewed, not solver-proved.
+spec fn fresh_allocation_result(a:RawStorage)->bool {
+    raw_valid(a)
+}
+// Box::try_init_in: InitSlot::new on storage for one T.
+fn fresh_allocation_slot_caller(a:RawStorage)
+    requires fresh_allocation_result(a), a.cap==1,
+{
+    let _=slice_caller(a,0,1);
+}
+// Box::<[T]>::try_init_slice_in: prefix::initialize on storage for `n` elements.
+fn fresh_allocation_prefix_caller(a:RawStorage,n:usize)
+    requires fresh_allocation_result(a), a.cap==n,
+{
+    prefix_driver_caller(a,n)
+}
 }

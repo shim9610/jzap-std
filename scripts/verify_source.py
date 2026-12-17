@@ -307,6 +307,10 @@ for _group, _names in CLOSURE.items():
 # these harnesses assume beyond the shared invariant: they are evidence for the
 # stated inputs only, not closure evidence.
 EXTRA = {
+    # Owner decision of 2026-12-17 (the pointer returned by storage::allocate), part 2: the
+    # allocator entries stubbed as the trust item allocator-storage (scripts/fresh_allocation.py).
+    'budget': [dict(harnesses=['proofs::allocate_pointer::allocate_returns_the_allocator_result_or_an_aligned_address'],
+                    cfgs=[], stubbing=True)],
     'buffer': [dict(harnesses=['boxed::buffer::proofs::sized::closure_' + name for name in (
         'reserve_preserves_the_invariant_for_every_sized_owner',
         'finish_transfers_exactly_the_length_of_every_sized_owner',
@@ -942,6 +946,19 @@ CONTROLS = [
      'Self::new_in(policy);\n        result.try_reserve_exact(capacity)?;',
      'Self::new_in(policy);\n        let _ = capacity;',
      'vec::growth_proofs::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner'),
+    # Owner decision of 2026-12-17, part 2 of the storage::allocate pointer (scripts/fresh_allocation.py).
+    ('fresh-allocation-pointer-offset', 'budget', 'src/storage.rs',
+     '        r.commit().retain();\n    }\n    Ok(ptr)',
+     '        r.commit().retain();\n    }\n    Ok(unsafe { NonNull::new_unchecked(ptr.as_ptr().wrapping_byte_add(1)) })',
+     'proofs::allocate_pointer::allocate_returns_the_allocator_result_or_an_aligned_address'),
+    ('fresh-allocation-zero-size-unaligned', 'budget', 'src/storage.rs',
+     'core::num::NonZeroUsize::new(layout.align())',
+     'core::num::NonZeroUsize::new(layout.align().wrapping_add(1))',
+     'proofs::allocate_pointer::allocate_returns_the_allocator_result_or_an_aligned_address'),
+    ('fresh-allocation-null-accepted', 'budget', 'src/storage.rs',
+     '        .ok_or(Error::Allocation {\n            size: layout.size(),\n            align: layout.align(),\n        })?',
+     '        .unwrap_or(NonNull::dangling())',
+     'proofs::allocate_pointer::allocate_returns_the_allocator_result_or_an_aligned_address'),
     # Issue #16, group A (owner decision of 2026-12-17): the Capacity closure harnesses.
     ('closure-capacity-validated-raw-count', 'vec-layout-growth', 'src/capacity.rs',
      '        Self {\n            count: Checked::new(count),\n            element: PhantomData,\n        }\n    }\n    #[inline]\n    pub(crate) fn get',

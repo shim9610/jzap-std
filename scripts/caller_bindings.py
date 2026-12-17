@@ -9,6 +9,7 @@ boundaries checked by Rust, the existing memory suites and their controls.
 import json,re,subprocess,tempfile
 from pathlib import Path
 from scanner_tools import scanner
+from fresh_allocation import SITES as FRESH_SITES
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -746,6 +747,10 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif (f,fn)==('src/clone.rs','array_from_fn') and 'prefix::initialize(' in compact(row['expression']):
             contract='local_array_initialize_caller'
         elif (f,fn)==('src/init.rs','from_raw'):contract='init_from_raw_caller'
+        # Coordinator acceptance of 2026-12-17 (scripts/fresh_allocation.py): the fresh storage::allocate
+        # pointer handed to InitSlot::new / prefix::initialize at exactly two pinned sites.
+        elif (f,fn) in FRESH_SITES and compact(row['expression'])==FRESH_SITES[(f,fn)]['call']:
+            contract=FRESH_SITES[(f,fn)]['contract']
         # Owner decision of 2026-12-17: the four get_unchecked rows of the [T; N] clones (scripts/pinned_chain.py).
         elif f=='src/clone.rs' and fn in ('try_clone','try_clone_into','try_clone_in','try_clone_into_in') \
                 and compact(row['context']).startswith('[T;N]') and compact(row['expression'])=='unsafe{self.get_unchecked(i)}':

@@ -17018,3 +17018,111 @@ the lengths were made constant. Only `cfg(kani)` files changed under `src/`
 
 Not run: `scripts/source_certificate.py` (where the two passes and the other
 certificates' caller rows are read), `cargo test`, clippy and Miri.
+
+### B-tree iterator checkpoint, parts 2 and 3: the rank model (not counted)
+
+This checkpoint works under the owner decision `4544dd6` (item (c), new
+models) and the coordinator message of 2026-12-17. It targets the contracts
+`btree_actual_leaf_edge` (`BorrowState`, part 2) and
+`btree_actual_drop_skip` (`IntoIter::drop_next`, part 3). Product source is
+unchanged (`git diff 252948f -- src` is empty), so rule F does not apply.
+
+**Why ranks.** Both premises depend on the exact remaining count. A borrowed
+state made by `IntoIter::as_iter` walks a partially freed tree, and an exact
+`take` must not descend into a child that the owning iterator has already
+retired. Part 1 proved only that cursors stay pairs of the tree; that is not
+enough here.
+
+**Model (part F, module `rank_model` of
+`tools/direct-verus/btree-tree-model.rs`).**
+
+- `off(q)` is the number of pairs before the subtree at path `q`, `sz(q)` the
+  number of pairs inside it, and `prank(q, i)` the in-order rank of pair `i`
+  of the node at `q`.
+- A node is *live* while its subtree meets the remaining ranks
+  (`meets(q, lo, hi)`).
+- Owning state (`own_inv`): front pair at rank `a`, back pair at rank `b`,
+  `remaining == b - a + 1`. The live ranks are `[a, b + 1)`.
+- Borrowed state (`bor_inv`): a leaf edge `(q, i)` with `i <= count`, or one
+  pending internal pair. The front stands before rank `fpos` and the back
+  after rank `epos - 1`, with `remaining == epos - fpos`. Both edge nodes meet
+  the live ranks `[lo, hi)`, and `hi <= pairs`.
+- Node addresses and parent links use the same reviewed projection as part 1
+  (`linked`, `inj`); `enames_unique` says that an edge's address and height
+  name one path.
+
+| Theorem | Product body | What it proves |
+| --- | --- | --- |
+| `own_start` | `State::new`, `into_iter` | the front is rank 0 and the back is the last rank, or the tree has no pair |
+| `own_front`, `own_back`, `own_inv_step` | `advance_owned` (`IntoIter::take_state`, `drop_next`, `PlanningStream::next`) | the next cursor is the pair of the adjacent rank; it is not `None` while `remaining > 1`; the nodes a parent walk retires end (front) or start (back) at the taken rank, so no later rank lies in them |
+| `own_last` | `advance_owned` with `remaining` reaching 0 | every node the final walk retires is a prefix of the pair's path and contains its rank |
+| `own_skip` | `drop_next` without destructors | `drop_skip`'s premise (`index < count <= 11`, `remaining > 0`); the skipped front stays a pair of the same leaf at rank `a + skip <= b` |
+| `bor_new` | `BorrowState::new` (`Iter::new`, `IterMut::new`) | the edges of the whole tree at positions 0 and `pairs` |
+| `bor_from_owned` | `BorrowState::remaining` (`as_iter`, `ExtractIf`'s `Debug`) | the front pair and the edge after the back pair stand at `a` and `b + 1`, so `remaining == epos - fpos` |
+| `bor_step`, `bor_inv_step` | `BorrowState::take::<true>` | the taken pair has the rank at the moved end; the parent walk does not reach the root; every node read (the walk and the descent) meets `[lo, hi)`; the last pair is taken without a descent; the invariant holds with `remaining - 1` |
+| `bor_any_step`, `bor_interval` | `take::<false>`, `BorrowState::interval` (`try_range`, `try_range_mut`) | a range state's edges stay edges of the tree; the map borrow keeps every node live |
+| `bor_empty` | `BorrowState::empty`, `clone` | with `remaining == 0` the dangling edges are never followed; `clone` copies the three words |
+
+Helper lemmas: `prank_in`, `contains`, `climb_front`, `climb_back`,
+`down_rank`, `sz_pos`, `whole_in`. The whole model verifies 249 functions with
+`--no-cheating`, 0 errors (213 before this checkpoint).
+
+**Not proved here:**
+
+- that each node is retired once (`btree_forest_branch`);
+- the `drop_pair` after `advance_owned` in the `needs_drop` branch of
+  `drop_next`, whose node may already be in the deferred spare list;
+- `btree_cursor_state` (32 rows: the literals of `State`, `BorrowState` and
+  the map, `node::parent`, and 14 `Send`/`Sync` rows).
+
+**Pinned bodies** (`btree_callers.BODIES`, `btree_local.PROJECTED`, 23 new):
+
+- `BorrowState`: `edge`, `empty`, `new`, `remaining`, `interval`, `take`, and
+  `clone`;
+- `State`: `new`, `empty`, `clone`, and `advance_owned`;
+- `IntoIter`: `into_iter`, `as_iter`, `take`, `take_state`, `drop_next`;
+- `Iter::new`, `IterMut::new`, `PlanningStream::new` and `::next`,
+  `try_range`, `try_range_mut`, and `ExtractIf`'s `Debug::fmt`.
+
+**Controls.**
+
+| Control | Kind | Defect |
+| --- | --- | --- |
+| `borrowed-front-descends-into-the-taken-child` | solver | the front descends into child `i` instead of `i + 1` |
+| `leaf-edge-front-does-not-advance` | solver | the in-leaf step leaves the front edge in place |
+| `drop-skip-one-past-the-remaining` | solver | the skip passes the last remaining pair |
+| `as-iter-back-edge-before-the-pair` | solver | `remaining` does not move the leaf back edge after its pair |
+| `back-edge-at-the-leaf-start` | solver | the back descent ends at edge 0 instead of `count` |
+| `owned-count-one-past-the-back` | solver | the owning count exceeds the rank distance by one |
+| `projected-borrow-take-body-changed` | text | `take` descends into `c.index()` for both ends |
+| `projected-advance-owned-body-changed` | text | `advance_owned` steps in the leaf at the last index |
+| `projected-borrow-remaining-body-changed` | text | `remaining` moves internal back pairs instead of leaf ones |
+
+Run on their own before the receipt, all six solver controls were detected
+(1 or 2 errors each), and the 25 text controls were all refused.
+
+**Rows that would move.** `btree_rowmap` maps both contracts as candidates
+with the label "rank model: …" (see `RANK_LABEL`):
+
+| Contract | Rows | Sites |
+| --- | --- | --- |
+| `btree_actual_leaf_edge` | 4 | the `front`/`back` words of `BorrowState::clone` and `::empty` |
+| `btree_actual_drop_skip` | 3 | `drop_next` (the skip block, the front store, the destructor block) |
+
+`btree_rowmap.py` now gives candidate 69, needs-model 122, needs-callers 30.
+
+For the coordinator's decision: the third `drop_next` row is the unsafe block
+of the `needs_drop` branch. There the model gives the contract's premise
+(the front is a pair, `remaining > 0`) and the liveness of every node
+`advance_owned` reads. It does not cover the `drop_pair` that follows on a
+node `advance_owned` may already have handed to the deferred spare list.
+That row moves only if the contract's premise is taken as the row's whole
+premise.
+
+**Checker observation.** A contract without kernels (both of these, and
+`btree_plan_caller`) is reported as "would move" even when the local receipt
+no longer carries the current pins. `evaluate` adds the receipt reasons only
+to rows with kernels. The rows of this checkpoint therefore count only on the
+fresh receipt recorded below, not on that report.
+
+The receipts of this checkpoint are recorded in the next section, once run.

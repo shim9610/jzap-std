@@ -16686,3 +16686,46 @@ After the iterator group come the range, view, destruction, traversal and
 credit models, then the primitive contracts.
 
 The receipts of this checkpoint are recorded in the next section, once run.
+
+### Coordinator verification of the B-tree checkpoints (merge `6e7e549`)
+
+The coordinator merged `claude/i16-btree` at `3cd90d0` (the removal
+checkpoint, the format fix and the iterator checkpoint, part 1) and reran the
+checks on the merged tree, one job at a time. A first rerun on merge
+`374c640` passed every proof step but failed `bash scripts/verify.sh` at the
+`format` step (rustfmt differences in `local_fact_proofs.rs` and
+`local_proofs.rs`); nothing was counted from it. The session formatted the
+two files and the whole batch was rerun from the start.
+
+| Check | Result on `6e7e549` |
+| --- | --- |
+| Machine-code identity, 7 release binaries against `6ac5d48` | identical (0 different functions) |
+| `btree_local.py --kani --verus --controls` | exit 0, receipt complete; 45 solver controls detected, 0 missed |
+| `btree_local.py --samples` | exit 0 (the samples-only receipt is not marked complete, by design) |
+| `btree_rowcheck.py --controls` | exit 0 |
+| `test_verify.py` | 151 tests OK |
+| `check_unsafe_inventory.py` | pass |
+| `bash scripts/verify.sh` (quick) | PASS |
+| Recount | `premise-stated-not-proved` 440 → 378; `unproved` 0; total 1197 |
+
+62 rows moved: 43 to `local-induction@projection` and 19 to
+`model-projection@sampled-kani`. Both bases are the temporary non-blocking
+B-tree exception (owner, 2026-12-09), which relies on a reviewed projection;
+they are not direct proofs of the product source. 159 B-tree rows stay
+stated.
+
+Limits carried by the moved rows, as printed by the row checker:
+
+- instantiation `K = V = ()`, free height;
+- the sampled rows are samples; the 3,388-case campaign was not run;
+- `btree_clone_caller` (8 rows): clone faithfulness is projection-only;
+- `btree_actual_insert` and `btree_bulk_push_caller` (6 rows): one reviewed
+  step that is not solver-proved (`bulk_push` keeps `leaf` at the last leaf
+  of the push model);
+- the 17 removal rows of iterator part 1: tracked and stepped cursors stay
+  pairs of the tree, not the same pair; distinct addresses come from the
+  reviewed reading of the parent links.
+
+Not run on the merged tree: the full `source_certificate.py`, Miri, Loom and
+the link profiles. The coordinator ran no probe of its own on this merge; the
+controls above are the session's, rerun by the coordinator.

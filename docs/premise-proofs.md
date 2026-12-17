@@ -15665,3 +15665,91 @@ Conditions:
 - The 900-hour campaign is not run.
 - Work in checkpoints of one function group at a time. Rows are not counted
   until the coordinator reruns the checks of a checkpoint.
+
+#### B-tree checkpoint 1 under the widened projections: the insert path (2026-12-17), unverified draft
+
+This checkpoint follows the owner decision above. It was made on
+`claude/i16-btree` after merging the coordinator head `4544dd6`.
+
+**Model.** `tools/direct-verus/btree-tree-model.rs` now models
+`BTreeMap::search` as `scan`/`m_search`. The user's comparison replies are an
+arbitrary function of the level and the index. The new theorems are:
+
+- `scan_props`: the index stays at most the count, and a found index is below
+  it.
+- `search_paths_ok`: a found pair satisfies `pair_ok`, and a vacant edge
+  satisfies `path_ok`.
+- `searched_insert_premises`: on a vacant edge, `path_ok` holds together with
+  `insert_premises` at every level.
+
+Verus `--no-cheating` reports 117 verified, 0 errors.
+
+**Projections.** These bodies are pinned in `btree_callers.BODIES` and listed
+in `btree_local.PROJECTED`:
+
+- `search`, `try_insert_split`, `try_insert`, `try_replace_key` and `entry`;
+- `VacantEntry::try_insert_entry` and `VacantEntry::try_insert_with`, located
+  by their `impl` anchor.
+
+The connection check now uses the anchor to locate a pinned body. The
+faithfulness of each projection to its product body rests on review.
+
+**Controls.**
+
+| Control | Kind | Result |
+| --- | --- | --- |
+| `projected-search-body-changed` | text control (product body changed) | refused |
+| `projected-entry-body-changed` | text control (product body changed) | refused |
+| `search-steps-past-the-count` | Verus control (seeded model defect) | detected |
+| `search-descends-past-the-last-edge` | Verus control (seeded model defect) | detected |
+| `row-outside-a-projected-body` | row-checker control | detected |
+
+The text-control copies now include `bulk.rs` and `entry.rs`, so a refusal
+comes from the pinned-body comparison and not from a missing file.
+
+**Row checker.** A new condition applies the owner decision: every row of a
+contract must lie inside a pinned projected body, or inside a kernel with a
+local step.
+
+**Receipts.** The jobs ran one at a time on Rust 1.95.0.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete. 6 local steps pass. Verus 117. Solver controls 27/27 detected. Text controls 11/11 refused. |
+| `btree_rowcheck.py --controls` | 9/9 controls detected. The map-word closure is closed. |
+| `test_verify.py` | 141 tests, OK. |
+
+`btree_rowmap.py` reports:
+
+| Status | Rows |
+| --- | ---: |
+| `needs-model` | 141 |
+| `needs-callers` | 30 |
+| `needs-projection` | 25 |
+| `needs-local-step` | 22 |
+| `candidate` | 3 |
+
+The samples receipt was not rerun. It is stale for the new model pin, and no
+sampled contract moves in this checkpoint.
+
+**Would move: 3 rows.** Both take `local-induction@projection`.
+
+- `btree_actual_split` (2), unchanged.
+- `btree_plan_caller` (1): the `plan_insert` block. Its theorems are
+  `searched_insert_premises`, `search_paths_ok`, `scan_props`,
+  `insert_premises_hold` and `insert_height_below`.
+
+**Stay: 218 rows.** The three insert-path contracts that do not move:
+
+- `btree_actual_insert` (2). Its `bulk_push` call sites depend on the start
+  state that `try_from_sorted_source` and `try_append` set up (an empty map
+  and `leaf = None`). Those two functions are not projected yet; they belong
+  to the bulk group. This blocker was not listed in `0ce04b9`.
+- `btree_commit_fit_caller` (8). `try_insert_with` reads the pair that
+  `commit_insert` returns, so the contract depends on two pieces:
+  - the `set_child` kernel, whose other callers (`clone_node`,
+    `try_split_off`, `node::fix`) are not projected;
+  - a model theorem that the returned cursor names the inserted pair, which
+    does not exist yet.
+- `btree_commit_split_caller` (4). It is blocked by the same `set_child`
+  callers and by the `move_suffix` local step.

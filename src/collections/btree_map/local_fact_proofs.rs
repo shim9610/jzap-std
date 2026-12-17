@@ -439,8 +439,20 @@ pub fn case_admitted(kind: usize, index: usize, left: usize, right: usize) -> bo
 /// `node::move_suffix(left, i, right, height)`; see `spec_move_suffix_post`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_move_suffix_post(*ol, *or, *nl, *nr, i, internal),))]
-pub fn move_suffix_post(ol: &Node, or: &Node, nl: &Node, nr: &Node, i: usize, internal: bool) -> bool {
-    if !(ol.count <= 11 && i <= ol.count && or.count == 0 && nl.count == i && nr.count == ol.count - i) {
+pub fn move_suffix_post(
+    ol: &Node,
+    or: &Node,
+    nl: &Node,
+    nr: &Node,
+    i: usize,
+    internal: bool,
+) -> bool {
+    if !(ol.count <= 11
+        && i <= ol.count
+        && or.count == 0
+        && nl.count == i
+        && nr.count == ol.count - i)
+    {
         return false;
     }
     if !(same_header(ol, nl) && same_header(or, nr)) {

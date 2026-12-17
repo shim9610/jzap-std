@@ -11,8 +11,8 @@
 //! words of the neighbourhood that must not change are asserted equal.
 use super::super::node::{self, Link};
 use super::local_facts::{
-    Node, case_admitted, insert_post, link_post, merge_post, move_suffix_post, node_ok, remove_leaf_post,
-    split_post, steal_left_post, steal_right_post,
+    Node, case_admitted, insert_post, link_post, merge_post, move_suffix_post, node_ok,
+    remove_leaf_post, split_post, steal_left_post, steal_right_post,
 };
 use crate::budget::Unmetered;
 use core::ptr::{NonNull, addr_of_mut};

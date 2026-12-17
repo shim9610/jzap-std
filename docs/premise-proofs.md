@@ -15753,3 +15753,106 @@ sampled contract moves in this checkpoint.
     does not exist yet.
 - `btree_commit_split_caller` (4). It is blocked by the same `set_child`
   callers and by the `move_suffix` local step.
+
+#### B-tree checkpoint 2: `move_suffix`, `remove_leaf`, the edge link, `split_off` and clone (2026-12-17), unverified draft
+
+This checkpoint follows the coordinator's plan after `b70bb67`: the Kani
+local steps of item (b), and the `split_off` group and `clone_node` of item
+(a). The removal group (`remove_at` and its entry points) is left for its
+own checkpoint.
+
+**Kani local steps.** The new harnesses are in `local_proofs.rs` and the new
+statements in `local_fact_proofs.rs`. Each one ran on its own before the
+receipt. Times are from the receipt.
+
+| Statement | Harness | Kernel | Time | Covers |
+| --- | --- | --- | ---: | --- |
+| `move-suffix` | `local_move_suffix_keeps_the_node_condition` | `node::move_suffix` | 212 s | 2/2 |
+| `remove-leaf` | `local_remove_leaf_keeps_the_node_condition` | `node::remove_leaf` | 12 s | 2/2 |
+| `link` | `local_link_keeps_the_other_edges` | `node::set_child` | 39 s | 2/2 |
+
+- `move-suffix` runs at a free height and index.
+- `remove-leaf` runs at height 0. The kernel's contract is a leaf slot, so
+  that is the whole case.
+- `link` runs at any edge `i <= count` of an internal node.
+
+`link` is a third local step, beyond the two that item (b) names.
+`clone_node` calls `set_child(node, i, child)` at edges `i > 0`. The existing
+`root-link` statement covers only edge 0 of a fresh root, so the call forms
+of the `set_child` kernel were not all covered without it. `link` uses the
+same proof form (Kani local step on the product kernel) and adds no trust.
+
+**Model.** The model now verifies 134 functions, 0 errors. The new theorems
+are:
+
+- `m_move_suffix`, `move_suffix_refines` and `msplit_is_move_suffix`: `msplit`
+  composes the kernel at every level;
+- `m_remove_leaf`, `remove_leaf_refines` and `rem_leaf_is_remove_leaf`;
+- `lscan`/`m_split_path` with `lscan_props` and `split_path_ok`: the path
+  loop of `try_split_off` over arbitrary user comparison replies;
+- `place_returns_the_pair`: the cursor `commit_insert` returns;
+- `m_link`, `link_refines`, `links` and `clone_links_give_the_source`: the
+  node `clone_node` builds is the source node, under the identity model.
+
+**Projections.** The new pinned projected bodies are `try_split_off`,
+`fix_border`, `count_subtree`, `shrink_root`, `clone_node`, `node::fix`,
+`try_clone`, `try_clone_from` and `try_clone_in`. Checkpoint 1 had also
+re-added four bodies that were already pinned (`search`, `try_insert_split`,
+`try_insert`, `try_insert_with`). The duplicate keys held the same text and
+are now removed.
+
+**Controls.**
+
+| Kind | New controls | Result |
+| --- | --- | --- |
+| Kani (product kernel mutated) | `move-suffix-skips-the-relink`, `remove-leaf-keeps-the-count`, `link-writes-parent-index-zero` | detected |
+| Verus (seeded model defect) | `split-path-steps-past-the-count`, `move-suffix-model-drops-the-boundary-child`, `returned-pair-claimed-one-further`, `clone-links-the-next-child` | detected |
+| Text (pinned body changed) | `projected-split-off-body-changed`, `projected-clone-body-changed`, `projected-fix-body-changed` | refused |
+
+The text-control copies now include `operations.rs`.
+
+**Rule F.** The product files touched are `local_proofs.rs` and
+`local_fact_proofs.rs`, both compiled only under `cfg(kani)` or Verus. The
+check was run on the 15 default executables of `tools/throughput-analysis`,
+`btree` and `btree_set` included:
+
+- `RUSTFLAGS="-C symbol-mangling-version=v0"`;
+- `cargo build --release --locked --offline`;
+- first `git archive b70bb67`, then `git archive HEAD`, built in the same
+  directory after `cargo clean -p` of both packages.
+
+`cmp`: 15 compared, 0 differing.
+
+**Receipts.** The jobs ran one at a time on Rust 1.95.0.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete. Local steps 9/9 pass. Verus 134. Solver controls 34/34 detected. Text controls 14/14 refused. |
+| `btree_rowcheck.py --controls` | 9/9 controls detected. The map-word closure is closed. |
+| `test_verify.py` | 141 tests, OK. |
+
+The samples receipt was not rerun, because no sampled contract would move.
+
+**Would move: 32 rows,** all on `local-induction@projection`.
+
+| Contract | Rows | Note |
+| --- | ---: | --- |
+| `btree_actual_split` | 2 | |
+| `btree_plan_caller` | 1 | |
+| `btree_actual_move_suffix` | 2 | |
+| `btree_split_off_caller` | 7 | |
+| `btree_commit_split_caller` | 4 | |
+| `btree_commit_fit_caller` | 8 | |
+| `btree_clone_caller` | 8 | labelled "identity model; clone faithfulness is projection-only" |
+
+**Stay: 189 rows.** The reasons that are new or changed:
+
+- **Removal group:** the merge and steal kernels, `remove_leaf`, the
+  rebalance callers, `shrink_root` and `fix_border`.
+  - `remove_at` is not projected yet.
+  - The rebalance rows also need a model of the predecessor path
+    (`Cursor::last`) and of the first and last cursors.
+- **Bulk group:** `btree_actual_insert`, `btree_bulk_push_caller` and
+  `btree_pillar_caller`. They wait for checkpoint 3.
+- **Other models and primitives:** the iterator, range, view, destruction,
+  traversal and credit models, and the 11 primitive contracts.

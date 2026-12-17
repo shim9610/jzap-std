@@ -15366,3 +15366,22 @@ Recount on `03ea487`: stated 472 → 451. The 21 rows are the 18 group B rows
 stays stated. Not run: the direct Verus target `vec-compaction` (source
 unchanged), the full `source_certificate.py`, Miri, Loom and the link
 profiles.
+
+#### Owner decision: the four `get_unchecked` rows take a pinned chain (2026-12-17)
+
+Rows `clone.rs:255, :261, :273, :283`. The owner chose option 2 of two
+(1: leave stated; 2: accept a pinned chain): the `guarded_increment`
+precedent (a requires-free contract tied to the product by pinned text) is
+widened, for these four rows only, to a chain of pinned bodies.
+
+- The bound `i < N` starts at the directly verified `init::driver::run` and
+  reaches the rows through `prefix::initialize` (from 0), `initialize_one`
+  and `try_init_array` / `array_from_fn`. Every body on the chain is pinned.
+- The connection between the bodies is a text pin, not a solver proof. The
+  certificate must report the rows under a name that shows this, apart from
+  solver-proved rows.
+- Controls that must be refused: a changed body anywhere on the chain; an
+  index modified between the driver and the `get_unchecked` call; a start
+  other than 0; the form applied to any other row.
+- No product change. The rows are not counted until the checks and controls
+  pass and the coordinator reruns them.

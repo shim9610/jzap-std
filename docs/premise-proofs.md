@@ -15432,3 +15432,32 @@ recommended option 1.
   reports; the coordinator then asks the owner.
 - The rows are not counted until the proof, its source-defect controls and
   the machine-code check pass and the coordinator reruns them.
+
+#### Owner decision: `InitSlot` and `Prefix` closed as owners over a caller-supplied pointer (2026-12-17)
+
+Question 1 of the group A survey: 17 rows in `init.rs` and `init/prefix.rs`
+(`prefix_storage_connection`) and `clone.rs:229` (`assume_init`), 18 rows.
+The owner chose option 2 of two (1: leave stated; 2: close as owners). This
+widens the owner closure beyond rule B (a pointer paired with its own
+allocation inside one type) to a guard whose pointer is supplied by its
+constructor's caller:
+
+- `InitSlot` and `Prefix` may be closed as owners whose invariant includes
+  the validity of the slot pointer (aligned, writable, exclusively borrowed
+  storage for `T` or for the stated number of elements). The closure proves
+  the bodies under that invariant.
+- Each call of `InitSlot::new` and `prefix::initialize` is a constructor
+  site. It is discharged only by that caller's own row. While any caller row
+  is `premise-stated-not-proved`, the owner is not closed and its rows stay
+  stated.
+- The call sites are pinned. A scan refuses any other construction of the
+  two types in `src/` outside `cfg(kani)` items, tests and comments.
+- Controls that must be refused: a new constructor call; a stated caller row
+  with the owner reported closed; a changed pinned body; the form applied to
+  any other type.
+- `clone.rs:229` needs the Ok-postcondition of `prefix::initialize`. If that
+  cannot be proved in an approved form, the row stays stated and the session
+  reports.
+- No product behaviour change; a `cfg(kani)`-only product edit needs the
+  machine-code identity check. Rows are not counted until the checks pass
+  and the coordinator reruns them.

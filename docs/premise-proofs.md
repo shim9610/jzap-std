@@ -15738,3 +15738,30 @@ Kani receipt on the product `storage::allocate`; the trust item
 function body pinned. The step "unwritten and exclusive against the local
 guard" rests on the pinned body by review and is not solver-proved; the row
 text says so. The basis is counted separately and is not a blocking group.
+
+#### Coordinator verification of the `Capacity` owner closure (merge `422bfee`, 2026-12-17)
+
+The coordinator merged `4d9186e` as `422bfee` and reran the checks one at a
+time on the merged tree. Under `src/` only `src/vec/growth_proofs.rs`
+changed; `src/vec.rs` declares it under `#[cfg(kani)]`, so the machine-code
+comparison was not run.
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/owner_closure.py --controls` | exit 0; the three decision controls detected |
+| `python3 scripts/verify_source.py --group vec-layout-growth --mutations` | exit 0 |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0 |
+| `python3 scripts/test_verify.py` | 144 tests OK |
+| `python3 scripts/check_unsafe_inventory.py` | pass |
+| `bash scripts/verify.sh` (quick) | PASS |
+| Recount | `premise-stated-not-proved` 447 to 442, `instantiated-kani` 117 to 122, `unproved` 0, 1197 rows |
+
+Coordinator acceptance, reported to the owner afterwards: `trust-boundary`
+(`public-unsafe-caller`) at the call of `Capacity::from_validated_raw` inside
+`Vec::from_raw_parts`. Before this it was admitted only at a constructor
+literal. The gate still requires a public unsafe fn and a fixed item, and
+the function's `# Safety` text states a valid array layout. A code comment
+that attributed this to an owner decision was corrected in the merge.
+
+The coordinator ran no probe of its own on this merge. Not run:
+`scripts/source_certificate.py`, Miri, Loom and the link profiles.

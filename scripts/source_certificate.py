@@ -666,6 +666,11 @@ def main():
     import auto_trait_basis
     auto_trait,auto_tokens=auto_trait_basis.run(ROOT,out/'auto-trait-basis')
     verified|=auto_tokens
+    # Issue #16 unit 3: the two B-tree bases, granted per contract by the row checker
+    # (receipts of scripts/btree_local.py with the current pins; the campaign is read, never run).
+    import btree_rowcheck
+    btree_bases,btree_tokens=btree_rowcheck.run(ROOT,out/'btree-rowcheck')
+    verified|=btree_tokens
     # Issue #16 unit 5, the follow-up basis model-projection@kani-k46 (owner decision d2be10c):
     # rows the hash row checker grants, with its controls detected, on this run's receipts.
     import hash_rowcheck
@@ -708,10 +713,11 @@ def main():
     report=dict(complete=complete,status='pass' if complete else 'development-only',
         source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
-        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,follow_up=follow_up,hash_trust_row=hash_trust,
+        source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,btree_bases=btree_bases,follow_up=follow_up,hash_trust_row=hash_trust,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '
             'and zero unproved link edges; instantiated-kani, instantiated-kani@method, instantiated-kani+local, instantiated-kani+trust, '
-            'trust-boundary, pinned-drop-model, relaxed-projection and pinned-ownership-induction rows are reported under '
+            'trust-boundary, pinned-drop-model, relaxed-projection, pinned-ownership-induction and (temporary non-blocking '
+            'exception, owner 2026-12-09) local-induction@projection and model-projection@sampled-kani rows are reported under '
             'their own names and counts and do not block (pinned-ownership-induction is granted only when every fact '
             'a row relies on is proved or a Rust guarantee; otherwise the row stays premise-stated-not-proved); '
             'model-projection@kani-k46 rows are a separate follow-up group: they block completion and are never '
@@ -729,6 +735,8 @@ def main():
         print(f'row basis {contract}: '+', '.join(f'{n} {basis}' for basis,n in sorted(used.items())),flush=True)
     for line in auto_trait_basis.lines(auto_trait,{tuple(k.rsplit(':',1)[:1])+(int(k.rsplit(':',1)[1]),):v for k,v in auto_trait['dispositions'].items()}):
         print('auto-trait-shadow '+line,flush=True)
+    for line in btree_rowcheck.lines(btree_bases):
+        print('btree-bases '+line,flush=True)
     print(f'follow-up (blocks completion; not proved, not completed): {follow_up["count"]} rows',flush=True)
     for row in follow_up['rows']:
         print(f'follow-up {row["disposition"]} {row["contract"]} {row["site"]["file"]}:{row["site"].get("line")} '

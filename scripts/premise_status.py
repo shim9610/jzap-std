@@ -1012,6 +1012,18 @@ def auto_trait_basis(contract, site, verified, closure=None):
     return auto_trait_basis.basis(contract, site, verified, closure)
 
 
+# Issue #16 unit 3, the two B-tree bases (owner decisions of 2026-12-09 on
+# claude/busy-turing-9o50cg: the rule text, item 2 as a temporary non-blocking
+# exception, item 5 option (a)): granted per contract by scripts/btree_rowcheck.py.
+LOCAL_INDUCTION = 'local-induction@projection'
+SAMPLED_PROJECTION = 'model-projection@sampled-kani'
+
+
+def btree_basis(contract, site, verified):
+    import btree_rowcheck
+    return btree_rowcheck.basis(contract, site, verified)
+
+
 # Issue #16 unit 5, the hash basis (owner decision d2be10c on claude/busy-turing-9o50cg):
 # rows granted by scripts/hash_rowcheck.py. Closed as a follow-up, NOT completion: the basis
 # is not in NAMED_BASES, its rows are in BLOCKING, and the certificate lists them in the
@@ -1661,10 +1673,12 @@ UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
                 RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, FRESH_ALLOCATION,
-                HASH_FOLLOWUP, STATED_NOT_PROVED, UNPROVED)
+                LOCAL_INDUCTION, SAMPLED_PROJECTION, HASH_FOLLOWUP, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
+# The two B-tree bases are in this list under the owner's temporary non-blocking
+# exception of 2026-12-09 (they rely on a reviewed projection).
 NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
-               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, FRESH_ALLOCATION)
+               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, FRESH_ALLOCATION, LOCAL_INDUCTION, SAMPLED_PROJECTION)
 # The follow-up bases (owner decision d2be10c): reported under their own names and
 # counts in a separate group; their rows block completion.
 FOLLOW_UP = (HASH_FOLLOWUP,)
@@ -1736,6 +1750,9 @@ def disposition(contract, verified, closure=None, site=None):
     auto = auto_trait_basis(contract, site, verified, closure) if basis is None else None
     if auto:
         return auto
+    tree = btree_basis(contract, site, verified) if basis is None else None
+    if tree:
+        return tree
     followup = hash_basis(contract, site, verified) if basis is None else None
     if followup:
         return followup

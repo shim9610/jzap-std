@@ -102,6 +102,30 @@ pub open spec fn spec_steal_right_post(op: Node, ol: Node, or: Node, np: Node, n
         && spec_node_ok(nl, internal) && spec_node_ok(nr, internal)
         && spec_steal_parent(op, np, nl, nr, i)
 }
+/// `node::move_suffix(left, i, right, height)`: `ol` and `or` are the node and
+/// the empty pillar node before, `nl` and `nr` the same two nodes after. The
+/// pillar node's edge zero (the boundary child) is kept.
+pub open spec fn spec_move_suffix_post(ol: Node, or: Node, nl: Node, nr: Node, i: usize, internal: bool) -> bool {
+    ol.count <= 11 && i <= ol.count && or.count == 0 && nl.count == i && nr.count == ol.count - i
+        && spec_same_header(ol, nl) && spec_same_header(or, nr)
+        && (internal ==> spec_kids_moved(ol, 0, nl, 0, i + 1)
+            && nr.kids[0] == or.kids[0] && nr.kid_count[0] == or.kid_count[0]
+            && spec_kids_moved(ol, i + 1, nr, 1, ol.count - i))
+        && spec_node_ok(nl, internal) && spec_node_ok(nr, internal)
+}
+/// `node::set_child(node, i, child)` at any edge `i <= count` of an internal
+/// node: edge `i` names the child and the child points back at it; every
+/// other edge `0..=count` and the header are unchanged.
+pub open spec fn spec_link_post(old: Node, new: Node, i: usize, child: usize, child_count: usize) -> bool {
+    old.count <= 11 && i <= old.count && new.count == old.count && spec_same_header(old, new)
+        && new.kids[i as int] == child && new.kid_count[i as int] == child_count && new.linked[i as int]
+        && (forall|k: int| 0 <= k <= old.count && k != i ==> #[trigger] new.kids[k] == old.kids[k]
+            && new.kid_count[k] == old.kid_count[k] && new.linked[k] == old.linked[k])
+}
+/// `node::remove_leaf(node, i)` on a leaf: one pair fewer, the same header.
+pub open spec fn spec_remove_leaf_post(old: Node, new: Node, i: usize) -> bool {
+    old.count <= 11 && i < old.count && new.count == old.count - 1 && spec_same_header(old, new)
+}
 pub open spec fn spec_insert_post(old: Node, new: Node, i: usize, right: usize, right_count: usize, internal: bool) -> bool {
     old.count < 11 && i <= old.count && new.count == old.count + 1
         && spec_same_header(old, new)
@@ -410,4 +434,70 @@ pub fn case_admitted(kind: usize, index: usize, left: usize, right: usize) -> bo
     } else {
         left < 11 && 0 < right
     }
+}
+
+/// `node::move_suffix(left, i, right, height)`; see `spec_move_suffix_post`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_move_suffix_post(*ol, *or, *nl, *nr, i, internal),))]
+pub fn move_suffix_post(ol: &Node, or: &Node, nl: &Node, nr: &Node, i: usize, internal: bool) -> bool {
+    if !(ol.count <= 11 && i <= ol.count && or.count == 0 && nl.count == i && nr.count == ol.count - i) {
+        return false;
+    }
+    if !(same_header(ol, nl) && same_header(or, nr)) {
+        return false;
+    }
+    if internal
+        && !(kids_moved(ol, 0, nl, 0, i + 1)
+            && nr.kids[0] == or.kids[0]
+            && nr.kid_count[0] == or.kid_count[0]
+            && kids_moved(ol, i + 1, nr, 1, ol.count - i))
+    {
+        return false;
+    }
+    node_ok(nl, internal) && node_ok(nr, internal)
+}
+
+/// `node::remove_leaf(node, i)`; see `spec_remove_leaf_post`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_remove_leaf_post(*old, *new, i),))]
+pub fn remove_leaf_post(old: &Node, new: &Node, i: usize) -> bool {
+    old.count <= 11 && i < old.count && new.count == old.count - 1 && same_header(old, new)
+}
+
+/// `node::set_child(node, i, child)`; see `spec_link_post`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == spec_link_post(*old, *new, i, child, child_count),))]
+pub fn link_post(old: &Node, new: &Node, i: usize, child: usize, child_count: usize) -> bool {
+    if !(old.count <= 11 && i <= old.count && new.count == old.count) {
+        return false;
+    }
+    if !same_header(old, new) {
+        return false;
+    }
+    if !(new.kids[i] == child && new.kid_count[i] == child_count && new.linked[i]) {
+        return false;
+    }
+    let mut k = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant old.count <= 11, i <= old.count, k <= old.count + 1,
+            forall|j: int| 0 <= j < k && j != i ==> #[trigger] new.kids[j] == old.kids[j]
+                && new.kid_count[j] == old.kid_count[j] && new.linked[j] == old.linked[j],
+        decreases old.count + 1 - k,
+    ))]
+    while k <= old.count {
+        if k != i
+            && !(new.kids[k] == old.kids[k]
+                && new.kid_count[k] == old.kid_count[k]
+                && new.linked[k] == old.linked[k])
+        {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(!(new.kids[k as int] == old.kids[k as int] && new.kid_count[k as int] == old.kid_count[k as int]
+                    && new.linked[k as int] == old.linked[k as int]));
+            }
+            return false;
+        }
+        k += 1;
+    }
+    true
 }

@@ -1699,11 +1699,9 @@ BM = 'src/collections/btree_map.rs'
 BULK = 'src/collections/btree_map/bulk.rs'
 OPS = 'src/collections/btree_map/operations.rs'
 ITER = 'src/collections/btree_map/iter.rs'
-NO_REMOVAL = d('uncovered', 'no removal model yet (the rebalance loop of remove_at); the len store needs it')
-NO_SPLIT_OFF = d('uncovered', 'no split_off model yet')
-NO_CLONE = d('uncovered', 'no clone model yet (clone_node read as a copy of the tree is not modelled)')
-NO_MOVE = d('uncovered', "a move of the other map's words; no model theorem is listed for a move")
-NO_PACKED_HEIGHT = d('uncovered', 'no height bound of packed construction yet (the new root of bulk_push has no refusal)')
+CLONE_LABEL = 'identity model; clone faithfulness is projection-only'
+MOVE_LABEL = 'identity model; move faithfulness is projection-only'
+CLONE_NODE = ('src/collections/btree_map/operations.rs', '', 'clone_node')
 INSERT = (('src/collections/btree_map.rs', 'BTreeMap', 'try_insert_at'),
           ('src/collections/btree_map/entry.rs', 'VacantEntry', 'try_insert_with'))
 PLAN = (('src/collections/btree_map.rs', 'BTreeMap', 'plan_insert'),)
@@ -1715,7 +1713,9 @@ BTREE_SITES = {
     ('write', BM, 'BTreeMap', 'clear', 'self.len=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
     ('write', BM, 'BTreeMap', 'clear', 'self.height=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
     ('method', BM, 'BTreeMap', 'clear', 'self.root.take()', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
-    ('write', BM, 'BTreeMap', 'remove_at', 'self.len=Checked::new(sub(self.len(),1))', 1): NO_REMOVAL,
+    ('write', BM, 'BTreeMap', 'remove_at', 'self.len=Checked::new(sub(self.len(),1))', 1):
+        mt('rem_root', ['rem_root_words'], note='the predecessor swap moves no count; shrink_root pinned',
+           callers=[(BM, 'BTreeMap', 'shrink_root')]),
     ('write', BM, 'BTreeMap', 'shrink_root', 'self.root=Some(child)', 1): mt('m_shrink_root', ['shrink_root_words']),
     ('write', BM, 'BTreeMap', 'shrink_root', 'self.height=Checked::new(sub(self.height.get(),1))', 1):
         mt('m_shrink_root', ['shrink_root_words']),
@@ -1748,15 +1748,18 @@ BTREE_SITES = {
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.root=Some(n)', 1): mt('m_insert', ['first_pair_words']),
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.len=Checked::new(1)', 1): mt('m_insert', ['first_pair_words']),
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.root=Some(parent)', 1): mt('push_root', ['push_root_words']),
-    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.height=Checked::new(target_height)', 1): NO_PACKED_HEIGHT,
+    ('write', BULK, 'BTreeMap', 'bulk_push', 'self.height=Checked::new(target_height)', 1):
+        mt('push_root', ['push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed'],
+           note='the destination starts empty and only bulk_push writes it before fix_packed_border (pinned callers)',
+           callers=[(BULK, 'BTreeMap', 'try_from_sorted_source'), (BULK, 'BTreeMap', 'try_append')]),
     ('method', BULK, 'BTreeMap', 'bulk_push', 'right.root.take()', 1):
         mt('pillar', ['pillar_words'], note='the pillar map is left without a root and no pair'),
     ('write', BULK, 'BTreeMap', 'bulk_push', 'self.len=Checked::new(add(self.len(),1))', 1):
         mt('push_root', ['push_root_words']),
-    ('write', BULK, 'BTreeMap', 'try_append', 'self.root=other.root.take()', 1): NO_MOVE,
+    ('write', BULK, 'BTreeMap', 'try_append', 'self.root=other.root.take()', 1): mt('words_ok', ['move_words'], note=MOVE_LABEL),
     ('method', BULK, 'BTreeMap', 'try_append', 'other.root.take()', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
-    ('write', BULK, 'BTreeMap', 'try_append', 'self.height=other.height', 1): NO_MOVE,
-    ('write', BULK, 'BTreeMap', 'try_append', 'self.len=other.len', 1): NO_MOVE,
+    ('write', BULK, 'BTreeMap', 'try_append', 'self.height=other.height', 1): mt('words_ok', ['move_words'], note=MOVE_LABEL),
+    ('write', BULK, 'BTreeMap', 'try_append', 'self.len=other.len', 1): mt('words_ok', ['move_words'], note=MOVE_LABEL),
     ('write', BULK, 'BTreeMap', 'try_append', 'other.height=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
     ('write', BULK, 'BTreeMap', 'try_append', 'other.len=Checked::new(0)', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
     ('method', ITER, 'BTreeMap', 'into_iter', 'self.root.take()', 1): mt('map_pairs(None, 0)', ['empty_map_words']),
@@ -1770,12 +1773,16 @@ BTREE_SITES = {
     ('write', 'src/collections/btree_map/view/bplus/partial.rs', 'PartialLookup', 'descend', 'self.height=height', 1):
         nw('self-field', 'partial::PartialLookup.height'),
 }
-for _f in ('try_split_off',):
-    for _e, _o in [('right.root=Some(node::allocate(0,&self.policy)?)', 1), ('right.root=Some(parent)', 1),
-                   ('right.height=Checked::new(add(right.height.get(),1))', 1), ('self.len=Checked::new(count)', 1),
-                   ('right.len=Checked::new(sub(old,count))', 1), ('right.len=Checked::new(count)', 1),
-                   ('self.len=Checked::new(sub(old,count))', 1)]:
-        BTREE_SITES[('write', OPS, 'BTreeMap', _f, _e, _o)] = NO_SPLIT_OFF
+SPLIT_CALLERS = [(OPS, 'BTreeMap', 'fix_border'), (OPS, 'BTreeMap', 'count_subtree'), (BM, 'BTreeMap', 'shrink_root')]
+for _e in ('right.root=Some(node::allocate(0,&self.policy)?)', 'right.root=Some(parent)',
+           'right.height=Checked::new(add(right.height.get(),1))'):
+    BTREE_SITES[('write', OPS, 'BTreeMap', 'try_split_off', _e, 1)] = \
+        mt('pillar', ['pillar_words'], note='the right pillar, built up to the height of self (len 0 from new_in)')
+for _e in ('self.len=Checked::new(count)', 'right.len=Checked::new(sub(old,count))', 'right.len=Checked::new(count)',
+           'self.len=Checked::new(sub(old,count))'):
+    BTREE_SITES[('write', OPS, 'BTreeMap', 'try_split_off', _e, 1)] = \
+        mt('msplit', ['split_off_words'], note='count_subtree read as pairs; the other side takes the rest',
+           callers=SPLIT_CALLERS)
 # The clone root stores are keyed by their first characters (the call is long).
 BTREE_CLONE_ROOTS = {'try_clone': 'result.root=Some(unsafe{clone_node(root,self.height.get(),&r',
                      'try_clone_from': 'replacement.root=Some(unsafe{clone_node(root,source.height.g',
@@ -1783,8 +1790,10 @@ BTREE_CLONE_ROOTS = {'try_clone': 'result.root=Some(unsafe{clone_node(root,self.
 for _f, _src in [('try_clone', 'self'), ('try_clone_from', 'source'), ('try_clone_in', 'self')]:
     _dst = 'replacement' if _f == 'try_clone_from' else 'result'
     for _w in ('height', 'len'):
-        BTREE_SITES[('write', OPS, 'BTreeMap', _f, f'{_dst}.{_w}={_src}.{_w}', 1)] = NO_CLONE
-    BTREE_SITES[('write', OPS, 'BTreeMap', _f, BTREE_CLONE_ROOTS[_f], 1)] = NO_CLONE
+        BTREE_SITES[('write', OPS, 'BTreeMap', _f, f'{_dst}.{_w}={_src}.{_w}', 1)] = \
+            mt('m_clone', ['clone_words'], note=CLONE_LABEL, callers=[CLONE_NODE])
+    BTREE_SITES[('write', OPS, 'BTreeMap', _f, BTREE_CLONE_ROOTS[_f], 1)] = \
+        mt('m_clone', ['clone_words'], note=CLONE_LABEL, callers=[CLONE_NODE])
 # sha256 of the compacted body of each pinned function, (file, context, function).
 BTREE_BODIES = {
     ('src/collections/btree_map.rs', 'BTreeMap', 'clear'): 'dd658251c7abf94e30360e9f4e4b6d90bd7b88e0eacd580540fae3693e00cbd7',
@@ -1792,14 +1801,23 @@ BTREE_BODIES = {
     ('src/collections/btree_map.rs', 'BTreeMap', 'commit_insert'): 'c904552476928fc86f3079b7eaf74717a23295baa3536c1d097537cfc61fdda6',
     ('src/collections/btree_map.rs', 'BTreeMap', 'new_in'): 'd66ab9e351613a17606dbe9e9fb18c3ee7ee3953df1c5ff9a36f77140a6f8112',
     ('src/collections/btree_map.rs', 'BTreeMap', 'plan_insert'): '0c99d768fc652aca5de355b29e852fc05012a46c0936c73b607ae065bce9ec31',
+    ('src/collections/btree_map.rs', 'BTreeMap', 'remove_at'): '2317edd740bc34e52a61f29624146ef8af97d0f44f13a8a767c9b7262d997da6',
     ('src/collections/btree_map.rs', 'BTreeMap', 'shrink_root'): '18f4eeab878c9d60047ffb45af7254a68d83a6cf82b51419db1724a78277b26c',
     ('src/collections/btree_map.rs', 'BTreeMap', 'try_insert_at'): '46f9305e22a6e880548c7eeed635af65386c109b13f8a38a3a22549ac1a962de',
     ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'bulk_push'): '977e7fda5c844d5e6474245dedb0ca1aef4bb580a4385a2d820a977f66ed9368',
     ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'pillar_from_pool'): 'af0d3541dbb2edf7f2b04f1aa292c7f2b451df18760c49fd10cf7c08d111d539',
+    ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'try_from_sorted_source'): 'cdbac3eedfc5579e42935122f2d5fc587fa82c82479980742dffc9b493012e5f',
     ('src/collections/btree_map/bulk.rs', 'BTreeMap', 'try_append'): 'c9f028cf6ec6a3693df5c99158bdf2d5a93bd8f6c448439dd549551208c54665',
     ('src/collections/btree_map/entry.rs', 'VacantEntry', 'try_insert_with'): '850b560b01796f735baf746405eb1401d086c3d941ee89468f3c67c297200c57',
     ('src/collections/btree_map/iter.rs', 'BTreeMap', 'into_iter'): '9216584c9b98f13ca8052c1050baecac15c01e407871ee629689b473aa0770b4',
     ('src/collections/btree_map/node.rs', '', 'set_len'): 'd0fc09b7eaeb015862c9dbeb5e48c650e6085bea0b604dab9b3dcedad90f5708',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'try_split_off'): 'd73d7088a454b8989860c486f6e5b09629cda2b23d23ce7f6e6331baeced9734',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'fix_border'): '6eb3fa637348e7ddf609097dcb2faa46de704c2a1a4765a9a6f47471f877e87c',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'count_subtree'): '56340be8003bc7c1faf8be82111e8f87a6921a3842ef06110f892654efb13bd8',
+    ('src/collections/btree_map/operations.rs', '', 'clone_node'): 'd3017d8f018e8b48e5c05cd68147d6a2fb12877b66eb99cdbfff62a2a08840f8',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'try_clone'): 'a21410a385741b7de71227d28ff227030a968371c99d3733e946a512ff9e66c7',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'try_clone_from'): '5e2a18d4e6b58beaa4870e45e55ac1bf359da5986d9887b274a212a2899d5500',
+    ('src/collections/btree_map/operations.rs', 'BTreeMap', 'try_clone_in'): 'f89e00700cb5465037c1b7b27137274c6130db4ef2a08959006c3243c50ac3f3',
 }
 # sha256 of the compacted statement (signature, requires, ensures) of each theorem.
 MAP_THEOREM_PINS = {
@@ -1810,6 +1828,13 @@ MAP_THEOREM_PINS = {
     'shrink_root_words': '7e82a2752e855ddf920ef0d0d882c5880231b3f3e17bbda45d1dba74dd823a48',
     'pillar_words': 'fc3de7aad6aafcf49bf963becd891fb2aaffa9abffff0e0183a8ebb2414f757b',
     'push_root_words': '4206e382c99297c1e39ab50cbef6f25c198fccb8742ff97fecf9ff061e2090db',
+    'clone_words': '7bc8fdbefec2ad8925a5fe7b07727d8d36e1e306c7d9a3c45ecc296e794773b2',
+    'move_words': '8930ef5619e5455ebf61c42e22c7fe81a3542ebba8eee4c1238580ed09b088e7',
+    'push_root_height_below': '38621fb33e6c362af0e4917da91776c1da0582b4ceeb55b0592e40b9607db285',
+    'push_root_keeps_packed': 'aa6526e123df193c7ec2a9dfcefa9f3fe9cf417a9492e0da083d962bde06a0f5',
+    'first_pair_is_packed': '987e0b1babb67b8e71559725e009c02ba35f32dac47c82851b76a4c6085ca4a2',
+    'rem_root_words': '7f6c92c76f118a0988716a65d11c81d5a1afeb44c700a0d64cf2c6785cfa2067',
+    'split_off_words': '00c783b124e2225b875620546d6145e7c8930ba89460f30d69988f9a8ca89a24',
 }
 # Pinned signatures of `pinned-signature` sites.
 BTREE_SIGNATURES = {('src/collections/btree_map/node.rs', 'set_len'): 'pub(super)unsafefnset_len<K,V>(node:Link<K,V>,n:usize)'}
@@ -1979,6 +2004,8 @@ def map_word_report(root=ROOT, out=None, table=None, verus=False):
                 assert t in MAP_WORD_THEOREMS and t in statements, ('not a map-word theorem', t)
             row.update(model=entry['model'], theorems=entry['theorems'], note=entry.get('note'),
                        callers=entry['callers'], basis_note=MAP_WORDS_NOTE)
+            if entry.get('note') in (CLONE_LABEL, MOVE_LABEL):
+                row['label'] = entry['note']
         elif entry['disposition'] == 'not-owner-word':
             if entry['how'] == 'self-field':
                 word = s['expression'].split('.')[1].split('=')[0]
@@ -2038,6 +2065,17 @@ MAP_WORD_CONTROLS = [
      'pinned signature changed'),
     ('struct-loses-the-field', 'src/collections/btree_map/view/bplus.rs', '    height: usize,\n', '    levels: usize,\n',
      'the self type has no such field'),
+    # The clone theorem is the identity: only the pinned bodies see a defective copy.
+    ('clone-drops-a-subtree', 'src/collections/btree_map/operations.rs', '            while guard.children <= n {',
+     '            while guard.children < n {', 'pinned body changed'),
+    ('clone-changes-len', 'src/collections/btree_map/operations.rs',
+     '        result.height = self.height;\n        result.len = self.len;\n        Ok(result)\n    }\n    fn try_clone_from',
+     '        result.height = self.height;\n        result.len = Checked::new(0);\n        Ok(result)\n    }\n    fn try_clone_from',
+     'site without an entry'),
+    ('count-subtree-skips-the-pairs', 'src/collections/btree_map/operations.rs',
+     '            let mut total = count;\n', '            let mut total = 0;\n', 'pinned body changed'),
+    ('append-move-changed', 'src/collections/btree_map/bulk.rs', '            self.height = other.height;\n',
+     '            self.height = other.height;\n            other.root = None;\n', 'site without an entry'),
 ]
 
 

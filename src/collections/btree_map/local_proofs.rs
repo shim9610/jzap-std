@@ -11,8 +11,8 @@
 //! words of the neighbourhood that must not change are asserted equal.
 use super::super::node::{self, Link};
 use super::local_facts::{
-    Node, case_admitted, insert_post, merge_post, node_ok, split_post, steal_left_post,
-    steal_right_post,
+    Node, case_admitted, insert_post, link_post, merge_post, move_suffix_post, node_ok, remove_leaf_post,
+    split_post, steal_left_post, steal_right_post,
 };
 use crate::budget::Unmetered;
 use core::ptr::{NonNull, addr_of_mut};
@@ -218,6 +218,102 @@ fn local_insert_keeps_the_node_condition() {
     }
     kani::cover!(internal && index < count);
     kani::cover!(!internal);
+}
+
+/// `node::move_suffix` at any height and edge index moves the pairs after the
+/// edge and, when internal, the children after it to the empty pillar node,
+/// whose edge zero keeps its boundary child.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_move_suffix_keeps_the_node_condition() {
+    let height: usize = kani::any();
+    let count: usize = kani::any();
+    let index: usize = kani::any();
+    kani::assume(count <= 11 && index <= count);
+    let internal = height > 0;
+    let mut pool: Pool = [0; 26];
+    // SAFETY: the neighbourhood and the pillar node are the kernel's documented precondition.
+    unsafe {
+        let Some(left) = neighbourhood(height, count, &mut pool) else {
+            return;
+        };
+        let Some(right) = detached(height, 0) else {
+            return;
+        };
+        if internal {
+            // The boundary child is pool header twelve, which no edge of `left` names.
+            node::set_child(right, 0, header(&mut pool, 12));
+        }
+        let old_left = snapshot(left, internal);
+        let old_right = snapshot(right, internal);
+        let before = counts(&mut pool);
+        assert!(node_ok(&old_left, internal) && node_ok(&old_right, internal));
+        node::move_suffix(left, index, right, height);
+        let new_left = snapshot(left, internal);
+        let new_right = snapshot(right, internal);
+        assert!(move_suffix_post(
+            &old_left, &old_right, &new_left, &new_right, index, internal
+        ));
+        assert!(unchanged(&counts(&mut pool), &before));
+    }
+    kani::cover!(internal && index < count);
+    kani::cover!(!internal);
+}
+
+/// `node::remove_leaf` on a leaf at any index below its count removes one
+/// pair and keeps the header. The literal height is the whole case: the
+/// kernel's contract is a leaf slot.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_remove_leaf_keeps_the_node_condition() {
+    let count: usize = kani::any();
+    let index: usize = kani::any();
+    kani::assume(count <= 11 && index < count);
+    let mut pool: Pool = [0; 26];
+    // SAFETY: a leaf with an initialized slot `index`, the kernel's precondition.
+    unsafe {
+        let Some(node) = neighbourhood(0, count, &mut pool) else {
+            return;
+        };
+        let old = snapshot(node, false);
+        let before = counts(&mut pool);
+        assert!(node_ok(&old, false));
+        let _pair = node::remove_leaf(node, index);
+        let new = snapshot(node, false);
+        assert!(remove_leaf_post(&old, &new, index));
+        assert!(unchanged(&counts(&mut pool), &before));
+    }
+    kani::cover!(index + 1 < count);
+    kani::cover!(index + 1 == count);
+}
+
+/// `node::set_child(node, index, child)` at any edge of an internal node of
+/// any count and height (the form `clone_node` and `node::fix` use) links the
+/// child at that edge and leaves every other edge and the header unchanged.
+#[kani::proof]
+#[kani::unwind(14)]
+fn local_link_keeps_the_other_edges() {
+    let height: usize = kani::any();
+    let count: usize = kani::any();
+    let index: usize = kani::any();
+    kani::assume(height > 0 && count <= 11 && index <= count);
+    let mut pool: Pool = [0; 26];
+    // SAFETY: an internal node with edges `0..=count` written and a live child header.
+    unsafe {
+        let Some(node) = neighbourhood(height, count, &mut pool) else {
+            return;
+        };
+        // The linked child is pool header twelve, which no edge names yet.
+        let child = header(&mut pool, 12);
+        let old = snapshot(node, true);
+        let before = counts(&mut pool);
+        node::set_child(node, index, child);
+        let new = snapshot(node, true);
+        assert!(link_post(&old, &new, index, id(child), before[12]));
+        assert!(unchanged(&counts(&mut pool), &before));
+    }
+    kani::cover!(index < count);
+    kani::cover!(index == count && count > 0);
 }
 
 /// The new root of a root split: `node::set_child(root, 0, child)` on a fresh

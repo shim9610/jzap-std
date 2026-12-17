@@ -168,6 +168,40 @@ BODIES={
   'unsafe{letSome(mutn)=self.rootelse{return};letmuth=self.height.get();whileh>0{leti=sub(node::len(n),1);letright=node::child(n,add(i,1));whilenode::len(right)<MIN{node::steal_left(n,i,sub(h,1));}n=right;h=sub(h,1);}}',
  ('view.rs', '', 'pub fn child('):
   'ifself.height==0{returnifindex==0{Ok(None)}else{Err(Error::Bounds)};}letn=unsafe{node::len(self.node)};ifindex>n{returnErr(Error::Bounds);}Ok(Some(Self{node:unsafe{node::child(self.node,index)},height:super::sub(self.height,1),marker:PhantomData,}))',
+ ('btree_map.rs', '', 'pub(super) fn try_replace_key('):
+  'matchself.search(&key){Search::Found(c)=>{letold=unsafe{node::replace_key(c.node,c.index(),key)};drop(value);Ok(Some(old))}Search::Vacant(at)=>{self.try_insert_at(at,key,value)?;Ok(None)}}',
+ ('btree_map.rs', '', 'pub fn entry('):
+  'matchself.search(&key){Search::Found(at)=>{drop(key);Entry::Occupied(OccupiedEntry{map:self,at})}Search::Vacant(at)=>Entry::Vacant(VacantEntry{map:self,key,at}),}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> VacantEntry<'a, K, V, P> {", 'pub fn try_insert_entry('):
+  'letat=self.map.try_insert_at(self.at,self.key,value)?;Ok(OccupiedEntry{map:self.map,at})',
+ ('operations.rs', '', 'fn try_clone(&self)'):
+  'letmutresult=Self::new_in(self.policy.try_clone()?);ifletSome(root)=self.root{result.root=Some(unsafe{clone_node(root,self.height.get(),&result.policy,&mutK::try_clone_into,&mutV::try_clone_into,)}?);}result.height=self.height;result.len=self.len;Ok(result)',
+ ('operations.rs', '', 'fn try_clone_from(&mut self, source: &Self)'):
+  'letmutreplacement=Self::new_in(self.policy.try_clone()?);ifletSome(root)=source.root{replacement.root=Some(unsafe{clone_node(root,source.height.get(),&replacement.policy,&mutK::try_clone_into,&mutV::try_clone_into,)}?);}replacement.height=source.height;replacement.len=source.len;mem::swap(self,&mutreplacement);Ok(())',
+ ('operations.rs', '', 'fn try_clone_in(&self, budget: Budget<'):
+  'letmutresult=BTreeMap::new_in(budget);ifletSome(root)=self.root{result.root=Some(unsafe{clone_node(root,self.height.get(),&budget,&mut|k,slot|k.try_clone_into_in(budget,slot),&mut|v,slot|v.try_clone_into_in(budget,slot),)}?);}result.height=self.height;result.len=self.len;Ok(result)',
+ ('bulk.rs', '', 'pub(in crate::collections) fn try_from_sorted_source('):
+  'letmutresult=Self::new_in(policy);letmutpool=Pool::<_,_,_,true>{leaves:Spares::new(result.policy.try_clone()?),branches:Spares::new(result.policy.try_clone()?),};letmutleaf=None;forpairinsource{letpair=pair?;ifresult.len().checked_add(1).is_none(){returnErr(Error::Capacity);}result.bulk_push(&mutleaf,pair,&mutpool).map_err(|e|e.error)?;}unsafe{result.fix_packed_border()};Ok(result)',
+ ('bulk.rs', '', 'pub fn try_append(&mut self, other: &mut Self)'):
+  "ifother.is_empty(){returnOk(());}letlength=self.len().checked_add(other.len()).ok_or(Error::Capacity)?;lettransfer=!same_account(self.policy.budget(),other.policy.budget());letbytes=iftransfer{matchother.root{Some(n)=>unsafe{Self::allocated_bytes(n,other.height.get())}?,None=>0,}}else{0};ifself.is_empty(){{letreservation=iftransfer{self.policy.budget().reserve(bytes)?}else{None};ifletSome(r)=reservation{r.commit().retain();}}iftransfer{other.policy.budget().release(bytes,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new(),);}self.clear();self.root=other.root.take();self.height=other.height;self.len=other.len;other.height=Checked::new(0);other.len=Checked::new(0);returnOk(());}let(leaves,branches,height)=output_shape(length)?;letbranch_credit=self.height.get().checked_add(other.height.get()).and_then(|h|h.checked_add(height)).and_then(|h|h.checked_add(2)).ok_or(Error::Capacity)?;letupper=NodeCounts{leaves:leaves.min(2),branches:branches.min(branch_credit),};letleaf_bytes=node::layout::<K,V>(0).size();letextra=leaf_bytes.checked_mul(upper.leaves).and_then(|leaf|{node::layout::<K,V>(1).size().checked_mul(upper.branches).and_then(|branch|leaf.checked_add(branch))});letamortized=extra.and_then(|n|n.checked_mul(10)).zip((length/11).checked_mul(leaf_bytes)).is_some_and(|(extra,base)|extra<=base);letneeded=ifamortized{upper}else{self.append_plan(other,length)?};let(mutpool,destination,right_policy,empty_other_policy)={letdestination=self.policy.try_clone()?;letright_policy=self.policy.try_clone()?;letempty_other_policy=other.policy.try_clone()?;letmutpool=Pool::<_,_,_,false>{leaves:Spares::new(self.policy.try_clone()?),branches:Spares::new(self.policy.try_clone()?),};letreservation=iftransfer{self.policy.budget().reserve(bytes)?}else{None};for_in0..needed.leaves{pool.leaves.reserve(0)?;}for_in0..needed.branches{pool.branches.reserve(1)?;}ifletSome(r)=reservation{r.commit().retain();}(pool,destination,right_policy,empty_other_policy)};iftransfer{other.policy.budget().release(bytes,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new(),);}letleft=mem::replace(self,Self::new_in(destination));letmutright=mem::replace(other,Self::new_in(empty_other_policy));right.policy=right_policy;letmutleft=left.into_iter();letmutright=right.into_iter();letmuta=pool.next(&mutleft);letmutb=pool.next(&mutright);letmutleaf=None;structRepair<'a,K,V,P:AllocationPolicy>(&'amutBTreeMap<K,V,P>);impl<K,V,P:AllocationPolicy>DropforRepair<'_,K,V,P>{fndrop(&mutself){unsafe{self.0.fix_packed_border()};}}letrepair=Repair(self);loop{letpair=match(a.as_ref(),b.as_ref()){(None,None)=>break,(Some(_),None)=>{letp=a.take();a=pool.next(&mutleft);p}(None,Some(_))=>{letp=b.take();b=pool.next(&mutright);p}(Some((ak,_)),Some((bk,_)))=>matchak.cmp(bk){Ordering::Less=>{letp=a.take();a=pool.next(&mutleft);p}Ordering::Greater=>{letp=b.take();b=pool.next(&mutright);p}Ordering::Equal=>{letfirst=a.take();letsecond=b.take();a=pool.next(&mutleft);b=pool.next(&mutright);match(first,second){(Some((k,old)),Some((discard,v)))=>{drop((discard,old));Some((k,v))}_=>None,}}},};ifletSome(pair)=pair{repair.0.bulk_push(&mutleaf,pair,&mutpool).map_err(|e|e.error)?;}}drop(repair);Ok(())",
+ ('btree_map.rs', '', 'pub fn pop_first('):
+  'letc=self.first_cursor()?;Some(unsafe{self.remove_at(c,&mut[])})',
+ ('btree_map.rs', '', 'pub fn pop_last('):
+  'letc=self.last_cursor()?;Some(unsafe{self.remove_at(c,&mut[])})',
+ ('btree_map.rs', '', 'pub fn remove_entry<'):
+  'matchself.search(key){Search::Found(c)=>{Some(unsafe{self.remove_at(c,&mut[])})}_=>None,}',
+ ('btree_map.rs', '', 'pub fn first_entry('):
+  'letat=self.first_cursor()?;Some(OccupiedEntry{map:self,at})',
+ ('btree_map.rs', '', 'pub fn last_entry('):
+  'letat=self.last_cursor()?;Some(OccupiedEntry{map:self,at})',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn remove_entry(self)'):
+  'unsafe{self.map.remove_at(self.at,&mut[])}',
+ ('iter.rs', '', 'pub(super) unsafe fn first('):
+  'unsafe{whileheight>0{node=node::child(node,0);height=sub(height,1);}ifnode::len(node)==0{None}else{Some(Self::new(node,0,0))}}',
+ ('iter.rs', '', 'pub(super) unsafe fn last('):
+  'unsafe{whileheight>0{node=node::child(node,node::len(node));height=sub(height,1);}letn=node::len(node);ifn==0{None}else{Some(Self::new(node,sub(n,1),0))}}',
+ ('bulk.rs', "impl<K, V, P: AllocationPolicy> Drop for Repair<'_, K, V, P> {", 'fn drop(&mut self)'):
+  'unsafe{self.0.fix_packed_border()};',
 }
 # Maintained caller -> product calls its text must contain.
 CALLERS={

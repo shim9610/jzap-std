@@ -14111,6 +14111,148 @@ built yet:
 These theorems, together with the 62 rows that need models, the 30 that need
 callers and the 4 that need local steps, continue under the owner's option (a).
 
+#### The two B-tree bases wired into the premise status and the certificate (2026-12-09)
+
+These are the coordinator's instructions after verifying `e1f0ebe`
+(recorded at `8208094`).
+
+**Where the bases are added.**
+- `premise_status.py` has the two bases, `local-induction@projection` and
+  `model-projection@sampled-kani`.
+- Both are in `DISPOSITIONS`, and in `NAMED_BASES` under the owner's
+  temporary non-blocking exception.
+- `disposition()` asks `btree_rowcheck.basis`.
+
+**When a row gets one.** A row gets a B-tree basis only when all three hold:
+- its site is a B-tree site;
+- the row checker issued a grant token for its contract;
+- every checker control was detected.
+
+**What the certificate does.** `source_certificate.py` runs
+`btree_rowcheck.run`. It reads the receipts of `btree_local.py` with the
+current pins; it never runs the campaign. It prints each granted contract
+with its labels and the counts that stay. A samples-only run of
+`btree_local.py` now writes its own receipt (`samples-summary.json`).
+
+**Rows moved by the checker:** `btree_actual_split`, 2 rows,
+`local-induction@projection`. Their labels are the temporary exception and
+`K = V = (), free height`.
+
+Over the 225 B-tree bindings, the dispositions are:
+
+| Disposition | Rows |
+| --- | ---: |
+| `premise-stated-not-proved` | 219 |
+| `solver-and-source-connected` (the 4 `no-premise` rows) | 4 |
+| `local-induction@projection` | 2 |
+
+A test checks that no other binding takes either basis, and that a token
+without the controls, or a site outside the B-tree files, grants nothing.
+
+**Checks.**
+- `test_verify.py`: 129 tests, OK.
+- Quick profile on Rust 1.95.0: pass.
+- The full source certificate was not run in this step.
+
+**Rerun after the merge of `ef68ded` (2026-12-10), unverified draft.**
+The jobs ran one at a time on Rust 1.95.0, at source `917e353`, under the
+existing rules (temporary non-blocking exception, model-theorem for the map
+words `root`, `height` and `len` only, `not-owner-word` grants nothing). No
+new kind of trust or proof form was added.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, receipt complete; Verus model 111 verified; 18 Verus controls detected |
+| `btree_local.py --samples` | 8 of 8 sample harnesses pass (66 s to 907 s each, peak child RSS up to 11.8 GB); receipt not complete because merge-internal, steal-left-internal and steal-right-internal at a free index stay open (out of memory, 2026-12-08); campaign not run |
+| `btree_rowmap.py` | 53 contracts, 221 rows: needs-map-word 121, needs-model 62, needs-callers 30, candidate 4, needs-local-step 4 |
+| `btree_rowcheck.py --controls` | would move 2 rows (`btree_actual_split`, `local-induction@projection`); 219 stay; map-word closure closed (49 model-theorem, 5 not-owner-word); 8 of 8 controls detected |
+
+The `btree_actual_insert` candidate stays: its pin of `search` and
+`VacantEntry::try_insert_with` is missing. The three sampled contracts
+(`merge`, `steal_left`, `steal_right`) and their border callers stay because
+`remove_at`, `fix_border` and `fix_packed_border` are not projected bodies.
+The other contracts list no model theorem yet. Some of their reason texts
+still name models that are now verified in `btree-tree-model.rs` (removal,
+`split_off`, clone); the mapping does not list those theorems for the rows,
+so they grant nothing.
+
+**Mapping of the verified theorems per contract (2026-12-10), unverified draft.**
+The coordinator asked for two things under the existing rules only:
+
+1. List, per row, which verified model theorems (removal, `split_off`, clone,
+   map-word closure) cover its premise. Wire the rowmap so that those rows can
+   take an existing approved basis.
+2. Do not wire a row that would need a new kind of trust, a new proof form, or
+   a model-theorem use beyond `root`/`height`/`len`. List it with the reason.
+
+`scripts/btree_rowmap.py` now lists, per contract, the verified theorems that
+cover a part of the premise (`theorem`). It also lists what is still needed
+(`blockers`):
+
+- `projection`: a new reviewed projection, which is a new trust item for the
+  owner;
+- `local_step`: a Kani local step that has not been built;
+- `model`: a model, or a node-level model-theorem use beyond the map words,
+  that does not exist.
+
+`btree_rowmap.check()` refuses a theorem name that is not a `proof fn` of
+`tools/direct-verus/btree-tree-model.rs`. The checker accepts those names only
+while the counting receipt matches the pinned model. A row that also names a
+map word is marked `map_words`, and needs the closed map-word closure. No
+product source, model or proof file changed, and the Kani receipt pins are
+unchanged.
+
+Result: no further row can take an existing basis. Every stated contract
+other than `btree_actual_split` has at least one blocker.
+
+| Blocker kind | Rows |
+| --- | ---: |
+| `model` | 175 |
+| `projection` | 152 |
+| `local_step` | 79 |
+
+The kinds overlap, because a contract can carry several.
+
+The recurring reasons are these:
+
+- **`search` is not projected.** `path_ok` (the vacant edge index and the leaf
+  cursor) comes from the user-comparison replies of `search`, so it needs a new
+  projection. This blocks `btree_actual_insert`, `btree_plan_caller`,
+  `btree_commit_fit_caller` and `btree_commit_split_caller`.
+- **The `set_child` kernel has unprojected callers.** `clone_node`,
+  `try_split_off` and `node::fix` call it and are not projected bodies. This
+  blocks the packed construction (`btree_bulk_push_caller`,
+  `btree_pillar_caller`), `btree_commit_split_caller` and `btree_clone_caller`.
+- **The removal model is not connected.** The removal theorems (`rem_props`,
+  `fix_step` and others) need a Kani local step of `remove_leaf` and a
+  projection of `remove_at`.
+- **The `split_off` model is not connected.** Its theorems (`msplit_props`,
+  `border_props` and others) need a Kani local step of `move_suffix` and a
+  projection of `try_split_off` and `fix_border`.
+- **The clone model stops at the map words.** The identity clone model is
+  approved for `root`/`height`/`len` only. Its node-level use is beyond that
+  approval.
+- **`fix_packed_border` has no model.**
+- **The descent, cursor, iterator, range, view, destruction, traversal and
+  append-credit premises have no model.**
+
+Runs, one at a time, on Rust 1.95.0:
+
+- `btree_rowmap.py`. The status counts are:
+
+  | Status | Rows |
+  | --- | ---: |
+  | needs-model | 141 |
+  | needs-callers | 30 |
+  | needs-projection | 24 |
+  | needs-local-step | 22 |
+  | candidate | 4 |
+
+- `btree_rowcheck.py --controls`, run against the Kani and sample receipts of
+  the rerun above. It would move 2 rows (`btree_actual_split`) and 219 stay.
+  The map-word closure is closed, and all 8 controls were detected.
+- B-tree tests: 6, OK.
+
 #### Hash table, local-plus-model step 1: the iterator retire step (owner decision `be2bd7f`, 2026-12-09)
 
 **Where.** The harnesses are in `iter::scan_proofs::retire`
@@ -15524,6 +15666,264 @@ Conditions:
 - Work in checkpoints of one function group at a time. Rows are not counted
   until the coordinator reruns the checks of a checkpoint.
 
+#### B-tree checkpoint 1 under the widened projections: the insert path (2026-12-17), unverified draft
+
+This checkpoint follows the owner decision above. It was made on
+`claude/i16-btree` after merging the coordinator head `4544dd6`.
+
+**Model.** `tools/direct-verus/btree-tree-model.rs` now models
+`BTreeMap::search` as `scan`/`m_search`. The user's comparison replies are an
+arbitrary function of the level and the index. The new theorems are:
+
+- `scan_props`: the index stays at most the count, and a found index is below
+  it.
+- `search_paths_ok`: a found pair satisfies `pair_ok`, and a vacant edge
+  satisfies `path_ok`.
+- `searched_insert_premises`: on a vacant edge, `path_ok` holds together with
+  `insert_premises` at every level.
+
+Verus `--no-cheating` reports 117 verified, 0 errors.
+
+**Projections.** These bodies are pinned in `btree_callers.BODIES` and listed
+in `btree_local.PROJECTED`:
+
+- `search`, `try_insert_split`, `try_insert`, `try_replace_key` and `entry`;
+- `VacantEntry::try_insert_entry` and `VacantEntry::try_insert_with`, located
+  by their `impl` anchor.
+
+The connection check now uses the anchor to locate a pinned body. The
+faithfulness of each projection to its product body rests on review.
+
+**Controls.**
+
+| Control | Kind | Result |
+| --- | --- | --- |
+| `projected-search-body-changed` | text control (product body changed) | refused |
+| `projected-entry-body-changed` | text control (product body changed) | refused |
+| `search-steps-past-the-count` | Verus control (seeded model defect) | detected |
+| `search-descends-past-the-last-edge` | Verus control (seeded model defect) | detected |
+| `row-outside-a-projected-body` | row-checker control | detected |
+
+The text-control copies now include `bulk.rs` and `entry.rs`, so a refusal
+comes from the pinned-body comparison and not from a missing file.
+
+**Row checker.** A new condition applies the owner decision: every row of a
+contract must lie inside a pinned projected body, or inside a kernel with a
+local step.
+
+**Receipts.** The jobs ran one at a time on Rust 1.95.0.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete. 6 local steps pass. Verus 117. Solver controls 27/27 detected. Text controls 11/11 refused. |
+| `btree_rowcheck.py --controls` | 9/9 controls detected. The map-word closure is closed. |
+| `test_verify.py` | 141 tests, OK. |
+
+`btree_rowmap.py` reports:
+
+| Status | Rows |
+| --- | ---: |
+| `needs-model` | 141 |
+| `needs-callers` | 30 |
+| `needs-projection` | 25 |
+| `needs-local-step` | 22 |
+| `candidate` | 3 |
+
+The samples receipt was not rerun. It is stale for the new model pin, and no
+sampled contract moves in this checkpoint.
+
+**Would move: 3 rows.** Both take `local-induction@projection`.
+
+- `btree_actual_split` (2), unchanged.
+- `btree_plan_caller` (1): the `plan_insert` block. Its theorems are
+  `searched_insert_premises`, `search_paths_ok`, `scan_props`,
+  `insert_premises_hold` and `insert_height_below`.
+
+**Stay: 218 rows.** The three insert-path contracts that do not move:
+
+- `btree_actual_insert` (2). Its `bulk_push` call sites depend on the start
+  state that `try_from_sorted_source` and `try_append` set up (an empty map
+  and `leaf = None`). Those two functions are not projected yet; they belong
+  to the bulk group. This blocker was not listed in `0ce04b9`.
+- `btree_commit_fit_caller` (8). `try_insert_with` reads the pair that
+  `commit_insert` returns, so the contract depends on two pieces:
+  - the `set_child` kernel, whose other callers (`clone_node`,
+    `try_split_off`, `node::fix`) are not projected;
+  - a model theorem that the returned cursor names the inserted pair, which
+    does not exist yet.
+- `btree_commit_split_caller` (4). It is blocked by the same `set_child`
+  callers and by the `move_suffix` local step.
+
+#### B-tree checkpoint 2: `move_suffix`, `remove_leaf`, the edge link, `split_off` and clone (2026-12-17), unverified draft
+
+This checkpoint follows the coordinator's plan after `b70bb67`: the Kani
+local steps of item (b), and the `split_off` group and `clone_node` of item
+(a). The removal group (`remove_at` and its entry points) is left for its
+own checkpoint.
+
+**Kani local steps.** The new harnesses are in `local_proofs.rs` and the new
+statements in `local_fact_proofs.rs`. Each one ran on its own before the
+receipt. Times are from the receipt.
+
+| Statement | Harness | Kernel | Time | Covers |
+| --- | --- | --- | ---: | --- |
+| `move-suffix` | `local_move_suffix_keeps_the_node_condition` | `node::move_suffix` | 212 s | 2/2 |
+| `remove-leaf` | `local_remove_leaf_keeps_the_node_condition` | `node::remove_leaf` | 12 s | 2/2 |
+| `link` | `local_link_keeps_the_other_edges` | `node::set_child` | 39 s | 2/2 |
+
+- `move-suffix` runs at a free height and index.
+- `remove-leaf` runs at height 0. The kernel's contract is a leaf slot, so
+  that is the whole case.
+- `link` runs at any edge `i <= count` of an internal node.
+
+`link` is a third local step, beyond the two that item (b) names.
+`clone_node` calls `set_child(node, i, child)` at edges `i > 0`. The existing
+`root-link` statement covers only edge 0 of a fresh root, so the call forms
+of the `set_child` kernel were not all covered without it. `link` uses the
+same proof form (Kani local step on the product kernel) and adds no trust.
+
+**Model.** The model now verifies 134 functions, 0 errors. The new theorems
+are:
+
+- `m_move_suffix`, `move_suffix_refines` and `msplit_is_move_suffix`: `msplit`
+  composes the kernel at every level;
+- `m_remove_leaf`, `remove_leaf_refines` and `rem_leaf_is_remove_leaf`;
+- `lscan`/`m_split_path` with `lscan_props` and `split_path_ok`: the path
+  loop of `try_split_off` over arbitrary user comparison replies;
+- `place_returns_the_pair`: the cursor `commit_insert` returns;
+- `m_link`, `link_refines`, `links` and `clone_links_give_the_source`: the
+  node `clone_node` builds is the source node, under the identity model.
+
+**Projections.** The new pinned projected bodies are `try_split_off`,
+`fix_border`, `count_subtree`, `shrink_root`, `clone_node`, `node::fix`,
+`try_clone`, `try_clone_from` and `try_clone_in`. Checkpoint 1 had also
+re-added four bodies that were already pinned (`search`, `try_insert_split`,
+`try_insert`, `try_insert_with`). The duplicate keys held the same text and
+are now removed.
+
+**Controls.**
+
+| Kind | New controls | Result |
+| --- | --- | --- |
+| Kani (product kernel mutated) | `move-suffix-skips-the-relink`, `remove-leaf-keeps-the-count`, `link-writes-parent-index-zero` | detected |
+| Verus (seeded model defect) | `split-path-steps-past-the-count`, `move-suffix-model-drops-the-boundary-child`, `returned-pair-claimed-one-further`, `clone-links-the-next-child` | detected |
+| Text (pinned body changed) | `projected-split-off-body-changed`, `projected-clone-body-changed`, `projected-fix-body-changed` | refused |
+
+The text-control copies now include `operations.rs`.
+
+**Rule F.** The product files touched are `local_proofs.rs` and
+`local_fact_proofs.rs`, both compiled only under `cfg(kani)` or Verus. The
+check was run on the 15 default executables of `tools/throughput-analysis`,
+`btree` and `btree_set` included:
+
+- `RUSTFLAGS="-C symbol-mangling-version=v0"`;
+- `cargo build --release --locked --offline`;
+- first `git archive b70bb67`, then `git archive HEAD`, built in the same
+  directory after `cargo clean -p` of both packages.
+
+`cmp`: 15 compared, 0 differing.
+
+**Receipts.** The jobs ran one at a time on Rust 1.95.0.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete. Local steps 9/9 pass. Verus 134. Solver controls 34/34 detected. Text controls 14/14 refused. |
+| `btree_rowcheck.py --controls` | 9/9 controls detected. The map-word closure is closed. |
+| `test_verify.py` | 141 tests, OK. |
+
+The samples receipt was not rerun, because no sampled contract would move.
+
+**Would move: 32 rows,** all on `local-induction@projection`.
+
+| Contract | Rows | Note |
+| --- | ---: | --- |
+| `btree_actual_split` | 2 | |
+| `btree_plan_caller` | 1 | |
+| `btree_actual_move_suffix` | 2 | |
+| `btree_split_off_caller` | 7 | |
+| `btree_commit_split_caller` | 4 | |
+| `btree_commit_fit_caller` | 8 | |
+| `btree_clone_caller` | 8 | labelled "identity model; clone faithfulness is projection-only" |
+
+**Stay: 189 rows.** The reasons that are new or changed:
+
+- **Removal group:** the merge and steal kernels, `remove_leaf`, the
+  rebalance callers, `shrink_root` and `fix_border`.
+  - `remove_at` is not projected yet.
+  - The rebalance rows also need a model of the predecessor path
+    (`Cursor::last`) and of the first and last cursors.
+- **Bulk group:** `btree_actual_insert`, `btree_bulk_push_caller` and
+  `btree_pillar_caller`. They wait for checkpoint 3.
+- **Other models and primitives:** the iterator, range, view, destruction,
+  traversal and credit models, and the 11 primitive contracts.
+
+#### B-tree checkpoint 3: the bulk group (2026-12-17), unverified draft
+
+The coordinator accepted these points on checkpoint 2:
+
+- The `link` local step: the same proof form as the two local steps item (b)
+  names, with no new trust. It stays labelled as a third step.
+- Moving `remove_at` to a later removal checkpoint.
+- The clone label, kept exactly as written.
+
+**Projections.** Two new pinned projected bodies:
+`try_from_sorted_source` and `try_append`. Each starts the packed
+construction from an empty map with `leaf = None`, and only `bulk_push`
+writes the map or `leaf` between pushes. `bulk_push` and `pillar_from_pool`
+were already projected.
+
+The `push` model follows the right spine (`kids[count]`). `leaf` corresponds
+to its last leaf, and that correspondence rests on review. This checkpoint
+adds no new model theorem.
+
+The theorems used are:
+
+- `push_keeps_loose` and `push_keeps_packed`;
+- `push_root_keeps_loose` and `push_root_keeps_packed`;
+- `pillar_is_loose` and `pillar_is_packed`;
+- `first_pair_is_packed`;
+- the map-word theorems `first_pair_words`, `push_root_words`,
+  `push_root_height_below`, `pillar_words` and `empty_map_words`.
+
+**Controls.**
+
+| Control | Kind | Result |
+| --- | --- | --- |
+| `projected-bulk-start-changed` (`leaf` starts at the root) | text | refused |
+| `projected-append-start-changed` (`leaf` starts at the root) | text | refused |
+| `first-push-into-a-full-leaf` | Verus | detected |
+
+**Rule F.** No product source changed since `171d22b`; only scripts and
+docs changed.
+
+**Receipts.** The jobs ran one at a time on Rust 1.95.0.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete. Local steps 9/9. Verus 134. Solver controls 35/35 detected. Text controls 16/16 refused. |
+| `btree_rowcheck.py --controls` | 9/9 controls detected. The map-word closure is closed. |
+| `test_verify.py` | 141 tests, OK. |
+
+The samples receipt was not rerun, and the campaign was not run.
+
+**Would move: 39 rows,** all on `local-induction@projection`. That is
+checkpoint 2's 32 rows plus these three contracts:
+
+| Contract | Rows |
+| --- | ---: |
+| `btree_actual_insert` | 2 |
+| `btree_bulk_push_caller` | 4 |
+| `btree_pillar_caller` | 1 |
+
+**Stay: 182 rows.**
+
+- **Removal group:** the merge and steal kernels, `remove_leaf`, rebalance,
+  `shrink_root`, `fix_border`, and the packed border.
+  - `fix_packed_border` has no model yet.
+  - `steal_left` is also called by `remove_at`.
+- **Other models and primitives:** the iterator, range, view, destruction,
+  traversal and credit models, and the 11 primitive contracts.
+
 ### Group A: the four `get_unchecked` rows on the pinned chain (2026-12-17)
 
 Applies "Owner decision: the four `get_unchecked` rows take a pinned chain
@@ -16043,3 +16443,132 @@ Limits, unchanged from the basis text: the allocator model is the trust item
 `allocator-storage`; "unwritten and exclusive against the local guard" rests
 on the pinned bodies by review and is not solver-proved. Not run:
 `scripts/source_certificate.py`, Miri, Loom and the link profiles.
+#### B-tree: the writer-validity gap found after checkpoint 3, and the removal checkpoint (2026-12-17), unverified draft
+
+**State of the earlier checkpoints: not counted.** The "would move" rows of
+checkpoints 1–3 (`b70bb67`, `171d22b`, `c6ea097`) are not counted. The
+coordinator agreed (stop-and-report of 2026-12-17) and will verify only after
+the gap below is closed.
+
+**The gap.** A row on `local-induction@projection` assumes the tree is valid,
+occupancy floor included, when an operation starts. That only holds if every
+writer that produces or rebuilds a map leaves it valid. At `c6ea097` the model
+did not show this for two writers:
+
+- `try_split_off`: `split_off_words` and `border_props` proved only `loose`
+  and the pair count after `fix_border`;
+- the packed construction (`try_from_sorted_source`, `try_append`):
+  `fix_packed_border` had no model.
+
+The row checker then checked only that the callers of each kernel were
+projected. It did not check that each writer's output is valid.
+
+**Closed in this checkpoint (Verus `--no-cheating`, 157 verified, 0 errors).**
+
+1. `split_off`, done first: no counterexample. These theorems prove that both
+   maps of `try_split_off` are valid after `fix_border` (shrink, repair,
+   shrink):
+   - `spine`, `msplit_spine`, `shrink_spine`;
+   - `steals_spine`, `border_valid`, `side_valid`, `split_off_valid`.
+
+   `msplit` leaves on each side a spine: every child off the border is a valid
+   non-root subtree. Top down, a repaired non-root node keeps at least 6
+   pairs, so a merge below it leaves it at least 5. A merged border child has
+   at least 6 pairs, because its sibling is valid. A stolen-into border child
+   ends at 6 and its sibling at 5 or more.
+2. The packed construction: `fix_packed` and `psteals` model
+   `fix_packed_border` (at most 5 steals from the full left sibling per
+   level). These theorems prove that the map is valid after it:
+   - `full_is_valid`, `spent_valid`, `psteals_props`;
+   - `fix_packed_valid`, `packed_construction_valid`.
+3. The removal writer: `first_path`/`last_path`/`pred_path` model the cursors
+   that `remove_at` receives from its projected callers. Those are the first or
+   last pair (`Cursor::first`/`last`), or a found pair, which is swapped with
+   its predecessor when it is internal. `first_path_ok`, `last_path_ok`,
+   `pred_path_ok` and `removal_valid` give a valid map after `rem_root`.
+4. Row checker (condition 3 of the coordinator): `btree_rowcheck.WRITERS`
+   names each writer with its validity theorem and its projected functions:
+
+   | Writer | Validity theorem |
+   | --- | --- |
+   | insert | `insert_root_keeps_valid` |
+   | removal | `removal_valid` |
+   | `split_off` | `split_off_valid` |
+   | packed construction | `packed_construction_valid` |
+   | clone | `clone_links_give_the_source` |
+
+   Every function that stores a map word must belong to a writer or to a reset
+   (`new_in`, `clear`, `into_iter`). Any open writer is a reason on every row.
+   Two controls test the condition:
+   - `writer-without-a-validity-theorem`: one writer's validity theorem is
+     removed, and the rows must be refused;
+   - `map-word-store-outside-every-writer`.
+
+**New pinned projected bodies:**
+
+- `remove_at`, `pop_first`, `pop_last`, `remove_entry`;
+- `first_cursor`, `last_cursor`, `first_entry`, `last_entry`;
+- `OccupiedEntry::remove_entry`, `Cursor::first`, `Cursor::last`;
+- `fix_packed_border`, and `Repair::drop` (inside `try_append`).
+
+**New controls:**
+
+| Kind | Controls |
+| --- | --- |
+| Text | `projected-remove-at-body-changed`, `projected-packed-border-body-changed`, `projected-cursor-last-body-changed` |
+| Verus | `border-repair-stops-at-five`, `packed-steals-stop-at-four`, `predecessor-descends-the-first-edge` |
+
+**Reviewed, not solver-proved.** `bulk_push` keeps `leaf` at the last leaf of
+the `push` model. The rows that depend on this carry the label "reviewed step
+(not solver-proved): bulk_push keeps leaf at the last leaf of the push model":
+`btree_actual_insert` and `btree_bulk_push_caller`.
+
+**Still open, and the order of the later checkpoints.**
+`ExtractIf::try_next` passes `remove_at` a cursor from the iterator state. So
+the precondition of `remove_at` is not established at that caller until the
+iterator model exists. Until then these contracts stay:
+
+- the merge, steal and `remove_leaf` kernel rows;
+- `btree_rebalance_caller` and `btree_shrink_caller`.
+
+The next checkpoint is the iterator group (`BorrowState`, `IntoIter`,
+`ExtractIf`). After it come the range, view, destruction, traversal and credit
+models, then the primitive contracts.
+
+The receipts of this checkpoint are recorded in the next section, once run.
+
+### B-tree removal checkpoint: receipts (not counted)
+
+Run at source `098e14c` (product source of the B-tree unchanged since
+`171d22b`; the only `src` change since then is `src/vec/growth_proofs.rs`,
+which came in with the merge of another unit). Pinned toolchain 1.95.0,
+Verus 0.2026.11.02 with `--no-cheating`. No row moved;
+`premise_status.py` is unchanged. The coordinator counts nothing until it
+reruns these checks. The 3,388-case campaign was not run.
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete; Kani local steps 9/9 (12 s to 236 s each); Verus 157 verified, 0 errors; solver controls 38/38 detected; text controls 19/19 refused |
+| `btree_local.py --samples` | pass; 8/8 samples (edges contract and 7 internal-children samples, 404 s to 1,366 s each, peak 11.2 GB); the samples-only receipt is not marked complete by design |
+| `btree_rowcheck.py --controls` | 11/11 controls detected, including `writer-without-a-validity-theorem` and `map-word-store-outside-every-writer`; map-word closure closed (49 model-theorem sites, 5 not-owner-word sites) |
+| `test_verify.py` | 146 tests OK |
+
+Rows that would move, by contract (45 rows: 39 on
+`local-induction@projection`, 6 on `model-projection@sampled-kani`):
+
+| Contract | Rows |
+| --- | --- |
+| `btree_actual_insert` | 2 |
+| `btree_actual_split` | 2 |
+| `btree_actual_move_suffix` | 2 |
+| `btree_plan_caller` | 1 |
+| `btree_commit_split_caller` | 4 |
+| `btree_split_off_caller` | 7 |
+| `btree_pillar_caller` | 1 |
+| `btree_bulk_push_caller` | 4 |
+| `btree_commit_fit_caller` | 8 |
+| `btree_clone_caller` | 8 |
+| `btree_fix_border_caller` | 2 |
+| `btree_packed_border_caller` | 4 |
+
+The other 176 B-tree rows stay: blocked on a model (146) or on callers (30).

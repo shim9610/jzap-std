@@ -15726,3 +15726,15 @@ can be proved without the reserve/commit call-site work that was deferred in
 proof needs that deferred scope, a new kind of trust, or a new proof form.
 Until part 2 is verified by the coordinator, the two Box rows and the
 `InitSlot` / `Prefix` rows stay `premise-stated-not-proved`.
+
+#### Owner confirmation: the basis `instantiated-kani+trust@fresh-allocation` (2026-12-17)
+
+The coordinator accepted, and reported afterwards, a row basis that composes
+the two parts of the decision above at a call outside any owner. The owner
+confirmed it. Its limits: exactly two admitted sites (`Box::try_init_in` to
+`InitSlot::new`, `try_init_slice_in` to `prefix::initialize`); the part-2
+Kani receipt on the product `storage::allocate`; the trust item
+`allocator-storage`; the layout fact by the existing precedents; each
+function body pinned. The step "unwritten and exclusive against the local
+guard" rests on the pinned body by review and is not solver-proved; the row
+text says so. The basis is counted separately and is not a blocking group.

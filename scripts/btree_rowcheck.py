@@ -62,6 +62,24 @@ KERNELS = {
     'move_suffix': ('move_suffix', 'move-suffix', None),
     'remove_leaf': ('remove_leaf', 'remove-leaf', None),
 }
+# The writers of a map's tree (coordinator stop-and-report of 2026-12-17): a row
+# on local induction assumes a valid tree at entry, so every writer must leave
+# its map valid. Each writer names the model theorem that says so and the
+# product functions whose pinned projected bodies it composes. Every function
+# that stores a map word must belong to a writer or be a reset to the empty map.
+WRITERS = {
+    'insert': (['insert_root_keeps_valid', 'ins_keeps_valid', 'searched_insert_premises'],
+               ['commit_insert', 'commit_fit', 'plan_insert', 'try_insert_at', 'try_insert_split', 'search']),
+    'removal': (['removal_valid', 'pred_path_ok', 'first_path_ok', 'last_path_ok'],
+                ['remove_at', 'shrink_root', 'pop_first', 'pop_last', 'remove_entry', 'first_cursor', 'last_cursor',
+                 'first', 'last']),
+    'split_off': (['split_off_valid', 'split_path_ok'], ['try_split_off', 'fix_border', 'shrink_root']),
+    'packed': (['packed_construction_valid'], ['try_from_sorted_source', 'try_append', 'bulk_push', 'pillar_from_pool',
+                                               'fix_packed_border']),
+    'clone': (['clone_links_give_the_source', 'clone_words'], ['clone_node', 'try_clone', 'try_clone_from',
+                                                              'try_clone_in']),
+}
+RESETS = {'new_in', 'clear', 'into_iter'}
 CAMPAIGN_RESULTS = ROOT / 'target/verification/btree-campaign/results.json'
 
 
@@ -135,7 +153,27 @@ def check_receipt(receipt, current_pins, need_kani=True):
     return reasons
 
 
-def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None, mapping=None, rows=None):
+def writer_reasons(theorems, projected, map_words, writers=None):
+    """Reasons the writers of a map's tree are not all covered (empty when they are)."""
+    writers = WRITERS if writers is None else writers
+    reasons = []
+    names = {function for _, function in projected}
+    for name, (needed, functions) in sorted(writers.items()):
+        for theorem in needed:
+            if theorem not in theorems:
+                reasons.append(f'writer {name}: theorem {theorem} is not in the verified model')
+        for function in functions:
+            if function not in names:
+                reasons.append(f'writer {name}: {function} is not a pinned projected body')
+    covered = {f for _, functions in writers.values() for f in functions} | RESETS
+    for site in (map_words or {}).get('sites', []):
+        if site.get('disposition') == 'model-theorem' and site.get('function') not in covered:
+            reasons.append(f"map word stored in {site.get('function')}, which no writer covers")
+    return reasons
+
+
+def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None, mapping=None, rows=None,
+             writers=None):
     import btree_local
     import btree_rowmap
     mapping = btree_rowmap.MAP if mapping is None else mapping
@@ -158,6 +196,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
     projected = projected_functions()
     kernel_functions = {('src/collections/btree_map/node.rs', v[0]) for v in KERNELS.values()}
     status = campaign_status(root)
+    writers_open = writer_reasons(theorems, projected, map_words, writers)
     if rows is None:
         import btree_bindings
         import premise_status
@@ -202,6 +241,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         for file, function in sorted(enclosing.get(contract, ())):
             if (file, function) not in projected and (file, function) not in kernel_functions:
                 reasons.append(f'row in {function} is not inside a pinned projected body ({file})')
+        reasons += writers_open
         if row.get('missing'):
             reasons += ['missing: ' + m for m in row['missing']]
         if row.get('pins_needed'):
@@ -277,6 +317,15 @@ def controls(local_receipt, samples_receipt, map_words):
               dict(b['site'], function='an_unprojected_function') if b['contract'] == target else b['site'])
              for b in bindings]
     refused('row-outside-a-projected-body', rows=moved)
+    # A writer whose output validity is not in the verified model.
+    import copy as _copy
+    writers = _copy.deepcopy(WRITERS)
+    writers['split_off'] = (['a_validity_theorem_not_in_the_model'], writers['split_off'][1])
+    refused('writer-without-a-validity-theorem', writers=writers)
+    # A map word stored in a function that no writer covers.
+    stray = dict(map_words or {}, sites=list((map_words or {}).get('sites', [])) +
+                 [dict(disposition='model-theorem', function='an_uncovered_writer')])
+    refused('map-word-store-outside-every-writer', map_words=stray)
     # A new product caller of the target's kernel outside the projected bodies (condition 6).
     import shutil
     import tempfile

@@ -1928,4 +1928,480 @@ pub proof fn clone_links_give_the_source(t: Tree, s: Tree)
     assert(links(t, s, s.kids.len()).kids =~= s.kids);
 }
 
+
+// Validity of the two maps of `try_split_off` (closing the induction for this
+// writer). `msplit` leaves a spine on each side: every child off the border
+// is a valid non-root subtree, and the border child is a spine one level
+// down. `fix_border` then repairs top down; a repaired non-root node keeps at
+// least 6 pairs, so a merge below it leaves it at least 5.
+pub open spec fn bidx(t: Tree, left: bool) -> nat { if left { 0 } else { t.count } }
+
+pub open spec fn spine(t: Tree, h: nat, left: bool) -> bool
+    decreases h,
+{
+    t.count <= 11 && if h == 0 { t.kids.len() == 0 } else {
+        t.kids.len() == t.count + 1
+            && (forall|j: int| 0 <= j < t.kids.len() && j != bidx(t, left) ==> valid(#[trigger] t.kids[j], (h - 1) as nat, false))
+            && spine(t.kids[bidx(t, left) as int], (h - 1) as nat, left)
+    }
+}
+
+/// Closed counts and valid non-root children, without a floor on the node itself.
+pub open spec fn kids_valid(t: Tree, h: nat) -> bool {
+    t.count <= 11 && if h == 0 { t.kids.len() == 0 } else {
+        t.kids.len() == t.count + 1
+            && forall|j: int| 0 <= j < t.kids.len() ==> valid(#[trigger] t.kids[j], (h - 1) as nat, false)
+    }
+}
+
+proof fn valid_is_spine(t: Tree, h: nat, root: bool, left: bool)
+    requires valid(t, h, root),
+    ensures spine(t, h, left),
+    decreases h,
+{
+    if h > 0 {
+        valid_is_spine(t.kids[bidx(t, left) as int], (h - 1) as nat, false, left);
+    }
+}
+
+proof fn msplit_spine(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), spath_ok(t, h, path),
+    ensures spine(msplit(t, h, path).0, h, false), spine(msplit(t, h, path).1, h, true),
+    decreases h,
+{
+    if h > 0 {
+        let i = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let c = t.kids[i as int];
+        msplit_spine(c, (h - 1) as nat, false, rest);
+        let (lc, rc) = msplit(c, (h - 1) as nat, rest);
+        let (l, r) = msplit(t, h, path);
+        assert(l.kids =~= t.kids.subrange(0, i as int).push(lc));
+        assert(l.kids[i as int] == lc);
+        assert forall|j: int| 0 <= j < l.kids.len() && j != bidx(l, false) implies
+            valid(#[trigger] l.kids[j], (h - 1) as nat, false) by {
+            assert(l.kids[j] == t.kids[j]);
+        }
+        assert(r.kids[0] == rc);
+        assert forall|j: int| 0 <= j < r.kids.len() && j != bidx(r, true) implies
+            valid(#[trigger] r.kids[j], (h - 1) as nat, false) by {
+            assert(r.kids[j] == t.kids[j + i]);
+        }
+    }
+}
+
+proof fn shrink_spine(t: Tree, h: nat, left: bool)
+    requires spine(t, h, left),
+    ensures spine(shrink_all(t, h).0, shrink_all(t, h).1, left),
+        shrink_all(t, h).1 > 0 ==> shrink_all(t, h).0.count >= 1,
+    decreases h,
+{
+    if h > 0 && t.count == 0 {
+        assert(bidx(t, left) == 0);
+        shrink_spine(t.kids[0], (h - 1) as nat, left);
+    }
+}
+
+proof fn kids_valid_floor(t: Tree, h: nat)
+    requires kids_valid(t, h), t.count >= 5,
+    ensures valid(t, h, false),
+{
+}
+
+/// The steals of `fix_border` on a border child below its sibling's spare
+/// pairs: the border child ends with at least 6 pairs (or as it was), the
+/// sibling stays valid, the border child stays a spine.
+proof fn steals_spine(p: Tree, h: nat, sep: nat, left: bool, k: nat)
+    requires
+        h > 0, p.count <= 11, sep < p.count, p.kids.len() == p.count + 1,
+        p.kids[sep as int].count + p.kids[sep + 1 as int].count >= 11,
+        p.kids[sep as int].count + p.kids[sep + 1 as int].count <= 22,
+        left ==> spine(p.kids[sep as int], (h - 1) as nat, left) && valid(p.kids[sep + 1 as int], (h - 1) as nat, false),
+        !left ==> spine(p.kids[sep + 1 as int], (h - 1) as nat, left) && valid(p.kids[sep as int], (h - 1) as nat, false),
+        k + (if left { p.kids[sep as int].count } else { p.kids[sep + 1 as int].count }) >= 6,
+    ensures ({
+        let q = steals(p, sep, left, k);
+        let (b, s) = if left { (q.kids[sep as int], q.kids[sep + 1 as int]) } else { (q.kids[sep + 1 as int], q.kids[sep as int]) };
+        q.count == p.count && q.kids.len() == p.kids.len()
+            && (forall|j: int| 0 <= j < p.kids.len() && j != sep && j != sep + 1 ==> #[trigger] q.kids[j] == p.kids[j])
+            && b.count >= 6 && spine(b, (h - 1) as nat, left) && valid(s, (h - 1) as nat, false)
+    }),
+    decreases k,
+{
+    let n = if left { p.kids[sep as int] } else { p.kids[sep + 1 as int] };
+    if k > 0 && n.count < 6 {
+        let q = if left { m_steal_right(p, sep) } else { m_steal_left(p, sep) };
+        let a = p.kids[sep as int];
+        let b = p.kids[sep + 1 as int];
+        let g = (h - 1) as nat;
+        if left {
+            let na = q.kids[sep as int];
+            let nb = q.kids[sep + 1 as int];
+            assert(b.count >= 6);
+            if g > 0 {
+                assert(na.kids =~= a.kids.push(b.kids[0]));
+                assert(valid(b.kids[0], (g - 1) as nat, false));
+                assert forall|j: int| 0 <= j < na.kids.len() && j != bidx(na, left) implies
+                    valid(#[trigger] na.kids[j], (g - 1) as nat, false) by {
+                    if j < a.kids.len() { assert(na.kids[j] == a.kids[j]); }
+                }
+                assert(na.kids[0] == a.kids[0]);
+                assert forall|j: int| 0 <= j < nb.kids.len() implies valid(#[trigger] nb.kids[j], (g - 1) as nat, false) by {
+                    assert(nb.kids[j] == b.kids[j + 1]);
+                }
+            }
+            assert(spine(na, g, left));
+            assert(valid(nb, g, false));
+        } else {
+            let na = q.kids[sep as int];
+            let nb = q.kids[sep + 1 as int];
+            assert(a.count >= 6);
+            if g > 0 {
+                assert(nb.kids =~= seq![a.kids[a.count as int]] + b.kids);
+                assert(valid(a.kids[a.count as int], (g - 1) as nat, false));
+                assert forall|j: int| 0 <= j < nb.kids.len() && j != bidx(nb, left) implies
+                    valid(#[trigger] nb.kids[j], (g - 1) as nat, false) by {
+                    if j > 0 { assert(nb.kids[j] == b.kids[j - 1]); }
+                }
+                assert(nb.kids[bidx(nb, left) as int] == b.kids[bidx(b, left) as int]);
+                assert forall|j: int| 0 <= j < na.kids.len() implies valid(#[trigger] na.kids[j], (g - 1) as nat, false) by {
+                    assert(na.kids[j] == a.kids[j]);
+                }
+            }
+            assert(spine(nb, g, left));
+            assert(valid(na, g, false));
+        }
+        steals_spine(q, h, sep, left, (k - 1) as nat);
+    }
+}
+
+/// `fix_border` below a node: closed counts and valid children everywhere,
+/// and the node loses at most one pair (a merge of its border children).
+pub proof fn border_valid(t: Tree, h: nat, left: bool, root: bool)
+    requires spine(t, h, left), h > 0 ==> t.count >= 1, !root ==> t.count >= 6,
+    ensures kids_valid(border(t, h, left), h), border(t, h, left).count + 1 >= t.count,
+        border(t, h, left).count <= t.count,
+    decreases h,
+{
+    if h > 0 {
+        let g = (h - 1) as nat;
+        let sep: nat = if left { 0 } else { (t.count - 1) as nat };
+        let a = t.kids[sep as int];
+        let b = t.kids[sep + 1 as int];
+        if a.count + 1 + b.count <= 11 {
+            let p = m_merge(t, sep);
+            let m = Tree { count: a.count + b.count + 1, kids: a.kids + b.kids };
+            assert(p.kids[sep as int] == m);
+            if left {
+                assert(bidx(t, left) == sep && sep + 1 != bidx(t, left));
+                assert(spine(a, g, left));
+                assert(valid(b, g, false));
+            } else {
+                assert(bidx(t, left) == sep + 1 && sep != bidx(t, left));
+                assert(spine(b, g, left));
+                assert(valid(a, g, false));
+            }
+            assert(m.count >= 6);
+            if g > 0 {
+                assert(a.kids.len() == a.count + 1 && b.kids.len() == b.count + 1);
+                if left {
+                    assert(m.kids[0] == a.kids[0]);
+                    assert forall|j: int| 0 <= j < m.kids.len() && j != bidx(m, left) implies
+                        valid(#[trigger] m.kids[j], (g - 1) as nat, false) by {
+                        if j < a.kids.len() { assert(m.kids[j] == a.kids[j]); } else { assert(m.kids[j] == b.kids[j - a.kids.len()]); }
+                    }
+                } else {
+                    assert(m.kids[bidx(m, left) as int] == b.kids[bidx(b, left) as int]);
+                    assert forall|j: int| 0 <= j < m.kids.len() && j != bidx(m, left) implies
+                        valid(#[trigger] m.kids[j], (g - 1) as nat, false) by {
+                        if j < a.kids.len() { assert(m.kids[j] == a.kids[j]); } else { assert(m.kids[j] == b.kids[j - a.kids.len()]); }
+                    }
+                }
+            }
+            assert(spine(m, g, left));
+            border_valid(m, g, left, false);
+            kids_valid_floor(border(m, g, left), g);
+            let u = border(t, h, left);
+            assert(u.kids =~= p.kids.update(sep as int, border(m, g, left)));
+            assert forall|j: int| 0 <= j < u.kids.len() implies valid(#[trigger] u.kids[j], g, false) by {
+                if j < sep { assert(u.kids[j] == t.kids[j]); }
+                else if j > sep { assert(u.kids[j] == t.kids[j + 1]); }
+            }
+        } else {
+            let p = steals(t, sep, left, 6);
+            let j0: nat = if left { sep } else { sep + 1 };
+            if left {
+                assert(bidx(t, left) == sep && sep + 1 != bidx(t, left));
+                assert(spine(a, g, left));
+                assert(valid(b, g, false));
+            } else {
+                assert(bidx(t, left) == sep + 1 && sep != bidx(t, left));
+                assert(spine(b, g, left));
+                assert(valid(a, g, false));
+            }
+            assert(a.count <= 11 && b.count <= 11);
+            steals_spine(t, h, sep, left, 6);
+            border_valid(p.kids[j0 as int], g, left, false);
+            kids_valid_floor(border(p.kids[j0 as int], g, left), g);
+            let u = border(t, h, left);
+            assert(u.kids =~= p.kids.update(j0 as int, border(p.kids[j0 as int], g, left)));
+            assert forall|j: int| 0 <= j < u.kids.len() implies valid(#[trigger] u.kids[j], g, false) by {
+                if j != j0 && j != sep && j != sep + 1 { assert(u.kids[j] == t.kids[j]); }
+            }
+        }
+    }
+}
+
+/// Each map of `try_split_off` is valid after `fix_border`: shrink, repair,
+/// shrink (`side`).
+pub proof fn side_valid(t: Tree, h: nat, left: bool)
+    requires spine(t, h, left),
+    ensures valid(side(t, h, left).0, side(t, h, left).1, true),
+{
+    shrink_spine(t, h, left);
+    let (a, ha) = shrink_all(t, h);
+    border_valid(a, ha, left, true);
+    let u = border(a, ha, left);
+    if ha > 0 && u.count == 0 {
+        let c = u.kids[0];
+        assert(valid(c, (ha - 1) as nat, false));
+        assert(shrink_all(c, (ha - 1) as nat) == (c, (ha - 1) as nat));
+        assert(shrink_all(u, ha) == shrink_all(c, (ha - 1) as nat));
+    } else {
+        assert(shrink_all(u, ha) == (u, ha));
+    }
+}
+
+pub proof fn split_off_valid(t: Tree, h: nat, path: Seq<nat>)
+    requires valid(t, h, true), spath_ok(t, h, path),
+    ensures
+        valid(side(msplit(t, h, path).0, h, false).0, side(msplit(t, h, path).0, h, false).1, true),
+        valid(side(msplit(t, h, path).1, h, true).0, side(msplit(t, h, path).1, h, true).1, true),
+{
+    msplit_spine(t, h, true, path);
+    side_valid(msplit(t, h, path).0, h, false);
+    side_valid(msplit(t, h, path).1, h, true);
+}
+
+
+// `fix_packed_border` (a reviewed projection of the pinned product body): top
+// down along the right border of a packed tree, the border child takes pairs
+// from its full left sibling until it holds 5 (at most 5 steals), then the
+// repair descends into it. The output of the packed construction is valid.
+pub open spec fn psteals(p: Tree, i: nat, k: nat) -> Tree
+    decreases k,
+{
+    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else { psteals(m_steal_left(p, i), i, (k - 1) as nat) }
+}
+
+pub open spec fn fix_packed(t: Tree, h: nat) -> Tree
+    decreases h,
+{
+    if h == 0 || t.count == 0 { t } else {
+        let i = (t.count - 1) as nat;
+        let p = psteals(t, i, 5);
+        Tree { count: p.count, kids: p.kids.update(i + 1 as int, fix_packed(p.kids[i + 1 as int], (h - 1) as nat)) }
+    }
+}
+
+proof fn full_is_valid(t: Tree, h: nat)
+    requires full(t, h),
+    ensures valid(t, h, false), packed(t, h),
+    decreases h,
+{
+    if h > 0 {
+        assert forall|j: int| 0 <= j < t.kids.len() implies valid(#[trigger] t.kids[j], (h - 1) as nat, false)
+            && packed(t.kids[j], (h - 1) as nat) by {
+            full_is_valid(t.kids[j], (h - 1) as nat);
+        }
+    }
+}
+
+/// A left sibling that has given pairs away: closed count, full children.
+pub open spec fn spent(l: Tree, g: nat) -> bool {
+    l.count <= 11 && if g == 0 { l.kids.len() == 0 } else {
+        l.kids.len() == l.count + 1 && forall|j: int| 0 <= j < l.kids.len() ==> full(#[trigger] l.kids[j], (g - 1) as nat)
+    }
+}
+
+proof fn spent_valid(l: Tree, g: nat)
+    requires spent(l, g), l.count >= 5,
+    ensures valid(l, g, false),
+{
+    if g > 0 {
+        assert forall|j: int| 0 <= j < l.kids.len() implies valid(#[trigger] l.kids[j], (g - 1) as nat, false) by {
+            full_is_valid(l.kids[j], (g - 1) as nat);
+        }
+    }
+}
+
+proof fn psteals_props(p: Tree, h: nat, i: nat, k: nat)
+    requires
+        h > 0, p.count <= 11, i + 1 == p.count, p.kids.len() == p.count + 1,
+        spent(p.kids[i as int], (h - 1) as nat), packed(p.kids[i + 1 as int], (h - 1) as nat),
+        p.kids[i as int].count + p.kids[i + 1 as int].count >= 11,
+        p.kids[i + 1 as int].count >= 5 ==> p.kids[i as int].count >= 6,
+        p.kids[i + 1 as int].count + k >= 5,
+    ensures ({
+        let q = psteals(p, i, k);
+        q.count == p.count && q.kids.len() == p.kids.len()
+            && (forall|j: int| 0 <= j < i ==> #[trigger] q.kids[j] == p.kids[j])
+            && spent(q.kids[i as int], (h - 1) as nat) && q.kids[i as int].count >= 6
+            && packed(q.kids[i + 1 as int], (h - 1) as nat) && q.kids[i + 1 as int].count >= 5
+    }),
+    decreases k,
+{
+    let l = p.kids[i as int];
+    let r = p.kids[i + 1 as int];
+    let g = (h - 1) as nat;
+    if r.count >= 5 {
+        assert(l.count >= 6);
+    } else {
+        let q = m_steal_left(p, i);
+        let nl = q.kids[i as int];
+        let nr = q.kids[i + 1 as int];
+        assert(l.count >= 7);
+        if g > 0 {
+            assert(full(l.kids[l.count as int], (g - 1) as nat));
+            assert forall|j: int| 0 <= j < nl.kids.len() implies full(#[trigger] nl.kids[j], (g - 1) as nat) by {
+                assert(nl.kids[j] == l.kids[j]);
+            }
+            assert(nr.kids =~= seq![l.kids[l.count as int]] + r.kids);
+            assert forall|j: int| 0 <= j < nr.count implies full(#[trigger] nr.kids[j], (g - 1) as nat) by {
+                if j > 0 { assert(nr.kids[j] == r.kids[j - 1]); }
+            }
+            assert(nr.kids[nr.count as int] == r.kids[r.count as int]);
+        }
+        assert(spent(nl, g));
+        assert(packed(nr, g));
+        psteals_props(q, h, i, (k - 1) as nat);
+    }
+}
+
+/// The border repair of a packed tree gives valid children everywhere and
+/// keeps the node's count.
+pub proof fn fix_packed_valid(t: Tree, h: nat)
+    requires packed(t, h), h > 0 ==> t.count >= 1,
+    ensures kids_valid(fix_packed(t, h), h), fix_packed(t, h).count == t.count,
+    decreases h,
+{
+    if h > 0 {
+        let g = (h - 1) as nat;
+        let i = (t.count - 1) as nat;
+        full_is_valid(t.kids[i as int], g);
+        assert(spent(t.kids[i as int], g));
+        psteals_props(t, h, i, 5);
+        let p = psteals(t, i, 5);
+        fix_packed_valid(p.kids[i + 1 as int], g);
+        kids_valid_floor(fix_packed(p.kids[i + 1 as int], g), g);
+        spent_valid(p.kids[i as int], g);
+        let u = fix_packed(t, h);
+        assert(u.kids =~= p.kids.update(i + 1 as int, fix_packed(p.kids[i + 1 as int], g)));
+        assert forall|j: int| 0 <= j < u.kids.len() implies valid(#[trigger] u.kids[j], g, false) by {
+            if j < i { assert(u.kids[j] == t.kids[j]); full_is_valid(t.kids[j], g); }
+        }
+    }
+}
+
+/// The map after the packed construction and `fix_packed_border` is valid.
+pub proof fn packed_construction_valid(t: Tree, h: nat)
+    requires packed(t, h), h > 0 ==> t.count >= 1,
+    ensures valid(fix_packed(t, h), h, true),
+{
+    fix_packed_valid(t, h);
+}
+
+
+// The cursors `remove_at` receives (reviewed projections of the pinned
+// product bodies): `Cursor::first`/`Cursor::last` descend the first or last
+// edges to a leaf with pairs; an internal pair found by `search` is first
+// swapped with its predecessor, the last pair of the last leaf of the subtree
+// left of it (`Cursor::last` of that child). Each gives a removal path.
+pub open spec fn first_path(t: Tree, h: nat) -> Seq<nat>
+    decreases h,
+{
+    if h == 0 { seq![0nat] } else { seq![0nat] + first_path(t.kids[0], (h - 1) as nat) }
+}
+
+pub open spec fn last_path(t: Tree, h: nat) -> Seq<nat>
+    decreases h,
+{
+    if h == 0 { seq![(t.count - 1) as nat] } else { seq![t.count] + last_path(t.kids[t.count as int], (h - 1) as nat) }
+}
+
+pub proof fn first_path_ok(t: Tree, h: nat, root: bool)
+    requires valid(t, h, root), h == 0 ==> t.count >= 1,
+    ensures rpath_ok(t, h, first_path(t, h)),
+    decreases h,
+{
+    if h > 0 {
+        first_path_ok(t.kids[0], (h - 1) as nat, false);
+        let p = first_path(t, h);
+        assert(p.subrange(1, p.len() as int) =~= first_path(t.kids[0], (h - 1) as nat));
+    }
+}
+
+pub proof fn last_path_ok(t: Tree, h: nat, root: bool)
+    requires valid(t, h, root), h == 0 ==> t.count >= 1,
+    ensures rpath_ok(t, h, last_path(t, h)),
+    decreases h,
+{
+    if h > 0 {
+        last_path_ok(t.kids[t.count as int], (h - 1) as nat, false);
+        let p = last_path(t, h);
+        assert(p.subrange(1, p.len() as int) =~= last_path(t.kids[t.count as int], (h - 1) as nat));
+    }
+}
+
+pub open spec fn pred_path(t: Tree, h: nat, p: Seq<nat>) -> Seq<nat>
+    decreases h,
+{
+    if h == 0 { p }
+    else if p.len() <= 1 { seq![p[0]] + last_path(t.kids[p[0] as int], (h - 1) as nat) }
+    else { seq![p[0]] + pred_path(t.kids[p[0] as int], (h - 1) as nat, p.subrange(1, p.len() as int)) }
+}
+
+/// The pair `remove_at` removes is at a removal path: the found pair itself
+/// at a leaf, else its predecessor.
+pub proof fn pred_path_ok(t: Tree, h: nat, root: bool, p: Seq<nat>)
+    requires valid(t, h, root), pair_ok(t, h, p),
+    ensures rpath_ok(t, h, pred_path(t, h, p)),
+    decreases h,
+{
+    if h > 0 {
+        let c = t.kids[p[0] as int];
+        if p.len() <= 1 {
+            last_path_ok(c, (h - 1) as nat, false);
+            let q = pred_path(t, h, p);
+            assert(q.subrange(1, q.len() as int) =~= last_path(c, (h - 1) as nat));
+        } else {
+            pred_path_ok(c, (h - 1) as nat, false, p.subrange(1, p.len() as int));
+            let q = pred_path(t, h, p);
+            assert(q.subrange(1, q.len() as int) =~= pred_path(c, (h - 1) as nat, p.subrange(1, p.len() as int)));
+        }
+    } else {
+        assert(p.len() == 1);
+    }
+}
+
+/// The removal writer keeps the map valid for every cursor its projected
+/// callers pass: a found pair (`search`) or the first or last pair.
+pub proof fn removal_valid(t: Tree, h: nat, p: Seq<nat>)
+    requires valid(t, h, true), pair_ok(t, h, p) || p == first_path(t, h) || p == last_path(t, h),
+        h == 0 ==> t.count >= 1,
+    ensures valid(rem_root(t, h, if pair_ok(t, h, p) { pred_path(t, h, p) } else { p }).0,
+        rem_root(t, h, if pair_ok(t, h, p) { pred_path(t, h, p) } else { p }).1, true),
+{
+    if pair_ok(t, h, p) {
+        pred_path_ok(t, h, true, p);
+        rem_root_words(t, h, pred_path(t, h, p));
+    } else if p == first_path(t, h) {
+        first_path_ok(t, h, true);
+        rem_root_words(t, h, p);
+    } else {
+        last_path_ok(t, h, true);
+        rem_root_words(t, h, p);
+    }
+}
+
 }

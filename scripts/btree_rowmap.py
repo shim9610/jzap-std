@@ -64,6 +64,11 @@ SPLIT_OFF = 'msplit_props, shrink_all_props, border_props, split_off_words'
 PACKED = 'push_keeps_loose, push_root_keeps_loose, pillar_is_loose, push_keeps_packed, push_root_keeps_packed'
 SEARCH_THEOREMS = 'searched_insert_premises, search_paths_ok, scan_props'
 REMOVE_AT = 'remove_at (removal group)'
+LEAF_LABEL = 'reviewed step (not solver-proved): bulk_push keeps leaf at the last leaf of the push model'
+REMOVAL_PATHS = 'removal_valid, pred_path_ok, first_path_ok, last_path_ok'
+PACKED_BORDER = 'packed_construction_valid, fix_packed_valid, psteals_props'
+EXTRACT_IF = ('iterator model: ExtractIf::try_next passes remove_at a cursor from the iterator state, so the '
+              'precondition of remove_at is not established at that caller')
 SPLIT_PATH = 'split_path_ok, lscan_props'
 ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the projected bodies (beyond root/height/len)'
 
@@ -91,23 +96,23 @@ MAP = {
     # node.rs kernels
     'btree_actual_insert': row('candidate', ['insert'], 'insert_refines; insert_premises_hold, '
                                'fit_changes_one_leaf, push_keeps_loose, push_keeps_packed, first_pair_is_packed, '
-                               + SEARCH_THEOREMS, ['commit_fit', 'commit_insert', 'bulk_push']),
+                               + SEARCH_THEOREMS, ['commit_fit', 'commit_insert', 'bulk_push'],
+                               labels=[LEAF_LABEL]),
     'btree_actual_split': row('candidate', ['split'], 'split_refines; insert_premises_hold', ['commit_insert']),
-    'btree_actual_merge': row('needs-projection', ['merge'], 'merge_refines, merge_keeps_loose, ' + REMOVAL + ', '
-                              + SPLIT_OFF, ['remove_at', 'fix_border', 'fix_packed_border'],
-                              projection=[REMOVE_AT, 'fix_packed_border (bulk group)'],
-                              model=['packed border model (fix_packed_border)']),
-    'btree_actual_steal_left': row('needs-projection', ['steal_left'], 'steal_left_refines, steal_left_keeps_loose, '
-                                   + REMOVAL + ', ' + SPLIT_OFF, ['remove_at', 'fix_border', 'fix_packed_border'],
-                                   projection=[REMOVE_AT, 'fix_packed_border (bulk group)'],
-                                   model=['packed border model (fix_packed_border)']),
-    'btree_actual_steal_right': row('needs-projection', ['steal_right'], 'steal_right_refines, '
-                                    'steal_right_keeps_loose, ' + REMOVAL + ', ' + SPLIT_OFF,
-                                    ['remove_at', 'fix_border'], projection=[REMOVE_AT]),
+    'btree_actual_merge': row('needs-model', ['merge'], 'merge_refines, merge_keeps_loose, ' + REMOVAL + ', '
+                              + SPLIT_OFF + ', ' + REMOVAL_PATHS, ['remove_at', 'fix_border', 'fix_packed_border'],
+                              model=[EXTRACT_IF]),
+    'btree_actual_steal_left': row('needs-model', ['steal_left'], 'steal_left_refines, steal_left_keeps_loose, '
+                                   + REMOVAL + ', ' + SPLIT_OFF + ', ' + REMOVAL_PATHS + ', ' + PACKED_BORDER,
+                                   ['remove_at', 'fix_border', 'fix_packed_border'], model=[EXTRACT_IF]),
+    'btree_actual_steal_right': row('needs-model', ['steal_right'], 'steal_right_refines, '
+                                    'steal_right_keeps_loose, ' + REMOVAL + ', ' + SPLIT_OFF + ', ' + REMOVAL_PATHS,
+                                    ['remove_at', 'fix_border'], model=[EXTRACT_IF]),
     'btree_actual_move_suffix': row('candidate', ['move_suffix'], 'move_suffix_refines, msplit_is_move_suffix, '
                                     + SPLIT_PATH + ', ' + SPLIT_OFF, ['try_split_off']),
-    'btree_actual_remove_leaf': row('needs-projection', ['remove_leaf'], 'remove_leaf_refines, '
-                                    'rem_leaf_is_remove_leaf, ' + REMOVAL, ['remove_at'], projection=[REMOVE_AT]),
+    'btree_actual_remove_leaf': row('needs-model', ['remove_leaf'], 'remove_leaf_refines, '
+                                    'rem_leaf_is_remove_leaf, ' + REMOVAL + ', ' + REMOVAL_PATHS, ['remove_at'],
+                                    model=[EXTRACT_IF]),
     'btree_actual_leaf_edge': row('needs-model', callers=['BorrowState'],
                                   model=['borrowed iterator model (leaf-edge frontier)']),
     'btree_actual_drop_skip': row('needs-model', callers=['IntoIter::drop_next'], map_words=True,
@@ -134,14 +139,10 @@ MAP = {
     'btree_commit_split_caller': row('candidate', ['insert', 'split', 'set_child (root link)'],
                                      INSERT + ', split_refines, insert_root_words, insert_height_below, '
                                      + SEARCH_THEOREMS, caller='btree_commit_split_caller', map_words=True),
-    'btree_rebalance_caller': row('needs-projection', ['remove_leaf', 'merge', 'steal_left', 'steal_right'],
+    'btree_rebalance_caller': row('needs-model', ['remove_leaf', 'merge', 'steal_left', 'steal_right'],
                                   REMOVAL + ', rem_root_words, shrink_root_words, remove_leaf_refines, '
-                                  'rem_leaf_is_remove_leaf', caller='btree_rebalance_caller', map_words=True,
-                                  projection=[REMOVE_AT + ', pop_first, pop_last, remove_entry, '
-                                              'OccupiedEntry::remove_entry, first_cursor, last_cursor',
-                                              'fix_packed_border (bulk group; another caller of steal_left)'],
-                                  model=['predecessor path of an internal pair (Cursor::last) and the first and '
-                                         'last cursors']),
+                                  'rem_leaf_is_remove_leaf, ' + REMOVAL_PATHS, caller='btree_rebalance_caller',
+                                  map_words=True, model=[EXTRACT_IF]),
     'btree_split_off_caller': row('candidate', ['move_suffix', 'set_child (root link)'],
                                   SPLIT_OFF + ', ' + SPLIT_PATH + ', msplit_is_move_suffix, move_suffix_refines, '
                                   'pillar_is_loose', caller='btree_split_off_caller', map_words=True),
@@ -150,16 +151,16 @@ MAP = {
     'btree_bulk_push_caller': row('candidate', ['insert', 'set_child (root link)'],
                                   PACKED + ', first_pair_is_packed, first_pair_words, push_root_words, '
                                   'push_root_height_below, empty_map_words', caller='btree_bulk_push_caller',
-                                  map_words=True),
+                                  map_words=True, labels=[LEAF_LABEL]),
     'btree_cursor_state': row('needs-model', callers=['struct literals of State, BorrowState and the map',
                                                       'node::parent', '14 Send/Sync impls'], map_words=True,
                               model=['iterator model', 'the 14 auto-trait rows follow the Send/Sync direction']),
     'btree_borrow_interval_caller': row('needs-model', caller='btree_borrow_interval_caller',
                                         callers=['BorrowState::interval', 'try_range', 'try_range_mut'],
                                         model=['range model']),
-    'btree_shrink_caller': row('needs-projection', [], 'shrink_root_words, rem_props, border_props',
-                               caller='btree_shrink_caller', callers=['shrink_root'], map_words=True,
-                               projection=[REMOVE_AT + ' (the other caller of shrink_root)']),
+    'btree_shrink_caller': row('needs-model', [], 'shrink_root_words, rem_props, border_props, ' + REMOVAL_PATHS
+                               + ', split_off_valid', caller='btree_shrink_caller', callers=['shrink_root'],
+                               map_words=True, model=[EXTRACT_IF + ' (remove_at calls shrink_root)']),
     'btree_commit_fit_caller': row('candidate', ['insert', 'split', 'set_child (root link)'],
                                    'fit_changes_one_leaf, insert_premises_hold, place_returns_the_pair, '
                                    + SEARCH_THEOREMS, caller='btree_commit_fit_caller', map_words=True,
@@ -168,17 +169,12 @@ MAP = {
                               'clone_links_give_the_source', caller='btree_clone_caller',
                               callers=['clone_node', 'try_clone', 'try_clone_from', 'try_clone_in'], map_words=True,
                               labels=['identity model; clone faithfulness is projection-only']),
-    'btree_fix_border_caller': row('needs-projection', ['merge', 'steal_left', 'steal_right'], SPLIT_OFF,
-                                   caller='btree_fix_border_caller', callers=['fix_border'], map_words=True,
-                                   projection=[REMOVE_AT + ' (another caller of the kernels)',
-                                               'fix_packed_border (bulk group; another caller of steal_left)']),
-    'btree_packed_border_caller': row('needs-model', ['steal_left'], PACKED + ', full_is_packed, packed_is_loose',
-                                      caller='btree_packed_border_caller',
-                                      callers=['fix_packed_border', 'try_from_sorted_source', 'Repair::drop'],
-                                      projection=['fix_packed_border, try_from_sorted_source, try_append',
-                                                  'remove_at, fix_border (other callers of steal_left)'],
-                                      local_step=['remove_leaf', 'move_suffix'],
-                                      model=['packed border model (fix_packed_border)']),
+    'btree_fix_border_caller': row('candidate', ['merge', 'steal_left', 'steal_right'], SPLIT_OFF
+                                   + ', border_valid, side_valid, split_off_valid, steals_spine, msplit_spine',
+                                   caller='btree_fix_border_caller', callers=['fix_border'], map_words=True),
+    'btree_packed_border_caller': row('candidate', ['steal_left'], PACKED + ', full_is_packed, packed_is_loose, '
+                                      + PACKED_BORDER, caller='btree_packed_border_caller',
+                                      callers=['fix_packed_border', 'try_from_sorted_source', 'Repair::drop']),
     'btree_planned_allocation': row('needs-model', callers=['Pool', 'try_append'],
                                     model=['append planning credit model (pool credit, not tree shape; move_words '
                                            'covers the map words only)']),

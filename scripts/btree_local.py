@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'd425771eec94eb8587a6c176421836435580c0e658291ece0d9f04ca08ecd1db',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: '49496dd41f7f60f51efc51ccd4f61897e9276815443a999cee0d6d8d87ce8003',
+    MODEL: '186fa0d30077460b694611a682aeb130f6b70535ed654b76c6d85f57f2ccad9a',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -196,6 +196,8 @@ HELPER_ASSUMES = {'pooled': ['count<=11']}
 # Product bodies that the model composes and that no harness runs as a whole:
 # reviewed text (btree_callers.BODIES), the projection part of the connection.
 VACANT = "impl<'a, K, V, P: AllocationPolicy> VacantEntry<'a, K, V, P> {"
+OCCUPIED = "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {"
+REPAIR = "impl<K, V, P: AllocationPolicy> Drop for Repair<'_, K, V, P> {"
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
              ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
@@ -213,7 +215,15 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('operations.rs', '', 'fn try_clone_in(&self, budget: Budget<'),
              # Checkpoint 3: the start state of the packed construction (an empty map, leaf = None).
              ('bulk.rs', '', 'pub(in crate::collections) fn try_from_sorted_source('),
-             ('bulk.rs', '', 'pub fn try_append(&mut self, other: &mut Self)')]
+             ('bulk.rs', '', 'pub fn try_append(&mut self, other: &mut Self)'),
+             # Removal checkpoint: remove_at with the projected sources of its cursor, and the packed border.
+             ('btree_map.rs', '', 'unsafe fn remove_at('), ('btree_map.rs', '', 'pub fn pop_first('),
+             ('btree_map.rs', '', 'pub fn pop_last('), ('btree_map.rs', '', 'pub fn remove_entry<'),
+             ('btree_map.rs', '', 'fn first_cursor('), ('btree_map.rs', '', 'fn last_cursor('),
+             ('btree_map.rs', '', 'pub fn first_entry('), ('btree_map.rs', '', 'pub fn last_entry('),
+             ('entry.rs', OCCUPIED, 'pub fn remove_entry(self)'), ('iter.rs', '', 'pub(super) unsafe fn first('),
+             ('iter.rs', '', 'pub(super) unsafe fn last('), ('bulk.rs', '', 'unsafe fn fix_packed_border('),
+             ('bulk.rs', REPAIR, 'fn drop(&mut self)')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -221,14 +231,17 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             'split_refines', 'insert_refines', 'node_ok_is_model_node',
             'scan_props', 'search_paths_ok', 'searched_insert_premises',
             'move_suffix_refines', 'remove_leaf_refines', 'msplit_is_move_suffix', 'rem_leaf_is_remove_leaf',
-            'lscan_props', 'split_path_ok', 'place_returns_the_pair', 'link_refines', 'clone_links_give_the_source']
+            'lscan_props', 'split_path_ok', 'place_returns_the_pair', 'link_refines', 'clone_links_give_the_source',
+            'border_valid', 'side_valid', 'split_off_valid', 'steals_spine', 'msplit_spine', 'fix_packed_valid',
+            'psteals_props', 'packed_construction_valid', 'first_path_ok', 'last_path_ok', 'pred_path_ok',
+            'removal_valid']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 134
+MINIMUM_VERIFIED = 157
 
 
 def strip(text):
@@ -368,7 +381,7 @@ def text_controls(root=ROOT):
             for part in (FACTS, HARNESSES, MODEL, PROOFS):
                 (work / part).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(Path(root) / part, work / part)
-            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs'):
+            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs', 'iter.rs'):
                 shutil.copyfile(Path(root) / 'src/collections/btree_map' / file, work / 'src/collections/btree_map' / file)
             shutil.copyfile(Path(root) / 'src/collections/btree_map.rs', work / 'src/collections/btree_map.rs')
             pins, statements = change(work)
@@ -466,6 +479,24 @@ def text_controls(root=ROOT):
              '        let mut leaf = self.root;\n        struct Repair')
         return PINS, STATEMENTS
     refused('projected-append-start-changed', append_start_changed)
+
+    def remove_at_changed(work):
+        edit(work / 'src/collections/btree_map.rs', '                if geometry::consider_left(i)',
+             '                if geometry::consider_left(add(i, 1))')
+        return PINS, STATEMENTS
+    refused('projected-remove-at-body-changed', remove_at_changed)
+
+    def packed_border_changed(work):
+        edit(work / 'src/collections/btree_map/bulk.rs', '                while node::len(right) < MIN {',
+             '                while node::len(right) < 4 {')
+        return PINS, STATEMENTS
+    refused('projected-packed-border-body-changed', packed_border_changed)
+
+    def cursor_last_changed(work):
+        edit(work / 'src/collections/btree_map/iter.rs', '                Some(Self::new(node, sub(n, 1), 0))',
+             '                Some(Self::new(node, n, 0))')
+        return PINS, STATEMENTS
+    refused('projected-cursor-last-body-changed', cursor_last_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -612,6 +643,12 @@ KANI_CONTROLS = [
 # Part B and C defects: a weakened statement or model in a copy; Verus must
 # report at least one error (not a syntax or type error).
 VERUS_CONTROLS = [
+    ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
+    ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
+     "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),
+    ('predecessor-descends-the-first-edge', MODEL,
+     "    if h == 0 { seq![(t.count - 1) as nat] } else { seq![t.count] + last_path(t.kids[t.count as int], (h - 1) as nat) }",
+     "    if h == 0 { seq![(t.count - 1) as nat] } else { seq![t.count] + last_path(t.kids[0], (h - 1) as nat) }"),
     ('first-push-into-a-full-leaf', MODEL, "    ensures packed(m_insert(Tree { count: 0, kids: Seq::empty() }, 0, None), 0),",
      "    ensures packed(m_insert(Tree { count: 11, kids: Seq::empty() }, 0, None), 0),"),
     ('clone-links-the-next-child', MODEL,

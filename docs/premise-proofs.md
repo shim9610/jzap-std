@@ -15797,3 +15797,68 @@ can be proved without the reserve/commit call-site work that was deferred in
 proof needs that deferred scope, a new kind of trust, or a new proof form.
 Until part 2 is verified by the coordinator, the two Box rows and the
 `InitSlot` / `Prefix` rows stay `premise-stated-not-proved`.
+
+### Feasibility: part 2 of the `storage::allocate` pointer decision (2026-12-17)
+
+Step 1 of the coordinator's task for "Owner decision: the pointer returned by
+`storage::allocate` (2026-12-17)" (`ec08913`). It is a report only. Nothing
+was committed except this text; the probe ran on a scratch copy of the tree.
+
+**Part 2 alone: feasible in an existing form.** The form is an actual-Rust
+Kani harness on the product `storage::allocate` and
+`storage::allocate_zeroed`, which reach the private `allocate_impl`.
+
+- *The allocator (part 1).* `alloc::alloc::alloc` and `alloc_zeroed` are
+  replaced by `-Z stubbing` with a model that returns an arbitrary address,
+  null included, and records it and the call count. This is the trust item
+  `allocator-storage`, as the decision states; no other function is stubbed.
+- *Inputs.* Every valid `Layout` (an arbitrary size, every power-of-two
+  alignment the word allows) and both `zeroed` values. All three `Accounting`
+  variants: `Unmetered`, `Local` and `Concurrent`, each over a fresh budget
+  with an arbitrary limit. The reserve and commit code runs unmodified.
+  Nothing of the `reserve`/`commit` ghost-argument work deferred in
+  `b2935d0` is needed, because the pointer does not pass through it.
+- *Asserted on every path.*
+  - For a zero-size layout, the allocator is not called, and an `Ok` pointer's
+    address is `layout.align()`.
+  - For a non-zero layout, an `Ok` pointer is the allocator's result
+    unchanged: called once, non-null, the same address.
+  - A null allocator result gives `Err`.
+  - Two covers are satisfied: `Ok` at zero size and `Ok` at non-zero size.
+- *Probe result.* VERIFICATION SUCCESSFUL in 12 s.
+- *Three controls*, each a mutation of `allocate_impl` in the scratch copy,
+  each failing on the intended assertion:
+  - the returned pointer offset by one byte;
+  - the zero-size address `align + 1`;
+  - a null result turned into `NonNull::dangling()`.
+- *Files.* The harness would live in an existing `#[cfg(kani)]` file
+  (`src/proofs.rs`) and be registered in a certificate group. No product file
+  gets a line, so rule F does not apply.
+
+**Rebinding the two Box rows: no approved basis fits.** What each call needs,
+and where it would come from:
+
+| Premise | `boxed.rs:81` | `boxed/slice.rs:58` | Source |
+| --- | --- | --- | --- |
+| layout valid | `Layout::new::<T>()`: `core-semantics` | `Ok` of the verified `layout::array::<T>(len)` two lines above, modelled in the maintained function | precedents of the survey |
+| pointer non-null, aligned, valid for the layout, not overlapping another live allocation | the `Ok` of `storage::allocate` | the same | part 1 (`allocator-storage`) and part 2 (the Kani harness above) |
+| unwritten and exclusive inside the function | the only other holder is the local `AllocationGuard`, which deallocates in its `Drop` only | the same | a reading of the pinned function body |
+
+A row with these premises would bind to a new one-spec contract per call. Its
+`requires` would be the layout fact plus `from_allocation(ptr, layout)` (the
+rule B definition), the layout fact modelled as above. The bases admit such a
+row as follows:
+- `trust-boundary` admits a row only when its premise is trust items alone.
+  Part 2 is not a trust item, and the decision forbids treating it as one.
+- Rule C (`instantiated-kani+trust`) needs a closed owner, and admits only
+  `core-semantics`.
+- `instantiated-kani` and rule A need a closed owner.
+
+So the rows would need a basis that composes a trust item with a Kani-proved
+postcondition of a callee at a call outside any owner. The exclusivity of
+the fresh pointer against the local guard would also need to be admitted, as
+covered by item (1) plus the pinned body. Neither exists today.
+
+Not done: step 2 (implementation). The task allows it only when everything fits
+existing forms. Nothing was counted; the two Box rows and the `InitSlot` /
+`Prefix` rows stay `premise-stated-not-proved`.

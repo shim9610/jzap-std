@@ -1629,7 +1629,19 @@ _CHAIN_ROWS = {'pinned_index_chain': dict(status='no-premise@pinned-chain', basi
                                                   'prefix::initialize (from 0), initialize_one and try_init_array / array_from_fn; '
                                                   'a text pin, not a solver proof')}
 assert not set(_CHAIN_ROWS) & set().union(*_tables), 'a contract has two premise statuses'
-PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS, **PINNED_DROP_CONTRACTS, **_CHAIN_ROWS}
+# Coordinator acceptance of 2026-12-17 under rule A, reported to the owner (scripts/fresh_allocation.py).
+_FRESH_EVIDENCE = ('scripts/fresh_allocation.py: the fresh Ok pointer of storage::allocate passed directly to the call at '
+                   'one of two pinned sites; what the system allocator returns is the trust item allocator-storage, what '
+                   'allocate_impl returns is the actual-Rust Kani harness ' 'proofs::allocate_pointer (every valid Layout, '
+                   'every Accounting variant, its three controls detected); the layout fact is Layout::new::<T>() '
+                   '(core-semantics) or the verified layout::array result; exclusivity: pinned body, reviewed, not '
+                   'solver-proved')
+_FRESH_ROWS = {name: dict(status='instantiated-kani+trust@fresh-allocation', basis='instantiated-kani+trust@fresh-allocation',
+                          item='allocator-storage', evidence=_FRESH_EVIDENCE)
+               for name in ('fresh_allocation_slot_caller', 'fresh_allocation_prefix_caller')}
+assert not set(_FRESH_ROWS) & (set().union(*_tables) | set(_CHAIN_ROWS)), 'a contract has two premise statuses'
+PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS, **PINNED_DROP_CONTRACTS, **_CHAIN_ROWS,
+            **_FRESH_ROWS}
 
 PROVED = 'solver-and-source-connected'
 # Owner decision of 2026-12-17 (scripts/pinned_chain.py): a requires-free contract tied to its four
@@ -1639,15 +1651,20 @@ PROVED = 'solver-and-source-connected'
 # pinned_chain.check passes) and the driver's direct target is verified.
 PINNED_CHAIN = 'no-premise@pinned-chain'
 PINNED_CHAIN_CHECKED = 'pinned-chain:checked'
+# Coordinator acceptance of 2026-12-17 under rule A (scripts/fresh_allocation.py): two call sites
+# only. A row has it only while fresh_allocation.check passed on this source and receipt
+# (FRESH_ALLOCATION_CHECKED, added by the certificate); otherwise it is stated.
+FRESH_ALLOCATION = 'instantiated-kani+trust@fresh-allocation'
+FRESH_ALLOCATION_CHECKED = 'fresh-allocation:checked'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, HASH_FOLLOWUP,
-                STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, FRESH_ALLOCATION,
+                HASH_FOLLOWUP, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
 NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
-               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN)
+               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, FRESH_ALLOCATION)
 # The follow-up bases (owner decision d2be10c): reported under their own names and
 # counts in a separate group; their rows block completion.
 FOLLOW_UP = (HASH_FOLLOWUP,)
@@ -1684,6 +1701,11 @@ def disposition(contract, verified, closure=None, site=None):
         on_chain = site is not None and pinned_chain.row(contract, site)
         return PINNED_CHAIN if on_chain and PINNED_CHAIN_CHECKED in verified and pinned_chain.TARGET in verified \
             else STATED_NOT_PROVED
+    if status == FRESH_ALLOCATION:
+        import fresh_allocation
+        # Refuses a row outside the two sites; stated until the check passed on this source.
+        on_site = site is not None and fresh_allocation.row(contract, site)
+        return FRESH_ALLOCATION if on_site and FRESH_ALLOCATION_CHECKED in verified else STATED_NOT_PROVED
     basis = row_basis(contract, site, verified)
     if basis == 'direct-source':
         return PROVED

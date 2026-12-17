@@ -1451,7 +1451,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, 'no-premise@pinned-chain': 0, 'model-projection@kani-k46': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, 'no-premise@pinned-chain': 0, 'instantiated-kani+trust@fresh-allocation': 0, 'model-projection@kani-k46': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -4212,5 +4212,93 @@ class PinnedChainTests(unittest.TestCase):
         text = (ROOT / 'scripts/caller_bindings.py').read_text()
         self.assertEqual(text.count("contract='pinned_index_chain'"), 1)
 
+
+class FreshAllocationTests(unittest.TestCase):
+    """Coordinator acceptance of 2026-12-17 (scripts/fresh_allocation.py): the basis
+    instantiated-kani+trust@fresh-allocation at two sites. Each listed control is refused."""
+    SLOT = dict(file='src/boxed.rs', function='try_init_in', context='Box < T , P >',
+                expression='unsafe { crate :: init :: InitSlot :: new (ptr) }')
+    PREFIX = dict(file='src/boxed/slice.rs', function='try_init_slice_in', context='Box < [T] , P >',
+                  expression='unsafe { crate :: init :: prefix :: initialize (ptr , len , & mut initialize) }')
+
+    def receipt(self, **change):
+        import fresh_allocation as f
+        run = dict(harnesses=[f.PART2_HARNESS], exit_code=0, solver_counterexample=False)
+        run.update(change.get('run', {}))
+        groups = [dict(group=f.PART2_GROUP, kani_extra=change.get('extra', [run])), dict(group=f.LAYOUT_GROUP)]
+        controls = [dict(name=n, detected=n not in change.get('missed', ())) for n in f.PART2_CONTROLS]
+        return dict(status=change.get('status', 'pass'), groups=change.get('groups', groups), controls=controls)
+
+    def refused_body(self, file, old, new):
+        import fresh_allocation
+        with self.subTest(file=file, new=new), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / 'src', root / 'src')
+            path = root / file
+            text = path.read_text()
+            self.assertEqual(text.count(old), 1, (file, old))
+            path.write_text(text.replace(old, new))
+            with self.assertRaisesRegex(AssertionError, 'fresh allocation'):
+                fresh_allocation.check(root, self.receipt())
+
+    def test_two_sites_pass_and_are_reported_apart(self):
+        import fresh_allocation as f
+        from premise_status import (BLOCKING, FRESH_ALLOCATION, FRESH_ALLOCATION_CHECKED, INSTANTIATED_TRUST, NAMED_BASES,
+                                    STATED_NOT_PROVED, UNPROVED, disposition, premise)
+        self.assertEqual(f.check(ROOT, self.receipt()), ['fresh_allocation_prefix_caller', 'fresh_allocation_slot_caller'])
+        self.assertNotEqual(FRESH_ALLOCATION, INSTANTIATED_TRUST)
+        self.assertIn(FRESH_ALLOCATION, NAMED_BASES)
+        self.assertNotIn(FRESH_ALLOCATION, BLOCKING)
+        self.assertIn('exclusivity: pinned body, reviewed, not solver-proved', premise('fresh_allocation_slot_caller')['evidence'])
+        for contract, site in (('fresh_allocation_slot_caller', self.SLOT), ('fresh_allocation_prefix_caller', self.PREFIX)):
+            full = {contract, FRESH_ALLOCATION_CHECKED}
+            self.assertEqual(disposition(contract, full, None, site), FRESH_ALLOCATION)
+            self.assertEqual(disposition(contract, {contract}, None, site), STATED_NOT_PROVED)
+            self.assertEqual(disposition(contract, {FRESH_ALLOCATION_CHECKED}, None, site), UNPROVED)
+
+    def test_a_third_site_is_refused(self):
+        from premise_status import FRESH_ALLOCATION_CHECKED, disposition
+        third = dict(self.SLOT, function='try_new_in', expression='unsafe { ptr . as_ptr () . write (value) ; }')
+        others = (third, dict(self.PREFIX, function='try_copy_from_slice_in'), dict(self.SLOT, file='src/boxed/owned.rs'),
+                  dict(self.SLOT, expression='unsafe { crate :: init :: InitSlot :: new (other) }'))
+        for site in others:
+            with self.subTest(site=site), self.assertRaisesRegex(AssertionError, 'applied to another row'):
+                disposition('fresh_allocation_slot_caller', {'fresh_allocation_slot_caller', FRESH_ALLOCATION_CHECKED}, None, site)
+        # The contracts are not interchangeable between the two sites.
+        with self.assertRaisesRegex(AssertionError, 'applied to another row'):
+            disposition('fresh_allocation_prefix_caller', {'fresh_allocation_prefix_caller', FRESH_ALLOCATION_CHECKED}, None, self.SLOT)
+
+    def test_a_changed_body_is_refused(self):
+        for file, old, new in (
+                # A write to the pointer before the call.
+                ('src/boxed.rs', '        let mut slot = unsafe { crate::init::InitSlot::new(ptr) };',
+                 '        unsafe { ptr.as_ptr().write_bytes(0, 1) };\n        let mut slot = unsafe { crate::init::InitSlot::new(ptr) };'),
+                ('src/boxed/slice.rs', '        unsafe { crate::init::prefix::initialize(ptr, len, &mut initialize) }?;',
+                 '        unsafe { ptr.as_ptr().write_bytes(0, 1) };\n        unsafe { crate::init::prefix::initialize(ptr, len, &mut initialize) }?;'),
+                # A different layout in the guard than in the allocation.
+                ('src/boxed.rs', '        let guard = AllocationGuard(ptr.cast(), Layout::new::<T>(), policy.budget());',
+                 '        let guard = AllocationGuard(ptr.cast(), Layout::new::<u8>(), policy.budget());'),
+                ('src/boxed/slice.rs', '        let allocation = AllocationGuard(ptr.cast(), layout, policy.budget());',
+                 '        let allocation = AllocationGuard(ptr.cast(), Layout::new::<T>(), policy.budget());'),
+                # Another layout source, another body.
+                ('src/boxed/slice.rs', '        let layout = crate::layout::array::<T>(len).map_err(InitError::Storage)?;',
+                 '        let layout = crate::layout::array::<T>(len.max(1)).map_err(InitError::Storage)?;'),
+                ('src/boxed.rs', '        slot.finish().map_err(InitError::Storage)?;\n        core::mem::forget(guard);',
+                 '        slot.finish().map_err(InitError::Storage)?;\n        let _ = 0;\n        core::mem::forget(guard);')):
+            self.refused_body(file, old, new)
+
+    def test_a_missing_part2_receipt_is_refused(self):
+        import fresh_allocation as f
+        for receipt in (None, self.receipt(status='fail'), self.receipt(extra=[]),
+                        self.receipt(run=dict(exit_code=1)), self.receipt(run=dict(solver_counterexample=True)),
+                        self.receipt(missed=(f.PART2_CONTROLS[0],)), self.receipt(groups=[dict(group=f.PART2_GROUP)])):
+            with self.subTest(receipt=receipt), self.assertRaisesRegex(AssertionError, 'fresh allocation'):
+                f.check(ROOT, receipt)
+
+    def test_a_trust_item_outside_the_list_is_refused(self):
+        import fresh_allocation as f
+        for item in ('not-an-item', 'core-semantics', 'public-unsafe-caller'):
+            with self.subTest(item=item), self.assertRaisesRegex(AssertionError, 'trust item outside the fixed list'):
+                f.check(ROOT, self.receipt(), item_name=item)
 
 if __name__=='__main__':unittest.main()

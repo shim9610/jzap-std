@@ -15701,6 +15701,77 @@ Not run:
 - `cargo test` and clippy (only a `cfg(kani)` module changed);
 - Miri.
 
+### Group A: survey of the two Box caller rows that block `InitSlot` and `Prefix` (2026-12-17)
+
+A read-only survey, asked for by the coordinator after the stop-and-report on
+task (c) (decision `8ade2a6`). No product or checker change, no basis applied,
+nothing counted. Sources read on `422bfee`:
+- `src/boxed.rs`, `src/boxed/slice.rs` and `src/storage.rs`;
+- `scripts/caller_bindings.py`;
+- the binding list of the owner-protocol run on `4d9186e`;
+- rule B ("B. Storage validity", above);
+- the storage deferral of `b2935d0`.
+
+The two rows:
+- `src/boxed.rs:81`, in `Box::try_init_in`:
+  `unsafe { crate::init::InitSlot::new(ptr) }`.
+  `ptr` is the `Ok` value of `storage::allocate(Layout::new::<T>(), ..)`, cast to `T`.
+- `src/boxed/slice.rs:58`, in `try_init_slice_in`:
+  `unsafe { crate::init::prefix::initialize(ptr, len, &mut initialize) }`.
+  `ptr` is the `Ok` value of `storage::allocate(layout, ..)`, where
+  `layout = crate::layout::array::<T>(len)?` two lines above.
+
+Neither call has a contract of its own. Both rows reach `boxed_to_owner` only
+through the file-level mapping (`caller_bindings.py:767`, every unmatched
+unsafe block of `src/boxed.rs`, `src/boxed/owned.rs` and
+`src/boxed/slice.rs`).
+
+**(a) What the row states, and what the call needs.**
+
+| | `boxed.rs:81` | `boxed/slice.rs:58` |
+| --- | --- | --- |
+| Stated today (`boxed_to_owner`, `tools/memory-proof/operation-closure.verus.rs`) | `len <= limit`, `byte_valid(len, size)` | the same |
+| What the call needs (`# Safety` of `InitSlot::new` / `prefix::initialize`) | `ptr` non-null, aligned for `T`, valid for writes of one `T`, exclusive and unwritten for the slot's life | `ptr` non-null, aligned, valid for writes of `len` elements, exclusive and unwritten for the prefix's life |
+
+The stated premise is the Vec-from-Box factory contract (`Vec::from_boxed_slice`,
+`vec/ownership.rs:135`–`:140`), not the premise of these calls. Even with
+the stated conjuncts discharged, the pointer facts stay unstated.
+
+**(b) Which approved pattern discharges each premise.**
+
+| Premise | Row | Discharged by | Class |
+| --- | --- | --- | --- |
+| `byte_valid(1, size)` of `Layout::new::<T>()` | `:81` | a type's layout is valid: `core-semantics` (item 1, as `for_slice`) | closable by precedent |
+| `byte_valid(len, size)` | `slice.rs:58` | the `Ok` of the verified `layout::array::<T>(len)` two lines above, as in the `Capacity` invariant | closable by precedent |
+| `len <= limit` | both | no limit exists in `Box`; the conjunct belongs to the factory contract only | not a premise of the call; rebinding the row away from `boxed_to_owner` needs its own contract |
+| `ptr` non-null, aligned, valid for the layout | both | trust item (1) of rule B ("a successful allocation or reallocation returns storage valid for the requested layout"). Rule B takes it at the level of `storage::allocate` (the sized closure harnesses stub that function), and only for the pairing of a closed owner's pointer word with its capacity. Here the pointer is a local of a non-owner function | **needs a new owner decision**: whether trust item (1) may be taken at a local `Ok` value of `storage::allocate` passed directly to the call, outside an owner closure |
+| the same, through the body of `allocate_impl` (the zero-size branch `NonNull::without_provenance(align)`, the `NonNull::new(alloc(..))` branch) | both | not proved by any basis today. Rule B never reads that body, because it stubs `storage::allocate`. The deferred direct-source step of `42b8675`/`b2935d0` is about the credit rows of `allocate_impl` and `reallocate`; whether its spec would also state the pointer result is not recorded (my unverified reading of the record) | **needs the deferred storage step**, if the owner wants the body of `allocate_impl` proved rather than covered by trust item (1) |
+| exclusive and unwritten | both | the allocation is fresh. The only other holder is the local `AllocationGuard`, which only deallocates, in its `Drop`, after the slot or prefix is gone. This is a reading of the function body. No approved basis states "a fresh allocation is unaliased" for a local; rule B states it for an owner word through the closure | **needs a new owner decision** (the same one as the pointer row above, if it is stated to include exclusivity of the fresh result) |
+
+In plain terms, neither row is closable by precedent:
+- the arithmetic conjuncts are closable by precedent;
+- the pointer facts need a new owner decision (trust item (1) at a local
+  allocation result, with its exclusivity);
+- they need the deferred storage step only if the body of `allocate_impl` must
+  be proved instead of trusted.
+
+**(c) The other rows on `boxed_to_owner`.** 22 rows (owner-protocol bindings
+on `4d9186e`):
+
+| Rows | What they need | Would move with the two rows? |
+| --- | --- | --- |
+| `boxed.rs:47` `try_new_in` (`ptr.as_ptr().write(value)`) | the same fresh-allocation pointer facts for `Layout::new::<T>()` | yes, under the same decision |
+| `boxed.rs:152` `try_clone` (write of `self.ptr.read()` into a fresh allocation) | the same for the destination, plus the source `Box` pointer valid and initialized | only the destination half; the source half needs a `Box` owner invariant |
+| `boxed/slice.rs:82` `try_copy_from_slice_in` (`copy_nonoverlapping` from a safe slice into a fresh allocation) | the fresh-allocation facts for `layout::array::<T>(source.len())`, plus the safe source slice (`core-semantics`) | yes, under the same decision together with `core-semantics` for the source |
+| `boxed/slice.rs:61` `try_init_slice_in` (`Self::from_raw_parts`) | the `Ok` postcondition of `prefix::initialize` (all `len` initialized), the same open point as `clone.rs:229` | no; it needs that postcondition |
+| `boxed/slice.rs:69` `try_clone_from_slice_in`, `:200` `try_clone_in` (`get_unchecked(index)` in the initializer) | `index < len` from the driver through `prefix::initialize`. This is the pinned-chain form, which the decision `ebfc918` limited to the four `clone.rs` rows | no; it needs that form extended (owner decision) |
+| `boxed.rs:97`, `:102` `deref`/`deref_mut`, `:111` `drop`; `boxed/owned.rs:51` `leak`, `:57` `as_ref`, `:63` `as_mut` | the `Box` pointer valid and initialized for its whole life: a `Box` owner invariant | no; it needs `Box` closed as an owner (not decided) |
+| `boxed.rs:26` `AllocationGuard::drop` (`storage::deallocate`) | the guard's pointer and layout are the allocation's own (`released_credit` premise) | no; it needs the guard's pairing, and the storage rows are deferred |
+| `boxed/slice.rs:351` `try_from_std_vec_in` (`storage::reallocate` of a std `Vec`'s buffer) | `std-adoption` of the `Vec` pointer, plus the `reallocate` contract | no; it needs the deferred storage step for `reallocate` |
+| `vec/ownership.rs:135`–`:140` `Vec::from_boxed_slice` (6 literal fields) | the factory contract itself (`len <= limit`, `byte_valid`) | not affected; these are the rows the contract fits |
+
+Nothing was run for this survey except reading the source and the records.
+
 #### Owner decision: the pointer returned by `storage::allocate` (2026-12-17)
 
 Context: the two Box caller rows that block the `InitSlot` and `Prefix`
@@ -15765,3 +15836,184 @@ that attributed this to an owner decision was corrected in the merge.
 
 The coordinator ran no probe of its own on this merge. Not run:
 `scripts/source_certificate.py`, Miri, Loom and the link profiles.
+### Feasibility: part 2 of the `storage::allocate` pointer decision (2026-12-17)
+
+Step 1 of the coordinator's task for "Owner decision: the pointer returned by
+`storage::allocate` (2026-12-17)" (`ec08913`). It is a report only. Nothing
+was committed except this text; the probe ran on a scratch copy of the tree.
+
+**Part 2 alone: feasible in an existing form.** The form is an actual-Rust
+Kani harness on the product `storage::allocate` and
+`storage::allocate_zeroed`, which reach the private `allocate_impl`.
+
+- *The allocator (part 1).* `alloc::alloc::alloc` and `alloc_zeroed` are
+  replaced by `-Z stubbing` with a model that returns an arbitrary address,
+  null included, and records it and the call count. This is the trust item
+  `allocator-storage`, as the decision states; no other function is stubbed.
+- *Inputs.* Every valid `Layout` (an arbitrary size, every power-of-two
+  alignment the word allows) and both `zeroed` values. All three `Accounting`
+  variants: `Unmetered`, `Local` and `Concurrent`, each over a fresh budget
+  with an arbitrary limit. The reserve and commit code runs unmodified.
+  Nothing of the `reserve`/`commit` ghost-argument work deferred in
+  `b2935d0` is needed, because the pointer does not pass through it.
+- *Asserted on every path.*
+  - For a zero-size layout, the allocator is not called, and an `Ok` pointer's
+    address is `layout.align()`.
+  - For a non-zero layout, an `Ok` pointer is the allocator's result
+    unchanged: called once, non-null, the same address.
+  - A null allocator result gives `Err`.
+  - Two covers are satisfied: `Ok` at zero size and `Ok` at non-zero size.
+- *Probe result.* VERIFICATION SUCCESSFUL in 12 s.
+- *Three controls*, each a mutation of `allocate_impl` in the scratch copy,
+  each failing on the intended assertion:
+  - the returned pointer offset by one byte;
+  - the zero-size address `align + 1`;
+  - a null result turned into `NonNull::dangling()`.
+- *Files.* The harness would live in an existing `#[cfg(kani)]` file
+  (`src/proofs.rs`) and be registered in a certificate group. No product file
+  gets a line, so rule F does not apply.
+
+**Rebinding the two Box rows: no approved basis fits.** What each call needs,
+and where it would come from:
+
+| Premise | `boxed.rs:81` | `boxed/slice.rs:58` | Source |
+| --- | --- | --- | --- |
+| layout valid | `Layout::new::<T>()`: `core-semantics` | `Ok` of the verified `layout::array::<T>(len)` two lines above, modelled in the maintained function | precedents of the survey |
+| pointer non-null, aligned, valid for the layout, not overlapping another live allocation | the `Ok` of `storage::allocate` | the same | part 1 (`allocator-storage`) and part 2 (the Kani harness above) |
+| unwritten and exclusive inside the function | the only other holder is the local `AllocationGuard`, which deallocates in its `Drop` only | the same | a reading of the pinned function body |
+
+A row with these premises would bind to a new one-spec contract per call. Its
+`requires` would be the layout fact plus `from_allocation(ptr, layout)` (the
+rule B definition), the layout fact modelled as above. The bases admit such a
+row as follows:
+- `trust-boundary` admits a row only when its premise is trust items alone.
+  Part 2 is not a trust item, and the decision forbids treating it as one.
+- Rule C (`instantiated-kani+trust`) needs a closed owner, and admits only
+  `core-semantics`.
+- `instantiated-kani` and rule A need a closed owner.
+
+So the rows would need a basis that composes a trust item with a Kani-proved
+postcondition of a callee at a call outside any owner. The exclusivity of
+the fresh pointer against the local guard would also need to be admitted, as
+covered by item (1) plus the pinned body. Neither exists today.
+
+Not done: step 2 (implementation). The task allows it only when everything fits
+existing forms. Nothing was counted; the two Box rows and the `InitSlot` /
+`Prefix` rows stay `premise-stated-not-proved`.
+
+### Basis `instantiated-kani+trust@fresh-allocation`: the two Box caller rows (2026-12-17)
+
+Applies:
+- part 2 of "Owner decision: the pointer returned by `storage::allocate`
+  (2026-12-17)" (`ec08913`);
+- the basis the coordinator accepted for it under rule A on 2026-12-17,
+  reported to the owner after the fact. The owner may reverse it.
+
+The rows are `src/boxed.rs:81` (`Box::try_init_in`, `InitSlot::new`) and
+`src/boxed/slice.rs:58` (`Box::<[T]>::try_init_slice_in`,
+`prefix::initialize`). No product file changed. The harness is in the existing
+`#[cfg(kani)]` file `src/proofs.rs` (`src/lib.rs:66`), so rule F does not
+apply.
+
+**Part 2: the Kani harness.**
+`proofs::allocate_pointer::allocate_returns_the_allocator_result_or_an_aligned_address`
+is in group `budget`, among its `EXTRA` stubbing runs.
+
+- `alloc::alloc::alloc` and `alloc_zeroed` are stubbed by one model. It
+  returns an arbitrary address, null included, and records the address and
+  the call count. This model is the trust item `allocator-storage` (part 1).
+- The harness calls `storage::allocate` and `allocate_zeroed` with these
+  inputs:
+  - every valid `Layout`;
+  - both `zeroed` values;
+  - `Unmetered`, and `Local` and `Concurrent` over a fresh budget with an
+    arbitrary limit.
+- It asserts:
+  - at zero size, there is no allocator call and an `Ok` address is
+    `layout.align()`;
+  - otherwise, `Ok` is the allocator's non-null result unchanged;
+  - a null result gives `Err`.
+- Two covers: `Ok` at zero size and `Ok` at non-zero size.
+- Kani controls in `budget`, each mutating `allocate_impl`:
+  - `fresh-allocation-pointer-offset`;
+  - `fresh-allocation-zero-size-unaligned`;
+  - `fresh-allocation-null-accepted`.
+- `FOUNDATION_CONTROLS` is 210.
+
+**The basis** (`scripts/fresh_allocation.py`). It is reported under its own
+name. It is in `NAMED_BASES` and is not blocking, like
+`no-premise@pinned-chain`. It is apart from `instantiated-kani+trust`.
+
+The two sites are a fixed list (`SITES`). Each row is bound to its own
+contract in `tools/memory-proof/raw-owner.verus.rs`:
+- `fresh_allocation_slot_caller` requires `raw_valid(a)` and `a.cap == 1`;
+- `fresh_allocation_prefix_caller` requires `raw_valid(a)` and `a.cap == n`.
+
+The rows are routed there in `caller_bindings.py` by function and exact
+block text, before the file-level `boxed_to_owner` mapping.
+
+`fresh_allocation.check` runs in `source_certificate.py` against that run's
+foundation summary. It establishes:
+1. The part-2 receipt: the harness ran in `budget` with exit 0 and no
+   counterexample, and the three controls were detected.
+2. The trust item is `allocator-storage`, from the fixed list.
+3. The layout fact:
+   - `Layout::new::<T>()` (`core-semantics`) at `boxed.rs:81`;
+   - at `slice.rs:58`, `let layout = crate::layout::array::<T>(len)...?;`
+     immediately before the allocation, with group `layout` in the summary.
+4. The body and its text:
+   - each function item is pinned by sha256;
+   - the compacted body contains, once, the allocation with that layout,
+     `.cast::<T>()`, the `AllocationGuard` with the same layout expression,
+     and the call on `ptr`;
+   - `ptr` is bound once and never reassigned or lent mutably.
+
+Only then does the certificate add `fresh-allocation:checked`. Without it a
+row is stated, and `row` refuses the contract on any other row.
+
+The evidence text of each row says: "exclusivity: pinned body, reviewed, not
+solver-proved". That the fresh storage is unwritten and exclusive against the
+local guard is read from the pinned body. No solver proves it.
+
+**Controls** (`FreshAllocationTests`), each refused:
+- A third site: `try_new_in`, `try_copy_from_slice_in`, another file,
+  another pointer, or the two contracts swapped.
+- A changed body:
+  - a write to `ptr` before the call, at both sites;
+  - a different layout in the guard, at both sites;
+  - another layout source;
+  - an extra statement elsewhere in the body.
+- A missing or broken part-2 receipt:
+  - no summary, a failed summary, or no run;
+  - exit 1, or a counterexample;
+  - a control not detected;
+  - the `layout` group absent.
+- A trust item outside the list: `not-an-item`, `core-semantics`, or
+  `public-unsafe-caller`.
+
+Left out, as instructed: `boxed.rs:47`, `boxed.rs:152` and `slice.rs:82`.
+
+**Run.** All in this session, one job at a time. The coordinator reruns
+before counting.
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `cargo kani --lib --exact --harness proofs::allocate_pointer::... -Z stubbing` (alone) | VERIFICATION SUCCESSFUL, 2 of 2 covers satisfied | 11.6 s |
+| `python3 scripts/verify_source.py --group budget --mutations` | pass, source unchanged; 5 harnesses verified (4 plus the new one); 4 controls detected (3 new) | 3 min 50 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass, `source_closure_complete`, no reused prerequisite; owner composition 634 verified, 0 errors (the two new contracts); bindings 481 (91, 10, 132, 180), unchanged | 24 min 50 s |
+| `python3 -m unittest test_verify` | 149 tests OK (5 new in `FreshAllocationTests`) | 5 min 57 s |
+| `python3 scripts/check_unsafe_inventory.py` | pass | under 1 min |
+| `bash scripts/verify.sh --check docs --check format` | PASS | under 1 min |
+
+`premise_status.disposition` was evaluated on the owner-protocol bindings
+with the contract and `fresh-allocation:checked` present. Both rows come out
+`instantiated-kani+trust@fresh-allocation`.
+
+`fresh_allocation.check_receipt` passed on the `budget` summary of this
+session. The `layout` group was supplied by hand, because that run did not
+include it; the full foundation run includes it.
+
+Not run:
+- `scripts/source_certificate.py`, including the full foundation run;
+- `cargo test`, clippy and Miri. Only a `cfg(kani)` file under `src/`
+  changed.

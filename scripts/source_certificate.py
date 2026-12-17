@@ -241,7 +241,7 @@ FOUNDATION_GROUPS=(
     'vec-element-loops deque-closure heap-closure scratch-closure '
 ).split()
 
-FOUNDATION_CONTROLS=207
+FOUNDATION_CONTROLS=210
 
 
 def commands(out,profiles):
@@ -651,6 +651,12 @@ def main():
     from premise_status import PINNED_CHAIN_CHECKED
     pinned_chain.check(ROOT)
     verified|={PINNED_CHAIN_CHECKED}
+    # Coordinator acceptance of 2026-12-17 (scripts/fresh_allocation.py): the two fresh-allocation
+    # sites, against the part-2 harness and controls and the layout group of this run.
+    import fresh_allocation
+    from premise_status import FRESH_ALLOCATION_CHECKED
+    fresh_allocation.check(ROOT,foundation)
+    verified|={FRESH_ALLOCATION_CHECKED}
     # Issue #16 unit 6: the composition of the two closures (pinned-handle-induction).
     import handle_closure
     handle_closure.check_sources(ROOT);handle_closure.check_initialization(ROOT);handle_closure.check_rows(ROOT)

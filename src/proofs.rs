@@ -593,3 +593,74 @@ fn vec_unhinted_splice_restores_tail_and_budget() {
     assert!(budget.occupied() == 0);
     assert!(budget.reserved() == 0);
 }
+
+// Owner decision of 2026-12-17 ("the pointer returned by storage::allocate"),
+// part 2: what the library's own body does with the allocator's result. Part 1,
+// what the system allocator returns, is the trust item allocator-storage: the
+// two allocator entries are replaced by a model that returns an arbitrary
+// address (null included) and records it. Every valid Layout, both zeroed
+// values and every Accounting variant over an arbitrary limit; the reserve and
+// commit code runs unmodified.
+pub(crate) mod allocate_pointer {
+    use core::alloc::Layout;
+    static mut LAST: usize = 0;
+    static mut CALLS: u8 = 0;
+    unsafe fn model_alloc(_layout: Layout) -> *mut u8 {
+        let address: usize = kani::any();
+        unsafe {
+            LAST = address;
+            CALLS += 1;
+        }
+        core::ptr::without_provenance_mut(address)
+    }
+    fn case(layout: Layout, zeroed: bool, budget: crate::budget::Accounting<'_>) {
+        let result = if zeroed {
+            crate::storage::allocate_zeroed(layout, budget)
+        } else {
+            crate::storage::allocate(layout, budget)
+        };
+        let (last, calls) = unsafe { (LAST, CALLS) };
+        if layout.size() == 0 {
+            // Zero size: no allocator call; an Ok address is the alignment itself.
+            assert!(calls == 0);
+            if let Ok(ptr) = result {
+                assert!(ptr.as_ptr().addr() == layout.align());
+            }
+        } else if let Ok(ptr) = result {
+            // Non-zero size: Ok holds the allocator's non-null result unchanged.
+            assert!(calls == 1 && last != 0 && ptr.as_ptr().addr() == last);
+        }
+        // A null allocator result is an error, never a pointer.
+        if layout.size() != 0 && calls == 1 && last == 0 {
+            assert!(result.is_err());
+        }
+        kani::cover!(result.is_ok() && layout.size() != 0);
+        kani::cover!(result.is_ok() && layout.size() == 0);
+    }
+    #[kani::proof]
+    #[kani::stub(alloc::alloc::alloc, model_alloc)]
+    #[kani::stub(alloc::alloc::alloc_zeroed, model_alloc)]
+    fn allocate_returns_the_allocator_result_or_an_aligned_address() {
+        let shift: u32 = kani::any();
+        kani::assume(shift < usize::BITS);
+        let Ok(layout) = Layout::from_size_align(kani::any(), 1usize << shift) else {
+            return;
+        };
+        let zeroed: bool = kani::any();
+        match kani::any::<u8>() % 3 {
+            0 => case(layout, zeroed, crate::budget::Accounting::Unmetered),
+            1 => {
+                let budget = crate::budget::MemoryBudget::new(kani::any());
+                case(layout, zeroed, crate::budget::Accounting::Local(&budget));
+            }
+            _ => {
+                let budget = crate::budget::ConcurrentMemoryBudget::new(kani::any());
+                case(
+                    layout,
+                    zeroed,
+                    crate::budget::Accounting::Concurrent(&budget),
+                );
+            }
+        }
+    }
+}

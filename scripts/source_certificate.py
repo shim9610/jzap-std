@@ -241,7 +241,7 @@ FOUNDATION_GROUPS=(
     'vec-element-loops deque-closure heap-closure scratch-closure '
 ).split()
 
-FOUNDATION_CONTROLS=210
+FOUNDATION_CONTROLS=214
 
 
 def commands(out,profiles):
@@ -682,14 +682,19 @@ def main():
     from ledger_refinement import check as ledger_refinement, MARKER as REFINEMENT_CHECKED
     refinement=ledger_refinement(ROOT)
     verified|={REFINEMENT_CHECKED}
-    source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
-    counts=obligation_counts(source_obligations)
-    # Owner decision 8ade2a6 (scripts/slot_owners.py): InitSlot and Prefix are closed only when every
-    # pinned constructor call has a non-blocking caller row (read here, from every area's rows) and
-    # no body site is uncovered. No row is moved by this report.
+    # Owner decision 8ade2a6 (scripts/slot_owners.py): InitSlot and Prefix close jointly only when every
+    # pinned constructor call has a non-blocking caller row, read from every area's rows of a first pass
+    # (in which the two owners are open, so their own rows are stated), and every body site is covered.
+    # The second pass computes every row with the resolved closure.
     import slot_owners
     slot_owners.check(ROOT,out/'slot-owners')
-    slot_owner_report=slot_owners.resolve(source_obligations)
+    areas=(shared,btree,hash_map,binary_heap,deque,scratch)
+    lookup=(ROOT/BPLUS_ANCESTOR['file']).read_text()
+    slot_owner_report=slot_owners.resolve(obligations(owner,string,areas,verified,lookup,closure))
+    closure=dict(closure,**{name:dict(closed=slot_owner_report[name]['closed']) for name in slot_owners.OWNERS})
+    instantiations=check_instantiated(ROOT,closure,verified=verified)
+    source_obligations=obligations(owner,string,areas,verified,lookup,closure)
+    counts=obligation_counts(source_obligations)
     auto_trait['dispositions']={f'{row["site"]["file"]}:{row["site"]["line"]}':row['disposition'] for row in source_obligations
                                 if auto_trait_basis.row(row['site']) is not None}
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.

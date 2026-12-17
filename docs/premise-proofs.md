@@ -16139,3 +16139,171 @@ Not run:
   dispositions;
 - the owner protocol (no binding changed);
 - Kani, Verus, `cargo test`, clippy and Miri (no Rust or Verus file changed).
+
+### `InitSlot` and `Prefix`: the closure under the coordinator acceptances (2026-12-17)
+
+Applies the coordinator acceptances of 2026-12-17 (rule A, each an application
+of an approved pattern, reported to the owner after the fact; none is an owner
+decision) to the mechanism of the section above (`4ed5870`). Each acceptance is
+listed by name here.
+
+**Coordinator acceptance 1a (body sites), as revised.** The first wording asked
+for Kani's initialization checks. The probe here showed that
+`-Z uninit-checks` does not run on this crate:
+- The first run of two existing init harnesses was stopped by a 20-minute
+  timeout in the instrumented compile.
+- A second run, of one harness with a 60-minute limit, reused the compile
+  cache and finished in 6 s with VERIFICATION FAILED: "Interaction between
+  raw pointers and unions is not yet supported". `MaybeUninit` is a union.
+
+This matches `docs/verification/memory-proof/README.md`, "Kani failure
+investigation". The coordinator withdrew that wording and accepted form (A).
+
+**Default Kani checks; `-Z uninit-checks` not used (does not compile on this
+crate, see the memory-proof README); reads of uninitialized memory are not
+instrumented by this proof.** The same sentence is in the rows' evidence and
+instantiation texts (`premise_status.OWNER_INVARIANT`).
+
+Every harness builds its slot or prefix only over a real local (`MaybeUninit`
+or an array of them). No assumption about the pointer is stated. Kani's default
+pointer checks (bounds, alignment, null and dangling dereference) apply to every
+body. Initialization is tracked by explicit assertions:
+- a read-back of the written values after `write`, `finish` or an `Ok`;
+- a drop-counting element, where each value's drop sets one bit and asserts
+  the bit was clear (dropped exactly once) and the id is in range (no drop of
+  an unwritten slot).
+
+The harnesses, in the existing `cfg(kani)` files `src/init/proofs.rs` and
+`src/init/prefix_proofs.rs`, are registered in group `init-prefix`. The
+instantiation set is `()`, `u8`, `u64`, `[u64; 200]` and a 64-aligned
+64-byte type, plus the drop-counting element.
+
+| Harness | Covers |
+| --- | --- |
+| `init::proofs::closure_slot_bodies_preserve_the_invariant_at_every_type` | the `InitSlot::new` literal, `write` (and a refused second write), `get`, `finish` and drop, at the five types |
+| `init::proofs::closure_slot_drops_each_written_value_exactly_once` | the same with the drop-counting element: drop of a written slot drops once, of an unwritten slot never, `finish` transfers the value |
+| `init::proofs::closure_try_init_array_owns_exactly_the_written_elements` | `try_init_array` over `[_; 3]`, every failure index and the three failure modes: a refusal drops exactly the completed elements and the current written one; `Ok` keeps all three; a second call is refused |
+| `init::proofs::closure_try_init_array_reads_back_at_every_type` | `try_init_array` over `[T; 2]` at the five types, with read-back after `finish` |
+| `init::prefix::proofs::closure_prefix_initializes_exactly_length_elements_at_every_type` | `prefix::initialize` (the `Prefix` literal, the state store, the lend of the state to the driver) over a local array of 3, every constant length 0 to 3 and every failure index, at the five types. On `Ok` every element holds its value: this is the Ok-postcondition that `clone.rs:229` needs |
+| `init::prefix::proofs::cleanup_owns_exactly_the_completed_prefix_and_current_slot` (existing) | the same with the drop-counting element, lengths up to 3 |
+
+The four Kani controls in `init-prefix`, each detected in this session's run.
+The checks that failed are read from each control's log:
+
+| Control | Mutation | Failed checks (mechanism) |
+| --- | --- | --- |
+| `slot-write-one-past` | `initialize_one` offsets one element past the index | **pointer check**: "dereference failure: pointer outside object bounds" in `ptr::write` (at `u8`, `u64`, `[u64; 200]`, the 64-aligned type), and the read-back assertion on `Ok` |
+| `slot-finish-without-write` | `InitSlot::finish` drops its `initialized` test | **assertion**: `finish().is_ok() == written` only |
+| `slot-drop-unwritten` | `Drop for InitSlot` drops whatever the flag | **drop counter**: the id-range and once-only assertions, and the drop counts. Also pointer checks (dead, null, invalid and out-of-bounds dereference), through the garbage reference of the unwritten element |
+| `slot-prefix-drop-past-state` | `Drop for Prefix` drops `state + 1` elements | **drop counter**: the once-only assertion and the drop count. Also pointer checks (null, invalid, out of bounds) |
+
+`FOUNDATION_CONTROLS` is 214.
+
+**Coordinator acceptance 1b.** The writes `self.initialized = true` in
+`mark_initialized` and `self.initialized = false` in `disarm_field` take
+`trust-boundary` with `public-unsafe-caller`. Both are public unsafe fns, and
+their rows already carry that item (`init_mark_initialized_caller`,
+`init_disarm_field_caller`). The acceptance is limited to exactly these two
+keys (`slot_owners.TRUST_WRITES`). The same disposition at any other write is
+refused, as is another item or a function that is not `pub unsafe fn`.
+
+**Coordinator acceptance 1c.** The `Prefix` invariant named `length`, which is
+not a field. It is restated over the real fields. The slot pointer `ptr`
+names a storage descriptor `a`: the region its caller supplied, a
+`RawStorage` whose `cap` is that region's length. The invariant is
+`raw_valid(a) && state <= a.cap`. What changed: the separate `length` became
+the extent `a.cap` of the region `ptr` points to, which is a property of the
+pointer, not a stored word. "The first `state` elements are initialized" is
+not in the Verus text, because initialization is not in the storage model; the
+drop-counting harnesses track it.
+
+The `InitSlot` invariant is `raw_valid(a) && a.cap == 1`: `ptr` names storage
+for one `T`.
+
+**Coordinator acceptance 2 (joint closure).** The two mutual calls
+(`init.rs:85`, `try_init_array` → `prefix::initialize`;
+`init/prefix.rs:35`, `initialize_one` → `InitSlot::new`) are each owner's own
+body. They are discharged by the joint closure, as Vec with VecDeque. Both
+owners close only when neither has another blocking caller row or an uncovered
+body site; otherwise neither closes (`slot_owners.resolve`).
+`consistent` refuses a report with one closed and the other open.
+
+**Coordinator acceptance 3 (row contexts).** The rows are rebound from
+`prefix_storage_connection` (stated) to two instantiated contracts in
+`tools/memory-proof/raw-owner.verus.rs`. Each requires exactly its owner
+invariant:
+- `init_slot_owner(a)` requires `raw_valid(a), a.cap == 1`;
+- `prefix_owner(a, state)` requires `raw_valid(a), state <= a.cap`.
+
+The rows are admitted only in the exact contexts of
+`premise_status.SLOT_CONTEXTS`:
+- `InitSlot<'_, T>`: `new`, `write`, `get`, `finish`, `drop`;
+- `InitSlot<'_, [T; N]>`: `try_init_array`;
+- `Prefix<T>`: `drop`;
+- the free fns `initialize_one` and `initialize` in `src/init/prefix.rs`.
+
+The unit test refuses near misses: another lifetime, another method, another
+array length, another type parameter, another free fn, another file, and the
+contracts swapped.
+
+While the owners are open, `disposition` gives these rows
+`premise-stated-not-proved` and `check_instantiated` lists nothing for them.
+This is an exception for the two slot owners only, so that an open slot owner
+does not fail the certificate.
+
+`source_certificate.py` resolves the slot closure in two passes:
+1. All rows are computed with the slot owners open, which makes their own rows
+   stated.
+2. `slot_owners.resolve` reads the caller rows. The closure is updated, and
+   every row is computed again.
+
+**`clone.rs:229`** stays stated and is not rebound. The prefix harness above
+proves the `Ok` postcondition at its instantiations (every one of the `length`
+elements holds its written value). The coordinator will look at it separately.
+
+**Rows that would move.** These are the 17 rows of the decision. In the owner-protocol bindings of this session they are bound to `init_slot_owner`
+or `prefix_owner`. `disposition` gives `instantiated-kani` with both slot
+owners closed, and `premise-stated-not-proved` while they are open:
+- `src/init.rs:31`, `:32`, `:33` (the `new` literal), `:44`, `:45` (`write`),
+  `:50` (`get`), `:59` (`finish`), `:67` (`drop`), `:85`, `:87`
+  (`try_init_array`);
+- `src/init/prefix.rs:17` (`drop`), `:33`, `:35` (`initialize_one`), `:54`,
+  `:55`, `:58`, `:61` (`initialize`).
+
+Still on `prefix_storage_connection` (stated):
+- `src/clone.rs:229`;
+- the three `try_init_struct` macro rows (`init.rs:146`, `:162`, `:163`);
+- `src/vec/ownership.rs:291`.
+
+**Callers that `resolve` reads only in the certificate run.** Their rows are
+not in this session's bindings:
+- `src/scratch.rs:190` (`Scratch::try_resize_with_init`);
+- `src/shared.rs:223` and `:301` (`try_init_in`, `try_init_cyclic_in`);
+- `src/shared/value.rs:64` (`clone_into` for `T`), `:78` (`clone_into` for
+  `[T]`), `:222` (`try_init_slice_in`);
+- `src/collections/btree_map/operations.rs:445` (`clone_node`, two calls in
+  one block).
+
+If any of them is stated or unproved, both owners stay open and the 17 rows
+stay stated.
+
+**Run.** All in this session, one job at a time:
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `cargo kani -Z uninit-checks` probe, 2 harnesses | stopped by the 20-minute timeout in the instrumented compile, no result | 20 min |
+| the same probe, 1 harness, 60-minute limit | VERIFICATION FAILED in 6 s (cached compile): "Interaction between raw pointers and unions is not yet supported" | 6 s |
+| the 5 new harnesses alone (default checks) | 3 verified in the first run; the 2 others failed on their `unwind` bounds, were changed to constant lengths without `unwind`, and verified in a second run | 6 min 10 s + 45 min 33 s |
+| `python3 scripts/verify_source.py --group init-prefix --mutations` | pass, source unchanged; 10 Kani harnesses verified; 11 controls detected (4 new) | 51 min 4 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass, `source_closure_complete`, no reused prerequisite; owner composition 636 verified, 0 errors (`init_slot_owner`, `prefix_owner` added); bindings 481 (91, 10, 132, 180), unchanged | 21 min 36 s |
+| `python3 -m unittest test_verify` | 157 tests OK (the first full run had one failure: a pinned routing line that this change rewrites, updated) | 6 min 6 s |
+| `python3 scripts/check_unsafe_inventory.py` | pass | under 1 min |
+| `bash scripts/verify.sh --check docs --check format` | PASS | under 1 min |
+
+A first run of the two later harnesses without `unwind` did not end. The
+symbolic `length` gave the driver loop no bound, so that run was stopped and
+the lengths were made constant. Only `cfg(kani)` files changed under `src/`
+(`src/init/proofs.rs`, `src/init/prefix_proofs.rs`), so rule F does not apply.
+
+Not run: `scripts/source_certificate.py` (where the two passes and the other
+certificates' caller rows are read), `cargo test`, clippy and Miri.

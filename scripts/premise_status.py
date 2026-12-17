@@ -1232,7 +1232,31 @@ OWNER_INVARIANT = {
                                      'T = u8, u64, [u64; 200] and a 64-aligned 64-byte type for the constructors, the '
                                      'from_validated_raw literal and the call in VecDeque::from_vec, with '
                                      'storage::deallocate stubbed']),
+    # Owner decision 8ade2a6 with the coordinator acceptances of 2026-12-17 (scripts/slot_owners.py):
+    # InitSlot and Prefix over a caller-supplied pointer. `a` is the storage the slot pointer names.
+    # Prefix: restated over its real fields (ptr, state); the earlier text named `length`, not a field.
+    'InitSlot': dict(requires='raw_valid({a}),{a}.cap==1',
+                     files=('src/init.rs',),
+                     instantiations=['T = (), u8, u64, [u64; 200] and a 64-aligned 64-byte type, and a drop-counting '
+                                     'element (arrays of 2 and 3), over real local MaybeUninit storage; default Kani '
+                                     'checks, -Z uninit-checks not used (does not compile on this crate, see '
+                                     'docs/verification/memory-proof/README.md); reads of uninitialized memory are not '
+                                     'instrumented by this proof']),
+    'Prefix': dict(requires='raw_valid({a}),{state}<={a}.cap',
+                   files=('src/init/prefix.rs',),
+                   instantiations=['T = (), u8, u64, [u64; 200] and a 64-aligned 64-byte type over a local array of 3, '
+                                   'every length up to 3 and every failure index, and a drop-counting element; default '
+                                   'Kani checks, -Z uninit-checks not used (does not compile on this crate, see '
+                                   'docs/verification/memory-proof/README.md); reads of uninitialized memory are not '
+                                   'instrumented by this proof']),
 }
+# The two slot owners close jointly in scripts/slot_owners.py, only when every caller row of their
+# constructors is non-blocking; while open, their instantiated rows are stated (not an error).
+SLOT_OWNERS = ('InitSlot', 'Prefix')
+# Coordinator acceptance 3 of 2026-12-17: the exact (file, context, function) of their rows.
+SLOT_CONTEXTS = ({('src/init.rs', "InitSlot<'_,T>", fn) for fn in ('new', 'write', 'get', 'finish', 'drop')}
+                 | {('src/init.rs', "InitSlot<'_,[T;N]>", 'try_init_array'), ('src/init/prefix.rs', 'Prefix<T>', 'drop'),
+                    ('src/init/prefix.rs', '', 'initialize_one'), ('src/init/prefix.rs', '', 'initialize')})
 _BUFFER_EVIDENCE = ('scripts/owner_closure.py reports Buffer closed at the zero-sized element (constructor new, the '
                     'writes of reserve, push, append and finish, the lends of collect and collect_rest, each under '
                     'a closure harness of the buffer group); the maintained requires is the Buffer invariant '
@@ -1256,7 +1280,14 @@ _CAPACITY_EVIDENCE = ('scripts/owner_closure.py reports Capacity closed (owner d
                       '(its body pinned), and the call in the public unsafe Vec::from_raw_parts under '
                       'public-unsafe-caller; the maintained requires cap * size <= isize::MAX is implied by the '
                       'harness invariant, vacuous at T = () and asserted at the sized instantiations')
-_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE, 'IntoIter': _ITER_EVIDENCE, 'Capacity': _CAPACITY_EVIDENCE}
+_SLOT_EVIDENCE = ('scripts/slot_owners.py (owner decision 8ade2a6, coordinator acceptances of 2026-12-17): InitSlot and '
+                  'Prefix closed jointly only when every pinned constructor call has a non-blocking caller row and every '
+                  'body site is covered (actual-Rust Kani harnesses over real local storage; the writes of the public '
+                  'unsafe mark_initialized and disarm_field under public-unsafe-caller); default Kani checks; '
+                  '-Z uninit-checks not used (does not compile on this crate, see memory-proof README); reads of '
+                  'uninitialized memory are not instrumented by this proof')
+_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE, 'IntoIter': _ITER_EVIDENCE, 'Capacity': _CAPACITY_EVIDENCE,
+             'InitSlot': _SLOT_EVIDENCE, 'Prefix': _SLOT_EVIDENCE}
 INSTANTIATED_KANI = {
     'buffer_reserve': dict(owner='Buffer', maintained='tools/memory-proof/owner-state.verus.rs',
                            words=dict(len='len', cap='cap'), call_requires=()),
@@ -1321,6 +1352,11 @@ INSTANTIATED_KANI = {
     # Owner decision of 2026-12-17 (issue #16, group A): every row in Capacity<T>.
     'capacity_bytes': dict(owner='Capacity', maintained='tools/direct-verus/layout-adapters.rs',
                            words=dict(cap='cap'), call_requires=()),
+    # Owner decision 8ade2a6: the rows of the InitSlot and Prefix bodies (SLOT_CONTEXTS).
+    'init_slot_owner': dict(owner='InitSlot', maintained='tools/memory-proof/raw-owner.verus.rs',
+                            words=dict(a='a'), call_requires=()),
+    'prefix_owner': dict(owner='Prefix', maintained='tools/memory-proof/raw-owner.verus.rs',
+                         words=dict(a='a', state='state'), call_requires=()),
 }
 
 
@@ -1382,6 +1418,9 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
     listed = {}
     for contract, row in INSTANTIATED_KANI.items():
         owner = row['owner']
+        if owner in SLOT_OWNERS and not (closure or {}).get(owner, {}).get('closed'):
+            # An open slot owner leaves its rows stated (disposition); nothing is listed.
+            continue
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
         if 'harness' in row:
@@ -1397,6 +1436,11 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
             continue
         owner = INSTANTIATED_KANI[contract]['owner']
         context = re.sub(r'\s+', '', site.get('context', ''))
+        if owner in SLOT_OWNERS:
+            assert (site.get('file'), context, site.get('function')) in SLOT_CONTEXTS \
+                and site.get('file') in OWNER_INVARIANT[owner]['files'], \
+                ('instantiated-kani row outside a function of the owner generic in its element', contract, site)
+            continue
         # Capacity has the element as its one type parameter (owner decision of 2026-12-17).
         assert site.get('file') in OWNER_INVARIANT[owner]['files'] and (
             context.startswith(owner + '<T,') or (owner == 'Capacity' and context == owner + '<T>')), \
@@ -1745,6 +1789,8 @@ def disposition(contract, verified, closure=None, site=None):
         return PROVED
     if status == INSTANTIATED:
         owner = INSTANTIATED_KANI[contract]['owner']
+        if owner in SLOT_OWNERS and not (closure or {}).get(owner, {}).get('closed'):
+            return STATED_NOT_PROVED
         assert closure is not None and closure.get(owner, {}).get('closed') is True, \
             ('instantiated-kani contract whose owner is not closed', contract, owner)
         return INSTANTIATED

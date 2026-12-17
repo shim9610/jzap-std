@@ -21,9 +21,12 @@ each call site with their dispositions, the body sites that are not covered, and
 `closed`. An owner is closed only when no body site is uncovered and no caller row
 is blocking; `consistent` refuses a report that says otherwise.
 
-Body sites. The closure of the bodies under the pointer-validity invariant is not
-written: each body site is `uncovered` with its reason, so both owners stay open
-whatever the caller rows say (see the docs section of this mechanism).
+Body sites (coordinator acceptances of 2026-12-17, rule A, reported to the owner): each is
+covered by actual-Rust Kani harnesses over real local storage (default Kani checks;
+-Z uninit-checks not used, it does not compile on this crate; reads of uninitialized memory
+are not instrumented), except the writes of the public unsafe `mark_initialized` and
+`disarm_field`, which take `public-unsafe-caller` (TRUST_WRITES, by key). The two calls
+between the owners (MUTUAL) close jointly: both owners close together or neither.
 """
 import hashlib
 import json
@@ -55,21 +58,32 @@ CALL_SITES = {
     ('Prefix', 'src/shared/value.rs', '[T]', 'clone_into'): 1,
     ('Prefix', 'src/shared/value.rs', 'Strong', 'try_init_slice_in'): 1,
 }
-# The struct literals and word writes of the two types: (owner, kind, file, function, expression) -> reason.
+# The struct literals, word writes and word lends of the two types: (owner, kind, file, function,
+# expression) -> disposition. Coordinator acceptances of 2026-12-17 (rule A, reported to the owner):
+# 1a, a harness: actual-Rust Kani over real local storage, default checks (the harness names);
+# 1b, `trust-boundary` with public-unsafe-caller at exactly the two writes of TRUST_WRITES.
+SLOT = 'init::proofs::'
+HARNESS_SLOT = (SLOT + 'closure_slot_bodies_preserve_the_invariant_at_every_type',
+                SLOT + 'closure_slot_drops_each_written_value_exactly_once')
+HARNESS_ARRAY = (SLOT + 'closure_try_init_array_owns_exactly_the_written_elements',
+                 SLOT + 'closure_try_init_array_reads_back_at_every_type')
+HARNESS_PREFIX = ('init::prefix::proofs::closure_prefix_initializes_exactly_length_elements_at_every_type',
+                  'init::prefix::proofs::cleanup_owns_exactly_the_completed_prefix_and_current_slot')
+TRUST_WRITES = {('InitSlot', 'write', 'src/init.rs', 'mark_initialized', 'self.initialized=true'),
+                ('InitSlot', 'write', 'src/init.rs', 'disarm_field', 'self.initialized=false')}
 BODY_SITES = {
-    ('InitSlot', 'constructor', 'src/init.rs', 'new', 'Self{ptr,initialized,marker}'): 'closure harness not written',
-    ('InitSlot', 'write', 'src/init.rs', 'write', 'self.initialized=true'): 'closure harness not written',
-    ('InitSlot', 'write', 'src/init.rs', 'finish', 'self.initialized=false'): 'closure harness not written',
-    ('InitSlot', 'write', 'src/init.rs', 'try_init_array', 'self.initialized=true'): 'closure harness not written',
-    ('InitSlot', 'write', 'src/init.rs', 'mark_initialized', 'self.initialized=true'):
-        'public unsafe fn: the step rests on its # Safety contract; no closure disposition admits a write there',
-    ('InitSlot', 'write', 'src/init.rs', 'disarm_field', 'self.initialized=false'):
-        'public unsafe fn: the step rests on its # Safety contract; no closure disposition admits a write there',
-    ('Prefix', 'constructor', 'src/init/prefix.rs', 'initialize', 'Prefix{ptr,state}'):
-        'closure harness not written; the invariant names `length`, which is not a field of Prefix',
-    ('Prefix', 'write', 'src/init/prefix.rs', 'initialize', 'prefix.state=Checked::new(0)'): 'closure harness not written',
-    ('Prefix', 'lend', 'src/init/prefix.rs', 'initialize', '&mutprefix.state'): 'closure harness not written',
+    ('InitSlot', 'constructor', 'src/init.rs', 'new', 'Self{ptr,initialized,marker}'): ('harness', HARNESS_SLOT + HARNESS_ARRAY),
+    ('InitSlot', 'write', 'src/init.rs', 'write', 'self.initialized=true'): ('harness', HARNESS_SLOT),
+    ('InitSlot', 'write', 'src/init.rs', 'finish', 'self.initialized=false'): ('harness', HARNESS_SLOT),
+    ('InitSlot', 'write', 'src/init.rs', 'try_init_array', 'self.initialized=true'): ('harness', HARNESS_ARRAY),
+    ('InitSlot', 'write', 'src/init.rs', 'mark_initialized', 'self.initialized=true'): ('trust-boundary', 'public-unsafe-caller'),
+    ('InitSlot', 'write', 'src/init.rs', 'disarm_field', 'self.initialized=false'): ('trust-boundary', 'public-unsafe-caller'),
+    ('Prefix', 'constructor', 'src/init/prefix.rs', 'initialize', 'Prefix{ptr,state}'): ('harness', HARNESS_PREFIX),
+    ('Prefix', 'write', 'src/init/prefix.rs', 'initialize', 'prefix.state=Checked::new(0)'): ('harness', HARNESS_PREFIX),
+    ('Prefix', 'lend', 'src/init/prefix.rs', 'initialize', '&mutprefix.state'): ('harness', HARNESS_PREFIX + HARNESS_ARRAY),
 }
+# Coordinator acceptance 2: the two calls between the owners close jointly, as Vec with VecDeque.
+MUTUAL = {('Prefix', 'src/init.rs', 'InitSlot', 'try_init_array'), ('InitSlot', 'src/init/prefix.rs', '', 'initialize_one')}
 # The owner bodies, sha256 of the compacted, comment-stripped item, reviewed on 771e689.
 BODIES = {
     'struct InitSlot': ('src/init.rs', None, 'pub struct InitSlot<'),
@@ -190,7 +204,7 @@ def body_sites(root, out):
     return found
 
 
-def check(root=ROOT, out=None):
+def check(root=ROOT, out=None, groups=None):
     """Refuse an unpinned or missing constructor call, an unlisted or missing body site, or a changed body."""
     root = Path(root)
     out = Path(out or ROOT / 'target/verification/slot-owners')
@@ -204,7 +218,29 @@ def check(root=ROOT, out=None):
     assert found == set(BODY_SITES), ('slot owner body sites changed', sorted(found ^ set(BODY_SITES)))
     for name in BODIES:
         assert PINS[name] is not None and digest(body(root, name)) == PINS[name], ('slot owner body changed', name)
+    check_dispositions(root, BODY_SITES, groups)
     return dict(calls=len(CALL_SITES), bodies=len(BODIES), body_sites=len(BODY_SITES))
+
+
+def check_dispositions(root, table, groups=None):
+    """Every body site has a registered harness, or is one of the two trusted writes in a public unsafe fn."""
+    from premise_status import TRUST_BOUNDARY_ITEMS
+    if groups is None:
+        from owner_closure import harness_groups
+        groups = harness_groups()
+    for key, (disposition, detail) in table.items():
+        if disposition == 'harness':
+            assert detail, ('slot owner harness entry without a harness', key)
+            for name in detail:
+                assert name in groups, ('slot owner harness is not in a group that the certificate runs', name)
+        elif disposition == 'trust-boundary':
+            assert key in TRUST_WRITES, ('slot owner trust-boundary at a write the acceptance does not list', key)
+            assert detail == 'public-unsafe-caller' and detail in TRUST_BOUNDARY_ITEMS, ('slot owner trust item', key, detail)
+            text = compact(strip_comments((Path(root) / key[2]).read_text()))
+            assert 'pubunsafefn' + key[3] + '(' in text, ('slot owner trusted write outside a public unsafe fn', key)
+        else:
+            assert disposition == 'uncovered', ('slot owner disposition unknown', key, disposition)
+    return True
 
 
 def caller_rows(rows, key):
@@ -225,7 +261,11 @@ def caller_rows(rows, key):
 
 
 def resolve(rows, table=None):
-    """Per owner: the caller rows at each pinned call site, the uncovered body sites and `closed`."""
+    """Per owner: the caller rows at each pinned call site, the uncovered body sites and `closed`.
+
+    The two owners close jointly (coordinator acceptance 2): the calls in MUTUAL are each owner's
+    own body, discharged by the joint closure; both close only when neither has another blocking
+    caller row or an uncovered body site, and otherwise neither closes."""
     table = BODY_SITES if table is None else table
     assert set(OWNERS) == {'InitSlot', 'Prefix'}, 'the slot owner form applied to another type'
     result = {}
@@ -233,14 +273,16 @@ def resolve(rows, table=None):
         callers, blocking = [], []
         for key in sorted(k for k in CALL_SITES if k[0] == owner):
             found = caller_rows(rows, key)
-            entry = dict(file=key[1], context=key[2], function=key[3], rows=found)
+            entry = dict(file=key[1], context=key[2], function=key[3], rows=found, mutual=key in MUTUAL)
             callers.append(entry)
-            if not found or any(r['disposition'] in BLOCKING for r in found):
+            if key not in MUTUAL and (not found or any(r['disposition'] in BLOCKING for r in found)):
                 blocking.append(entry)
-        uncovered = [dict(kind=k[1], file=k[2], function=k[3], expression=k[4], reason=reason)
-                     for k, reason in table.items() if k[0] == owner and reason is not None]
-        result[owner] = dict(closed=not blocking and not uncovered, callers=callers, blocking_callers=blocking,
-                             uncovered=uncovered)
+        uncovered = [dict(kind=k[1], file=k[2], function=k[3], expression=k[4])
+                     for k, (disposition, _) in table.items() if k[0] == owner and disposition == 'uncovered']
+        result[owner] = dict(callers=callers, blocking_callers=blocking, uncovered=uncovered)
+    joint = all(not row['blocking_callers'] and not row['uncovered'] for row in result.values())
+    for row in result.values():
+        row['closed'] = joint
     consistent(result)
     return result
 
@@ -248,10 +290,13 @@ def resolve(rows, table=None):
 def consistent(result):
     """Refuse a report that has an owner closed with a blocking caller row or an uncovered body site."""
     assert set(result) == set(OWNERS), 'the slot owner form applied to another type'
+    assert len({row['closed'] for row in result.values()}) == 1, 'slot owners not closed jointly'
     for owner, row in result.items():
         if row['closed']:
             assert not row['uncovered'], ('slot owner closed with an uncovered body site', owner)
             for entry in row['callers']:
+                if entry.get('mutual'):
+                    continue
                 assert entry['rows'] and not any(r['disposition'] in BLOCKING for r in entry['rows']), \
                     ('slot owner closed while a caller row is stated', owner, entry)
     return True

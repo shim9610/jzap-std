@@ -203,7 +203,9 @@ CLOSURE = {
         'reserve_length_preserves_the_invariant',
         'push_preserves_the_invariant',
         'shrink_preserves_the_invariant_of_a_unit_owner',
-    )],
+    )] + [
+        # Issue #16, group A (owner decision of 2026-12-17): the Capacity constructors and literal.
+        'vec::growth_proofs::capacity_closure::closure_capacity_constructors_establish_the_invariant'],
     'vec-compaction': ['vec::edit::panic_proofs::closure_' + name for name in (
         'retain_preserves_the_invariant',
         'dedup_preserves_the_invariant',
@@ -331,7 +333,10 @@ EXTRA = {
         dict(harnesses=['vec::growth_proofs::sized::local::closure_' + name for name in (
             'resize_callers_establish_the_local_facts',
             'push_establishes_the_local_facts',
-        )], cfgs=['jzap_closure_stubs'], stubbing=True)],
+        )], cfgs=['jzap_closure_stubs'], stubbing=True),
+        # Issue #16, group A (owner decision of 2026-12-17): the Capacity call in VecDeque::from_vec.
+        dict(harnesses=['vec::growth_proofs::sized::closure_capacity_from_vec_establishes_the_invariant'],
+             cfgs=['jzap_closure_stubs'], stubbing=True)],
     'deque-closure': [dict(harnesses=[
         'deque::proofs::closure::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner',
     ], cfgs=['jzap_closure_stubs'], stubbing=True),
@@ -937,6 +942,15 @@ CONTROLS = [
      'Self::new_in(policy);\n        result.try_reserve_exact(capacity)?;',
      'Self::new_in(policy);\n        let _ = capacity;',
      'vec::growth_proofs::sized::closure_capacity_constructors_establish_the_invariant_of_every_sized_owner'),
+    # Issue #16, group A (owner decision of 2026-12-17): the Capacity closure harnesses.
+    ('closure-capacity-validated-raw-count', 'vec-layout-growth', 'src/capacity.rs',
+     '        Self {\n            count: Checked::new(count),\n            element: PhantomData,\n        }\n    }\n    #[inline]\n    pub(crate) fn get',
+     '        Self {\n            count: Checked::new(count.wrapping_add(1)),\n            element: PhantomData,\n        }\n    }\n    #[inline]\n    pub(crate) fn get',
+     'vec::growth_proofs::capacity_closure::closure_capacity_constructors_establish_the_invariant'),
+    ('closure-capacity-deque-from-vec', 'vec-layout-growth', 'src/deque.rs',
+     '            cap: unsafe { Capacity::from_validated_raw(cap) },',
+     '            cap: unsafe { Capacity::from_validated_raw(usize::MAX) },',
+     'vec::growth_proofs::sized::closure_capacity_from_vec_establishes_the_invariant'),
     # Issue #16, Vec and Box local premises (rule A): a product caller that hands
     # the callee a capacity or words outside the local facts fails the stub.
     ('local-vec-resize-shrink-below-length', 'vec-layout-growth', 'src/vec.rs',

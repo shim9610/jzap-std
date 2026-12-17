@@ -49,6 +49,14 @@ TRUST_BOUNDARY = {
     'public-unsafe-caller': 'The caller of a public `unsafe fn` meets its documented contract',
     'std-adoption': 'Values adopted from `std` satisfy the `std` invariants',
 }
+# Owner decision of 2026-12-17: the one closure site that may take the fixed item core-semantics,
+# with the compacted, comment-stripped item of its function pinned. No other site of any owner.
+CORE_SEMANTICS_ITEM = 'The compiler, core and alloc behave as documented, including the validity of safe references and slices'
+CORE_SEMANTICS_SITES = {
+    ('Capacity', 'constructor', 'src/capacity.rs', 'Capacity', 'for_slice', 'Self{count,element}', 1):
+        'pub(crate)fnfor_slice(values:&[T],limit:usize)->Self{letcount=logical_capacity(mem::size_of::<T>(),values.len(),limit);'
+        'Self{count:Checked::new(count),element:PhantomData,}}',
+}
 
 OWNERS = {
     'Vec': dict(struct=('src/vec.rs', 'Vec'), words=('len', 'cap', 'limit'),
@@ -72,6 +80,11 @@ OWNERS = {
     # Issue #16, unit 8: the borrowed Scratch. `storage` is the caller's slice; its
     # length is the bound. The loop store of try_resize_with_init is closed by
     # rule D (scripts/guarded_store.py), every other site by a harness.
+    # Issue #16, group A (owner decision of 2026-12-17): Capacity, one word, invariant the byte
+    # bound of the array layout. Its unsafe constructor's calls are sites (`constructor_calls`).
+    'Capacity': dict(struct=('src/capacity.rs', 'Capacity'), words=('count',),
+                     invariant=('src/vec/growth_proofs.rs', 'crate::layout::array::<T>(owner.get()).is_ok()'),
+                     constructor_calls=('Capacity::from_validated_raw', 'crate::capacity::Capacity::from_validated_raw')),
     'Scratch': dict(struct=('src/scratch.rs', 'Scratch'), words=('storage', 'len'),
                     invariant=('src/scratch/closure_proofs.rs', 'owner.len.get()<=owner.storage.len()'),
                     constructor_calls=()),
@@ -85,6 +98,8 @@ def owner_file(owner, file):
         return file == 'src/deque.rs' or file.startswith('src/deque/')
     if owner == 'Scratch':
         return file == 'src/scratch.rs' or file.startswith('src/scratch/')
+    if owner == 'Capacity':
+        return file == 'src/capacity.rs'
     return file == 'src/boxed/buffer.rs'
 
 
@@ -132,6 +147,7 @@ HELPERS = {
     ('src/scratch/closure_proofs.rs', 'closure_vec_owner'):
         ['kani::assume(owner.len()<=owner.capacity()&&owner.capacity()<=owner.max_len())'],
     ('src/scratch/closure_proofs.rs', 'closure_scratch'): ['kani::assume(closure_invariant(&owner))'],
+    ('src/vec/growth_proofs.rs', 'closure_capacity'): ['kani::assume(closure_invariant(&owner))'],
 }
 # The owner whose invariant each helper assumes. A harness that uses a helper
 # is evidence for a site only while that owner is closed (the joint closure in
@@ -152,6 +168,7 @@ HELPER_OWNERS = {
     ('src/collections/binary_heap/drain_guard_proofs.rs', 'closure_drain'): 'Vec',
     ('src/scratch/closure_proofs.rs', 'closure_vec_owner'): 'Vec',
     ('src/scratch/closure_proofs.rs', 'closure_scratch'): 'Scratch',
+    ('src/vec/growth_proofs.rs', 'closure_capacity'): 'Capacity',
 }
 # The Vec getters closure_vec_owner reads, as whole compacted definitions in src/vec.rs.
 VEC_GETTERS = ['#[inline]pubfnlen(&self)->usize{self.len.get()}',
@@ -475,6 +492,22 @@ SITES = {
         h(SB + 'resize_preserves_the_invariant'),
     ('Scratch', 'write', 'src/scratch.rs', 'Scratch', 'try_resize_with_init', 'guard.owner.len=Checked::new(next)', 1):
         dict(disposition='guarded-store', reason='rule D (scripts/guarded_store.py; approved by the owner on 2026-11-29)'),
+    # Issue #16, group A (owner decision of 2026-12-17): the Capacity closure. Each harness runs
+    # T = () and the sized pointer-free types u8, u64, [u64; 200] and a 64-aligned type.
+    ('Capacity', 'constructor', 'src/capacity.rs', 'Capacity', 'empty', 'Self{count,element}', 1): h('vec::growth_proofs::capacity_closure::closure_capacity_constructors_establish_the_invariant'),
+    ('Capacity', 'constructor', 'src/capacity.rs', 'Capacity', 'try_new', 'Self{count,element}', 1): h('vec::growth_proofs::capacity_closure::closure_capacity_constructors_establish_the_invariant'),
+    ('Capacity', 'constructor', 'src/capacity.rs', 'Capacity', 'from_validated_raw', 'Self{count,element}', 1):
+        h('vec::growth_proofs::capacity_closure::closure_capacity_constructors_establish_the_invariant', note='the literal of the unsafe constructor, given the count of a Capacity<T>; each call of the '
+                     'constructor is a site of its own (kind call)'),
+    # The one core-semantics site the decision admits (CORE_SEMANTICS_SITES pins it and its body).
+    ('Capacity', 'constructor', 'src/capacity.rs', 'Capacity', 'for_slice', 'Self{count,element}', 1):
+        d('core-semantics', 'the count is logical_capacity of the length of a safe slice argument; a valid Rust '
+          'slice satisfies its array byte bound', item='core-semantics'),
+    ('Capacity', 'call', 'src/deque.rs', 'VecDeque', 'from_vec', 'Capacity::from_validated_raw', 1):
+        h('vec::growth_proofs::sized::closure_capacity_from_vec_establishes_the_invariant', note='re-wraps the count of the consumed Vec, a Capacity<T> of the same T'),
+    ('Capacity', 'call', 'src/vec/ownership.rs', 'Vec', 'from_raw_parts', 'Capacity::from_validated_raw', 1):
+        d('trust-boundary', 'the count is the capacity argument of the public unsafe fn Vec::from_raw_parts, '
+          'whose documented contract states a valid array layout', item='public-unsafe-caller'),
 }
 
 
@@ -538,6 +571,8 @@ PROOF_SETS = {
                    'src/collections/binary_heap/drain_guard_proofs.rs'],
     # One proof file holds the ScratchBuf and the borrowed Scratch harnesses.
     'Scratch': ['src/scratch/closure_proofs.rs'],
+    # Issue #16, group A: the Capacity harnesses are in the Vec growth proofs.
+    'Capacity': ['src/vec/growth_proofs.rs'],
 }
 
 
@@ -701,6 +736,28 @@ def raw_parts_calls(root, out):
     return calls
 
 
+def unsafe_constructor_calls(root, out):
+    """Calls of the `pub(crate) unsafe` constructor of an owner (`constructor_calls`) other than
+    `from_raw_parts`, from the unsafe-operation scanner: today Capacity::from_validated_raw."""
+    from scanner_tools import scanner
+    from caller_bindings import parsed_operations
+    root = Path(root)
+    files = sorted(str(p.relative_to(root)) for p in (root / 'src').rglob('*.rs') if not p.name.endswith('proofs.rs'))
+    rows = json.loads(subprocess.check_output([str(scanner('unsafe_sites')), *files], cwd=root, text=True))
+    calls = []
+    for site in parsed_operations(rows, Path(out) / 'operations-constructors'):
+        for op in site.get('operations', []):
+            name = re.sub(r'::<.*?>(?=::)', '', compact(op['operation']))
+            if op['kind'] != 'call' or 'from_validated_raw' not in name:
+                continue
+            owner = next((o for o, row in OWNERS.items() if name in row['constructor_calls']), None)
+            assert owner is not None, ('unclassified unsafe constructor call', site['file'], site['function'], name)
+            calls.append(dict(owner=owner, kind='call', file=site['file'], context=compact(site.get('context', '')).split('<')[0],
+                              full_context=compact(site.get('context', '')), function=site['function'],
+                              expression=name.rsplit('::', 2)[-2] + '::from_validated_raw', line=site['line']))
+    return calls
+
+
 def sites(root, out):
     from caller_bindings import inventory, lend_bindings
     rows = inventory(root, out)
@@ -747,6 +804,7 @@ def sites(root, out):
         found.append(dict(owner=owner, kind='lend', file=r['file'], context=compact(r['context']).split('<')[0],
                           function=r['function'], expression=compact(r['expression']), line=r['line']))
     found += raw_parts_calls(root, out)
+    found += unsafe_constructor_calls(root, out)
     count = {}
     for s in sorted(found, key=lambda s: (s['file'], s['line'])):
         base = (s['owner'], s['kind'], s['file'], s['context'], s['function'], s['expression'])
@@ -1285,10 +1343,18 @@ def report(root=ROOT, out=None, table=None, groups=None, wrappers=None, pairs=No
                 row.update(reason=entry['reason'])
                 if entry['disposition'] == 'trust-boundary':
                     assert entry.get('item') in TRUST_BOUNDARY, ('trust-boundary outside the fixed list', s['key'])
-                    assert s['kind'] == 'constructor', ('trust-boundary only for a constructor', s['key'])
+                    # A constructor literal, or (owner decision of 2026-12-17) a call of an owner's unsafe
+                    # constructor, inside a public unsafe fn whose arguments are the caller's.
+                    assert s['kind'] in ('constructor', 'call'), ('trust-boundary only for a constructor', s['key'])
                     text = compact(strip_comments((root / s['file']).read_text()))
                     assert 'pubunsafefn' + s['function'] + '(' in text, ('not a public unsafe fn', s['key'])
                     row['item'] = TRUST_BOUNDARY[entry['item']]
+                elif entry['disposition'] == 'core-semantics':
+                    assert entry.get('item') == 'core-semantics' and s['key'] in CORE_SEMANTICS_SITES, \
+                        ('core-semantics at a closure site the decision does not admit', s['key'])
+                    text = compact(strip_comments((root / s['file']).read_text()))
+                    assert text.count(CORE_SEMANTICS_SITES[s['key']]) == 1, ('core-semantics site body changed', s['key'])
+                    row['item'] = CORE_SEMANTICS_ITEM
                 elif entry['disposition'] == 'not-instantiable':
                     # The enclosing impl fixes the element type to u8: Vec<u8, ..>,
                     # or String, whose bytes are a Vec<u8>.
@@ -1319,7 +1385,7 @@ def report(root=ROOT, out=None, table=None, groups=None, wrappers=None, pairs=No
         for owner, rows in rows_by_owner.items():
             blocked = [r for r in rows if r['disposition'].startswith('other-unit:') or r['disposition'] == 'uncovered'
                        or (r['disposition'] == 'harness' and not any(counts(x, owner) for x in r['harnesses']))
-                       or (r['kind'] == 'constructor' and r['disposition'] not in ('harness', 'trust-boundary'))]
+                       or (r['kind'] == 'constructor' and r['disposition'] not in ('harness', 'trust-boundary', 'core-semantics'))]
             if not blocked:
                 still.add(owner)
         if still == closed:
@@ -1340,7 +1406,7 @@ def report(root=ROOT, out=None, table=None, groups=None, wrappers=None, pairs=No
             if not r['harnesses']:
                 r['disposition'] = 'uncovered'
         blocking = [r for r in rows if r['disposition'] in ('uncovered',) or r['disposition'].startswith('other-unit:')
-                    or (r['kind'] == 'constructor' and r['disposition'] not in ('harness', 'trust-boundary'))]
+                    or (r['kind'] == 'constructor' and r['disposition'] not in ('harness', 'trust-boundary', 'core-semantics'))]
         assert (not blocking) == (owner in closed), ('joint closure inconsistent', owner)
         sized = sorted({x['harness'] for r in rows for x in r.get('sized', [])})
         result[owner] = dict(closed=not blocking, instantiation='zero-sized element', sites=rows,
@@ -1547,6 +1613,28 @@ def controls(root=ROOT, out=None):
             results.append(dict(name=name, detected=False))
         except AssertionError as error:
             results.append(dict(name=name, detected=expected in str(error), error=str(error)[:300]))
+    # Owner decision of 2026-12-17: core-semantics only at the for_slice literal of Capacity.
+    capacity_try_new = ('Capacity', 'constructor', 'src/capacity.rs', 'Capacity', 'try_new', 'Self{count,element}', 1)
+    buffer_new = ('Buffer', 'constructor', 'src/boxed/buffer.rs', 'Buffer', 'new', 'Self{ptr,len,cap,layout,policy}', 1)
+    for name, key in [('core-semantics-other-capacity-site', capacity_try_new),
+                      ('core-semantics-other-owner-site', buffer_new)]:
+        table = dict(SITES)
+        table[key] = d('core-semantics', 'control', item='core-semantics')
+        try:
+            report(root, out / name, table=table)
+            results.append(dict(name=name, detected=False))
+        except AssertionError as error:
+            results.append(dict(name=name, detected='core-semantics at a closure site the decision does not admit' in str(error),
+                                error=str(error)[:300]))
+    work = copy()
+    mutate(work, 'src/capacity.rs', '        let count = logical_capacity(mem::size_of::<T>(), values.len(), limit);',
+           '        let count = logical_capacity(mem::size_of::<T>(), values.len(), limit).wrapping_add(1);')
+    try:
+        report(work, out / 'core-semantics-body-changed')
+        results.append(dict(name='core-semantics-body-changed', detected=False))
+    except AssertionError as error:
+        results.append(dict(name='core-semantics-body-changed', detected='core-semantics site body changed' in str(error),
+                            error=str(error)[:300]))
     shutil.rmtree(out, ignore_errors=True)
     return results
 

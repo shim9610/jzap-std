@@ -1464,7 +1464,7 @@ class PremiseTests(unittest.TestCase):
         from source_certificate import BPLUS_ANCESTOR, obligation_counts, obligations
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         vec = {'checked_owner_length', 'split_owner', 'shortened_owner', 'owner_to_array',
                'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'}
         # Issue #16, Vec and Box local premises: seven more, restated as the exact invariant.
@@ -1476,7 +1476,9 @@ class PremiseTests(unittest.TestCase):
                    'dedup_in_owner', 'kani:suffix_guard_restores_every_admitted_original_length',
                    'kani:within_capacity_push_preserves_every_numeric_owner'}
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect', 'buffer_append',
-                                                  'owned_iterator_cursor'} | vec | decided)
+                                                  'owned_iterator_cursor'} | vec | decided
+                         # Owner decision of 2026-12-17: Capacity closed as an owner.
+                         | {'capacity_bytes'})
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'} | restated
                          | {'retained_in_owner', 'dedup_in_owner'})
@@ -1515,7 +1517,7 @@ class PremiseTests(unittest.TestCase):
         # Vec capacity contracts of rule A, and the nine group B contracts (issue #16:
         # scratch_pop_caller, seven heap guard callers and the set_len wrapper), and the two
         # compaction contracts (owner decision of 2026-12-10).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 90)
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 91)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -1525,6 +1527,13 @@ class PremiseTests(unittest.TestCase):
         for other in (dict(vsite, file='src/clone.rs'), dict(vsite, context='Vec < u8 , P , L >')):
             with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
                 check_instantiated(ROOT, closed, [(other, 'drain_constructor')])
+        # Owner decision of 2026-12-17: Capacity has the element as its one type parameter.
+        csite = dict(file='src/capacity.rs', function='layout', context='Capacity < T >')
+        check_instantiated(ROOT, closed, [(csite, 'capacity_bytes')])
+        for other in (dict(csite, file='src/vec.rs'), dict(csite, context='Capacity < u8 >'),
+                      dict(csite, context='Capacity < [T ; 2] >')):
+            with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
+                check_instantiated(ROOT, closed, [(other, 'capacity_bytes')])
         site = dict(file='src/boxed/buffer.rs', function='push', context='Buffer < T , P >')
         check_instantiated(ROOT, closed, [(site, 'buffer_push')])
         for other in (dict(site, file='src/vec.rs'), dict(site, context='Buffer < u8 , P >')):
@@ -1580,7 +1589,7 @@ class PremiseTests(unittest.TestCase):
         heap = list(local_acceptance.verify_binary_heap_contracts())
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         self.assertEqual(set(local_acceptance.LEFT), {'heap_peek_caller', 'heap_restore_caller'})
         for contract in heap:
             expected = STATED_NOT_PROVED if contract in local_acceptance.LEFT else INSTANTIATED_LOCAL
@@ -1605,7 +1614,7 @@ class PremiseTests(unittest.TestCase):
         import heap_callers
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         self.assertEqual(set(la.check(ROOT, closed)), set(la.CONTRACTS))
 
         def copy(tmp):
@@ -2195,7 +2204,7 @@ class PremiseTests(unittest.TestCase):
         from premise_status import INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, disposition
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         self.assertEqual(la.basis('scratch_buf_copy_caller'), INSTANTIATED_TRUST)
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},
@@ -2526,7 +2535,10 @@ class OwnerWordTests(unittest.TestCase):
                           # Issue #16, Vec and Box local premises: the pair owner IntoIter.
                           'iterator-inner-not-closed', 'iterator-harness-assumption', 'iterator-unmapped-transition',
                           'iterator-field-write', 'iterator-field-lend', 'iterator-unmapped-literal', 'iterator-pattern',
-                          'iterator-third-field', 'iterator-getter-writes'])
+                          'iterator-third-field', 'iterator-getter-writes',
+                          # Owner decision of 2026-12-17: core-semantics at the for_slice literal only.
+                          'core-semantics-other-capacity-site', 'core-semantics-other-owner-site',
+                          'core-semantics-body-changed'])
         self.assertTrue(all(r['detected'] for r in results), results)
 
     def test_borrows_of_other_fields_are_counted_not_bound(self):
@@ -3400,7 +3412,7 @@ class VecLocalPremiseTests(unittest.TestCase):
     """Issue #16, Vec and Box local premises: each basis assignment is refused under its controls."""
     CLOSED = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
               'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'IntoIter': dict(closed=True),
-              'VecDeque': dict(closed=True)}
+              'VecDeque': dict(closed=True), 'Capacity': dict(closed=True)}
 
     def copy(self, tmp):
         shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')

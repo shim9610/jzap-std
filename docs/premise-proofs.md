@@ -16100,3 +16100,97 @@ Not run:
 - `scripts/source_certificate.py`;
 - `cargo test` and clippy (only a `cfg(kani)` module changed);
 - Miri.
+
+#### B-tree: the writer-validity gap found after checkpoint 3, and the removal checkpoint (2026-12-17), unverified draft
+
+**State of the earlier checkpoints: not counted.** The "would move" rows of
+checkpoints 1–3 (`b70bb67`, `171d22b`, `c6ea097`) are not counted. The
+coordinator agreed (stop-and-report of 2026-12-17) and will verify only after
+the gap below is closed.
+
+**The gap.** A row on `local-induction@projection` assumes the tree is valid,
+occupancy floor included, when an operation starts. That only holds if every
+writer that produces or rebuilds a map leaves it valid. At `c6ea097` the model
+did not show this for two writers:
+
+- `try_split_off`: `split_off_words` and `border_props` proved only `loose`
+  and the pair count after `fix_border`;
+- the packed construction (`try_from_sorted_source`, `try_append`):
+  `fix_packed_border` had no model.
+
+The row checker then checked only that the callers of each kernel were
+projected. It did not check that each writer's output is valid.
+
+**Closed in this checkpoint (Verus `--no-cheating`, 157 verified, 0 errors).**
+
+1. `split_off`, done first: no counterexample. These theorems prove that both
+   maps of `try_split_off` are valid after `fix_border` (shrink, repair,
+   shrink):
+   - `spine`, `msplit_spine`, `shrink_spine`;
+   - `steals_spine`, `border_valid`, `side_valid`, `split_off_valid`.
+
+   `msplit` leaves on each side a spine: every child off the border is a valid
+   non-root subtree. Top down, a repaired non-root node keeps at least 6
+   pairs, so a merge below it leaves it at least 5. A merged border child has
+   at least 6 pairs, because its sibling is valid. A stolen-into border child
+   ends at 6 and its sibling at 5 or more.
+2. The packed construction: `fix_packed` and `psteals` model
+   `fix_packed_border` (at most 5 steals from the full left sibling per
+   level). These theorems prove that the map is valid after it:
+   - `full_is_valid`, `spent_valid`, `psteals_props`;
+   - `fix_packed_valid`, `packed_construction_valid`.
+3. The removal writer: `first_path`/`last_path`/`pred_path` model the cursors
+   that `remove_at` receives from its projected callers. Those are the first or
+   last pair (`Cursor::first`/`last`), or a found pair, which is swapped with
+   its predecessor when it is internal. `first_path_ok`, `last_path_ok`,
+   `pred_path_ok` and `removal_valid` give a valid map after `rem_root`.
+4. Row checker (condition 3 of the coordinator): `btree_rowcheck.WRITERS`
+   names each writer with its validity theorem and its projected functions:
+
+   | Writer | Validity theorem |
+   | --- | --- |
+   | insert | `insert_root_keeps_valid` |
+   | removal | `removal_valid` |
+   | `split_off` | `split_off_valid` |
+   | packed construction | `packed_construction_valid` |
+   | clone | `clone_links_give_the_source` |
+
+   Every function that stores a map word must belong to a writer or to a reset
+   (`new_in`, `clear`, `into_iter`). Any open writer is a reason on every row.
+   Two controls test the condition:
+   - `writer-without-a-validity-theorem`: one writer's validity theorem is
+     removed, and the rows must be refused;
+   - `map-word-store-outside-every-writer`.
+
+**New pinned projected bodies:**
+
+- `remove_at`, `pop_first`, `pop_last`, `remove_entry`;
+- `first_cursor`, `last_cursor`, `first_entry`, `last_entry`;
+- `OccupiedEntry::remove_entry`, `Cursor::first`, `Cursor::last`;
+- `fix_packed_border`, and `Repair::drop` (inside `try_append`).
+
+**New controls:**
+
+| Kind | Controls |
+| --- | --- |
+| Text | `projected-remove-at-body-changed`, `projected-packed-border-body-changed`, `projected-cursor-last-body-changed` |
+| Verus | `border-repair-stops-at-five`, `packed-steals-stop-at-four`, `predecessor-descends-the-first-edge` |
+
+**Reviewed, not solver-proved.** `bulk_push` keeps `leaf` at the last leaf of
+the `push` model. The rows that depend on this carry the label "reviewed step
+(not solver-proved): bulk_push keeps leaf at the last leaf of the push model":
+`btree_actual_insert` and `btree_bulk_push_caller`.
+
+**Still open, and the order of the later checkpoints.**
+`ExtractIf::try_next` passes `remove_at` a cursor from the iterator state. So
+the precondition of `remove_at` is not established at that caller until the
+iterator model exists. Until then these contracts stay:
+
+- the merge, steal and `remove_leaf` kernel rows;
+- `btree_rebalance_caller` and `btree_shrink_caller`.
+
+The next checkpoint is the iterator group (`BorrowState`, `IntoIter`,
+`ExtractIf`). After it come the range, view, destruction, traversal and credit
+models, then the primitive contracts.
+
+The receipts of this checkpoint are recorded in the next section, once run.

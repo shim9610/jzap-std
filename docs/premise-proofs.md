@@ -15403,3 +15403,32 @@ option 2 of two (1: leave stated; 2: allow the one site):
 - No product behaviour change; a `cfg(kani)`-only product edit needs the
   machine-code identity check. If the Kani closure does not pass, the rows
   stay stated and the session reports.
+
+#### Owner decision: the `storage.rs` rows by direct-source proof (2026-12-17)
+
+The 12 stated rows inside `allocate_impl` and `reallocate` of
+`src/storage.rs` (`allocation_credit` 5, `reallocation_credit` 6,
+`released_credit` 1). The owner chose option 2 of three (1: leave stated;
+2: direct-source proof as `deallocate` got; 3: widen
+`pinned-ownership-induction` to the storage functions). The coordinator had
+recommended option 1.
+
+- Route: a direct product-source Verus proof of `allocate_impl` and
+  `reallocate`, with `cfg_attr`-only specs and cfg-only ghost parameters
+  under rule F (machine code identical).
+- The trusted std entries may be widened by exactly these seven, each with a
+  specification that states only the documented behaviour:
+  `alloc::alloc::alloc`, `alloc::alloc::alloc_zeroed`,
+  `alloc::alloc::realloc`, `NonNull::new`, `NonNull::without_provenance`,
+  `NonZeroUsize::new`, `Layout::align`. Any further entry is a
+  stop-and-report point.
+- Known conflict, stated to the owner before the decision as the
+  coordinator's unverified reading of the code: both functions call
+  `Accounting::reserve` and `AccountingReservation::commit`, whose specs need
+  cfg-only ghost arguments at 16 product call sites pinned by other units.
+  The owner decision of 2026-12-10 left those two rows stated rather than
+  re-pin the call sites, and this decision does not reverse it. If the proof
+  cannot be done without re-pinning those call sites, the session stops and
+  reports; the coordinator then asks the owner.
+- The rows are not counted until the proof, its source-defect controls and
+  the machine-code check pass and the coordinator reruns them.

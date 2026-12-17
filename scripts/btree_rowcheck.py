@@ -70,7 +70,7 @@ KERNELS = {
 WRITERS = {
     'insert': (['insert_root_keeps_valid', 'ins_keeps_valid', 'searched_insert_premises'],
                ['commit_insert', 'commit_fit', 'plan_insert', 'try_insert_at', 'try_insert_split', 'search']),
-    'removal': (['removal_valid', 'pred_path_ok', 'first_path_ok', 'last_path_ok'],
+    'removal': (['removal_valid', 'pred_path_ok', 'first_path_ok', 'last_path_ok', 'remove_at_live'],
                 ['remove_at', 'shrink_root', 'pop_first', 'pop_last', 'remove_entry', 'first_cursor', 'last_cursor',
                  'first', 'last']),
     'split_off': (['split_off_valid', 'split_path_ok'], ['try_split_off', 'fix_border', 'shrink_root']),

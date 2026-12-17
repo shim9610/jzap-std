@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'c1b6e02cb39f672cfc0cdb5df5716513590ef1843ef0d682346dbfcffb40dac5',
     HARNESSES: '9fc7c8cc1a2a3cd91ca7f710009dbe5ba1fa5949f3b3783115a4e6f711451a8a',
-    MODEL: 'acf5573934ce21846638154ee9983211aaa4ce09478b0bffd144375e59e082b5',
+    MODEL: '2f084b3e7146d083c568ff73228705d775cd750607ec00c80dcc4ddac92f8093',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -171,22 +171,29 @@ CAMPAIGN = ('#[cfg(jzap_btree_case)]modcampaign{usesuper::*;include!(env!("JZAP_
 HELPER_ASSUMES = {'pooled': ['count<=11']}
 # Product bodies that the model composes and that no harness runs as a whole:
 # reviewed text (btree_callers.BODIES), the projection part of the connection.
+VACANT = "impl<'a, K, V, P: AllocationPolicy> VacantEntry<'a, K, V, P> {"
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
              ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
-             ('node.rs', '', 'fn splitpoint(')]
+             ('node.rs', '', 'fn splitpoint('),
+             # Owner decision of 2026-12-17 (projections widened), checkpoint 1: the insert path from `search`.
+             ('btree_map.rs', '', 'fn search<'), ('btree_map.rs', '', 'fn try_insert_split('),
+             ('btree_map.rs', '', 'pub fn try_insert('), ('btree_map.rs', '', 'pub(super) fn try_replace_key('),
+             ('btree_map.rs', '', 'pub fn entry('), ('entry.rs', VACANT, 'pub fn try_insert_entry('),
+             ('entry.rs', VACANT, 'pub fn try_insert_with<')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
             'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
-            'split_refines', 'insert_refines', 'node_ok_is_model_node']
+            'split_refines', 'insert_refines', 'node_ok_is_model_node',
+            'scan_props', 'search_paths_ok', 'searched_insert_premises']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 111
+MINIMUM_VERIFIED = 117
 
 
 def strip(text):
@@ -305,6 +312,9 @@ def check(root=ROOT, pins=None, statements=None):
     for key in PROJECTED:
         file, anchor, head = key
         source = (root / 'src/collections' / ('btree_map/' + file if file != 'btree_map.rs' else file)).read_text()
+        assert source.count(anchor or head) == 1, ('projected body anchor is ambiguous', key)
+        if anchor:
+            source = source[source.index(anchor):]
         assert strip(block(source, head)) == BODIES[key], ('projected product body changed', key)
     for theorem in THEOREMS:
         assert 'prooffn' + theorem + '(' in model, ('model theorem missing', theorem)
@@ -323,7 +333,7 @@ def text_controls(root=ROOT):
             for part in (FACTS, HARNESSES, MODEL, PROOFS):
                 (work / part).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(Path(root) / part, work / part)
-            for file in ('node.rs',):
+            for file in ('node.rs', 'bulk.rs', 'entry.rs'):
                 shutil.copyfile(Path(root) / 'src/collections/btree_map' / file, work / 'src/collections/btree_map' / file)
             shutil.copyfile(Path(root) / 'src/collections/btree_map.rs', work / 'src/collections/btree_map.rs')
             pins, statements = change(work)
@@ -379,6 +389,18 @@ def text_controls(root=ROOT):
         edit(work / 'src/collections/btree_map.rs', 'let mid = node::splitpoint(cur.index());', 'let mid = node::splitpoint(cur.height());')
         return PINS, STATEMENTS
     refused('projected-body-changed', projected_changed)
+
+    def search_changed(work):
+        edit(work / 'src/collections/btree_map.rs', '                while i < count {\n                    match key.cmp(',
+             '                while i <= count {\n                    match key.cmp(')
+        return PINS, STATEMENTS
+    refused('projected-search-body-changed', search_changed)
+
+    def entry_changed(work):
+        edit(work / 'src/collections/btree_map/entry.rs', '        let plan = match self.map.plan_insert(self.at) {',
+             '        let plan = match self.map.plan_insert(None) {')
+        return PINS, STATEMENTS
+    refused('projected-entry-body-changed', entry_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -519,6 +541,11 @@ KANI_CONTROLS = [
 # Part B and C defects: a weakened statement or model in a copy; Verus must
 # report at least one error (not a syntax or type error).
 VERUS_CONTROLS = [
+    ('search-steps-past-the-count', MODEL, "    if i < count {\n        match reply(h, i) {\n            Reply::Equal => (i, true),",
+     "    if i <= count {\n        match reply(h, i) {\n            Reply::Equal => (i, true),"),
+    ('search-descends-past-the-last-edge', MODEL,
+     "        Searched::Edge(seq![i])\n    } else {\n        match m_search(t.kids[i as int], (h - 1) as nat, reply) {",
+     "        Searched::Edge(seq![i])\n    } else {\n        match m_search(t.kids[(i + 1) as int], (h - 1) as nat, reply) {"),
     ('split-loses-the-boundary-child', MODEL,
      "         Tree { count: (t.count - i) as nat, kids: seq![rc] + t.kids.subrange((i + 1) as int, t.kids.len() as int) })",
      "         Tree { count: (t.count - i) as nat, kids: t.kids.subrange((i + 1) as int, t.kids.len() as int) })"),

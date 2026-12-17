@@ -168,6 +168,20 @@ BODIES={
   'unsafe{letSome(mutn)=self.rootelse{return};letmuth=self.height.get();whileh>0{leti=sub(node::len(n),1);letright=node::child(n,add(i,1));whilenode::len(right)<MIN{node::steal_left(n,i,sub(h,1));}n=right;h=sub(h,1);}}',
  ('view.rs', '', 'pub fn child('):
   'ifself.height==0{returnifindex==0{Ok(None)}else{Err(Error::Bounds)};}letn=unsafe{node::len(self.node)};ifindex>n{returnErr(Error::Bounds);}Ok(Some(Self{node:unsafe{node::child(self.node,index)},height:super::sub(self.height,1),marker:PhantomData,}))',
+ ('btree_map.rs', '', 'fn search<'):
+  'letSome(mutn)=self.rootelse{returnSearch::Vacant(None);};letmuth=self.height.get();loop{unsafe{letmuti=0;letcount=node::len(n);whilei<count{matchkey.cmp((&*node::key(n,i)).borrow()){Ordering::Equal=>returnSearch::Found(Cursor::new(n,i,h)),Ordering::Less=>break,Ordering::Greater=>i=add(i,1),}}ifh==0{returnSearch::Vacant(Some(Cursor::new(n,i,0)));}n=node::child(n,i);h=sub(h,1);}}',
+ ('btree_map.rs', '', 'fn try_insert_split('):
+  'letplan=matchself.plan_insert(at){Ok(plan)=>plan,Err(error)=>{returnErr(Rejected{value:(key,value),error,});}};Ok(self.commit_insert(plan,key,value))',
+ ('btree_map.rs', '', 'pub fn try_insert('):
+  'matchself.search(&key){Search::Found(c)=>{letold=unsafe{letslot=node::val(c.node,c.index());letold=slot.read();slot.write(value);old};drop(key);Ok(Some(old))}Search::Vacant(at)=>{self.try_insert_at(at,key,value)?;Ok(None)}}',
+ ('btree_map.rs', '', 'pub(super) fn try_replace_key('):
+  'matchself.search(&key){Search::Found(c)=>{letold=unsafe{node::replace_key(c.node,c.index(),key)};drop(value);Ok(Some(old))}Search::Vacant(at)=>{self.try_insert_at(at,key,value)?;Ok(None)}}',
+ ('btree_map.rs', '', 'pub fn entry('):
+  'matchself.search(&key){Search::Found(at)=>{drop(key);Entry::Occupied(OccupiedEntry{map:self,at})}Search::Vacant(at)=>Entry::Vacant(VacantEntry{map:self,key,at}),}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> VacantEntry<'a, K, V, P> {", 'pub fn try_insert_entry('):
+  'letat=self.map.try_insert_at(self.at,self.key,value)?;Ok(OccupiedEntry{map:self.map,at})',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> VacantEntry<'a, K, V, P> {", 'pub fn try_insert_with<'):
+  'ifletSome(at)=self.at{ifunsafe{node::len(at.node)}<super::CAP{letnew_len=matchself.map.len+crate::Checked::new(1){Ok(n)=>n,Err(_)=>{returnErr(Rejected{value:self.key,error:InitError::Storage(Error::Capacity),});}};letvalue=matchf(&self.key){Ok(v)=>v,Err(e)=>{returnErr(Rejected{value:self.key,error:InitError::Initialize(e),});}};letat=unsafe{self.map.commit_fit(at,new_len,self.key,value)};returnOk(OccupiedEntry{map:self.map,at}.into_mut());}}letplan=matchself.map.plan_insert(self.at){Ok(p)=>p,Err(e)=>{returnErr(Rejected{value:self.key,error:InitError::Storage(e),});}};letvalue=matchf(&self.key){Ok(v)=>v,Err(e)=>{returnErr(Rejected{value:self.key,error:InitError::Initialize(e),});}};letat=self.map.commit_insert(plan,self.key,value);Ok(unsafe{&mut*node::val(at.node,at.index())})',
 }
 # Maintained caller -> product calls its text must contain.
 CALLERS={

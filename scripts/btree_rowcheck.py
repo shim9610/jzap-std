@@ -159,8 +159,14 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         import btree_bindings
         import premise_status
         _, bindings = btree_bindings.check()
-        rows = [(b['contract'], premise_status.premise(b['contract'])['status']) for b in bindings]
-    stated = collections.Counter(c for c, s in rows if s != 'established')
+        rows = [(b['contract'], premise_status.premise(b['contract'])['status'], b['site']) for b in bindings]
+    stated = collections.Counter(r[0] for r in rows if r[1] != 'established')
+    # Owner decision of 2026-12-17: a node-level use of a model theorem only inside a pinned projected
+    # body. Each row's enclosing function must be one, or a kernel with a local step.
+    enclosing = collections.defaultdict(set)
+    for r in rows:
+        if len(r) > 2 and r[1] != 'established':
+            enclosing[r[0]].add((r[2]['file'], r[2]['function']))
     assert set(stated) == set(mapping), 'mapping does not cover the stated contracts'
     out = {}
     for contract, count in sorted(stated.items()):
@@ -190,6 +196,9 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         for t in named:
             if t not in theorems:
                 reasons.append(f'theorem {t} is not in the verified model')
+        for file, function in sorted(enclosing.get(contract, ())):
+            if (file, function) not in projected and (file, function) not in kernel_functions:
+                reasons.append(f'row in {function} is not inside a pinned projected body ({file})')
         if row.get('missing'):
             reasons += ['missing: ' + m for m in row['missing']]
         if row.get('pins_needed'):
@@ -256,6 +265,14 @@ def controls(local_receipt, samples_receipt, map_words):
     mapping = copy.deepcopy(btree_rowmap.MAP)
     mapping[target]['status'] = 'needs-map-word'
     refused('map-word-row-with-an-open-closure', mapping=mapping, map_words=dict(closed=False))
+    # A row of the target moved outside the pinned projected bodies (owner decision of 2026-12-17).
+    import btree_bindings
+    import premise_status
+    _, bindings = btree_bindings.check()
+    moved = [(b['contract'], premise_status.premise(b['contract'])['status'],
+              dict(b['site'], function='an_unprojected_function') if b['contract'] == target else b['site'])
+             for b in bindings]
+    refused('row-outside-a-projected-body', rows=moved)
     # A new product caller of the target's kernel outside the projected bodies (condition 6).
     import shutil
     import tempfile

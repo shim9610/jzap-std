@@ -62,8 +62,10 @@ INSERT = 'insert_refines, insert_premises_hold, ins_keeps_valid, insert_root_kee
 REMOVAL = 'rem_props, fix_step, joined_valid, low_floor_is_valid, merge_pairs, steal_left_pairs, steal_right_pairs'
 SPLIT_OFF = 'msplit_props, shrink_all_props, border_props, split_off_words'
 PACKED = 'push_keeps_loose, push_root_keeps_loose, pillar_is_loose, push_keeps_packed, push_root_keeps_packed'
-SEARCH = ('new reviewed projection of `search` and its user-comparison replies onto `path_ok` '
-          '(the vacant edge index <= count and the leaf cursor)')
+SEARCH_THEOREMS = 'searched_insert_premises, search_paths_ok, scan_props'
+BULK_ENTRY = ('new reviewed projections of try_from_sorted_source and try_append (the empty map and leaf = None '
+              'that the bulk_push call sites of the kernel start from)')
+RETURNED_CURSOR = 'model theorem: the cursor commit_insert returns names the inserted pair'
 SET_CHILD = ('new reviewed projections of the other callers of the set_child kernel: clone_node, '
              'try_split_off, node::fix')
 ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the projected bodies (beyond root/height/len)'
@@ -90,10 +92,9 @@ LOOPS = ('btree_descend_caller', 'btree_found_slot_caller', 'btree_search_node_c
          'btree_count_caller', 'btree_cursor')
 MAP = {
     # node.rs kernels
-    'btree_actual_insert': row('candidate', ['insert'], 'insert_refines; insert_premises_hold, fit_changes_one_leaf, '
-                               'push_keeps_loose', ['commit_fit', 'commit_insert', 'bulk_push'],
-                               pins_needed=['search (vacant edge index <= count) and VacantEntry::try_insert_with '
-                                            'in the projected bodies'], projection=[SEARCH]),
+    'btree_actual_insert': row('needs-projection', ['insert'], 'insert_refines; insert_premises_hold, '
+                               'fit_changes_one_leaf, push_keeps_loose, ' + SEARCH_THEOREMS,
+                               ['commit_fit', 'commit_insert', 'bulk_push'], projection=[BULK_ENTRY]),
     'btree_actual_split': row('candidate', ['split'], 'split_refines; insert_premises_hold', ['commit_insert']),
     'btree_actual_merge': row('needs-projection', ['merge'], 'merge_refines, merge_keeps_loose, ' + REMOVAL + ', '
                               + SPLIT_OFF, ['remove_at', 'fix_border', 'fix_packed_border'],
@@ -137,16 +138,16 @@ MAP = {
                  projection=['the loop body (not a projected body)'],
                  model=[ROW_LEVEL + '; no search, cursor or iterator model'])
        for name in LOOPS},
-    'btree_plan_caller': row('needs-projection', ['(level loop)'], 'insert_premises_hold, insert_height_below',
-                             caller='btree_plan_caller', map_words=True, projection=[SEARCH]),
+    'btree_plan_caller': row('candidate', [], SEARCH_THEOREMS + ', insert_premises_hold, insert_height_below',
+                             caller='btree_plan_caller', map_words=True),
     'btree_commit_split_caller': row('needs-projection', ['insert', 'split', 'set_child (root link)'],
-                                     INSERT + ', split_refines, insert_root_words, insert_height_below',
-                                     caller='btree_commit_split_caller', map_words=True,
-                                     projection=[SEARCH, SET_CHILD], local_step=['move_suffix (try_split_off)']),
+                                     INSERT + ', split_refines, insert_root_words, insert_height_below, '
+                                     + SEARCH_THEOREMS, caller='btree_commit_split_caller', map_words=True,
+                                     projection=[SET_CHILD], local_step=['move_suffix (try_split_off)']),
     'btree_rebalance_caller': row('needs-local-step', ['remove_leaf', 'merge', 'steal_left', 'steal_right'],
                                   REMOVAL + ', rem_root_words, shrink_root_words', caller='btree_rebalance_caller',
                                   map_words=True, projection=['remove_at, pop_first, pop_last, remove_entry, '
-                                                              'OccupiedEntry::remove_entry', SEARCH],
+                                                              'OccupiedEntry::remove_entry'],
                                   local_step=['Kani local step of remove_leaf']),
     'btree_split_off_caller': row('needs-local-step', ['move_suffix', 'set_child (root link)'], SPLIT_OFF,
                                   caller='btree_split_off_caller', map_words=True,
@@ -171,9 +172,12 @@ MAP = {
                                caller='btree_shrink_caller', callers=['shrink_root'], map_words=True,
                                projection=['shrink_root and its callers remove_at, fix_border'],
                                local_step=['remove_leaf (remove_at)', 'move_suffix (try_split_off)']),
-    'btree_commit_fit_caller': row('needs-projection', ['insert'], 'fit_changes_one_leaf, insert_premises_hold',
-                                   caller='btree_commit_fit_caller',
-                                   callers=['commit_fit', 'try_insert_at', 'try_insert_with'], projection=[SEARCH]),
+    'btree_commit_fit_caller': row('needs-projection', ['insert', 'split', 'set_child (root link)'],
+                                   'fit_changes_one_leaf, insert_premises_hold, ' + SEARCH_THEOREMS,
+                                   caller='btree_commit_fit_caller', map_words=True,
+                                   callers=['commit_fit', 'try_insert_at', 'try_insert_with'],
+                                   projection=[SET_CHILD + ' (try_insert_with reads the pair commit_insert returns)'],
+                                   local_step=['move_suffix (try_split_off)'], model=[RETURNED_CURSOR]),
     'btree_clone_caller': row('needs-model', [], 'clone_words', caller='btree_clone_caller',
                               callers=['clone_node', 'try_clone', 'try_clone_from', 'try_clone_in'], map_words=True,
                               projection=['clone_node as a projected body of the local induction (its pin in '

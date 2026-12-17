@@ -1658,4 +1658,108 @@ pub proof fn split_off_words(t: Tree, h: nat, path: Seq<nat>)
     shrink_all_props(border(ra, rah, true), rah);
 }
 
+
+// The search of `BTreeMap::search` (a reviewed projection of the pinned
+// product body). At each level the index starts at 0 and moves right while
+// the user's comparison says Greater, stops on Less and finds on Equal. The
+// replies are an arbitrary function of the level and the index: only one node
+// per level is visited, and nothing is assumed of the user's `Ord`.
+pub enum Reply { Less, Equal, Greater }
+
+pub open spec fn scan(count: nat, i: nat, h: nat, reply: spec_fn(nat, nat) -> Reply) -> (nat, bool)
+    decreases count - i,
+{
+    if i < count {
+        match reply(h, i) {
+            Reply::Equal => (i, true),
+            Reply::Less => (i, false),
+            Reply::Greater => scan(count, i + 1, h, reply),
+        }
+    } else {
+        (i, false)
+    }
+}
+
+pub proof fn scan_props(count: nat, i: nat, h: nat, reply: spec_fn(nat, nat) -> Reply)
+    requires i <= count,
+    ensures scan(count, i, h, reply).0 <= count,
+        scan(count, i, h, reply).1 ==> scan(count, i, h, reply).0 < count,
+    decreases count - i,
+{
+    if i < count {
+        match reply(h, i) {
+            Reply::Greater => scan_props(count, i + 1, h, reply),
+            _ => {},
+        }
+    }
+}
+
+/// `Search::Found` (a pair) or `Search::Vacant(Some(..))` (a leaf edge), as
+/// the path of indices from the root.
+pub enum Searched { Pair(Seq<nat>), Edge(Seq<nat>) }
+
+pub open spec fn m_search(t: Tree, h: nat, reply: spec_fn(nat, nat) -> Reply) -> Searched
+    decreases h,
+{
+    let (i, found) = scan(t.count, 0, h, reply);
+    if found {
+        Searched::Pair(seq![i])
+    } else if h == 0 {
+        Searched::Edge(seq![i])
+    } else {
+        match m_search(t.kids[i as int], (h - 1) as nat, reply) {
+            Searched::Pair(p) => Searched::Pair(seq![i] + p),
+            Searched::Edge(p) => Searched::Edge(seq![i] + p),
+        }
+    }
+}
+
+/// A path to an initialized pair: edges on the way down, a pair index last.
+pub open spec fn pair_ok(t: Tree, h: nat, path: Seq<nat>) -> bool
+    decreases h,
+{
+    path.len() >= 1 && path[0] <= t.count
+        && if path.len() == 1 { path[0] < t.count } else if h == 0 { false } else {
+            pair_ok(t.kids[path[0] as int], (h - 1) as nat, path.subrange(1, path.len() as int))
+        }
+}
+
+/// Whatever the user's comparison replies, a search of a valid tree ends at a
+/// pair it may read or at a leaf edge that `path_ok` admits.
+pub proof fn search_paths_ok(t: Tree, h: nat, root: bool, reply: spec_fn(nat, nat) -> Reply)
+    requires valid(t, h, root),
+    ensures match m_search(t, h, reply) {
+        Searched::Pair(p) => pair_ok(t, h, p),
+        Searched::Edge(p) => path_ok(t, h, p),
+    },
+    decreases h,
+{
+    scan_props(t.count, 0, h, reply);
+    let (i, found) = scan(t.count, 0, h, reply);
+    if !found && h > 0 {
+        assert(valid(t.kids[i as int], (h - 1) as nat, false));
+        search_paths_ok(t.kids[i as int], (h - 1) as nat, false, reply);
+        match m_search(t.kids[i as int], (h - 1) as nat, reply) {
+            Searched::Pair(p) => { assert((seq![i] + p).subrange(1, (seq![i] + p).len() as int) =~= p); },
+            Searched::Edge(p) => { assert((seq![i] + p).subrange(1, (seq![i] + p).len() as int) =~= p); },
+        }
+    }
+}
+
+/// The insert path from a search: the vacant edge of a search of the map's
+/// root gives the premises of every level of `commit_insert` and `plan_insert`.
+pub proof fn searched_insert_premises(t: Tree, h: nat, reply: spec_fn(nat, nat) -> Reply)
+    requires valid(t, h, true),
+    ensures match m_search(t, h, reply) {
+        Searched::Pair(p) => pair_ok(t, h, p),
+        Searched::Edge(p) => path_ok(t, h, p) && insert_premises(t, h, h, p),
+    },
+{
+    search_paths_ok(t, h, true, reply);
+    match m_search(t, h, reply) {
+        Searched::Edge(p) => insert_premises_hold(t, h, h, true, p),
+        _ => {},
+    }
+}
+
 }

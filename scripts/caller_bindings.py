@@ -746,6 +746,10 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif (f,fn)==('src/clone.rs','array_from_fn') and 'prefix::initialize(' in compact(row['expression']):
             contract='local_array_initialize_caller'
         elif (f,fn)==('src/init.rs','from_raw'):contract='init_from_raw_caller'
+        # Owner decision of 2026-12-17: the four get_unchecked rows of the [T; N] clones (scripts/pinned_chain.py).
+        elif f=='src/clone.rs' and fn in ('try_clone','try_clone_into','try_clone_in','try_clone_into_in') \
+                and compact(row['context']).startswith('[T;N]') and compact(row['expression'])=='unsafe{self.get_unchecked(i)}':
+            contract='pinned_index_chain'
         elif group in ('G10','G11','G12','G09','G05'):contract='transferred_credit'
         elif f=='src/vec/edit.rs' and fn=='fill':contract='splice_fill_loop'
         elif f=='src/vec/edit.rs':

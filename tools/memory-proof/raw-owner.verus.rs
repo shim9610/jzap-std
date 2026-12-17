@@ -477,4 +477,20 @@ fn init_disarm_field_caller(transferred:bool)->(initialized:bool)
     !transferred
 }
 
+
+// Owner decision of 2026-12-17 (scripts/pinned_chain.py): the four
+// `get_unchecked` rows of the `[T; N]` clones. No requires: the product driver
+// runs from 0 to `n` and calls its step only with `index < n`. The connection
+// of this model to the rows is the pinned chain of product bodies, a text pin.
+fn pinned_index_chain(n:usize)
+{
+    let mut state=crate::Checked::new(0usize);
+    let _=crate::init::driver::run(&mut state,n,|index:usize| -> (out:Result<(),()>)
+        requires index<n,
+    {
+        let below=unchecked_index_precondition(index,n);
+        assert(below);
+        Ok(())
+    });
+}
 }

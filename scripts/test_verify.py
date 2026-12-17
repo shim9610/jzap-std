@@ -3864,6 +3864,7 @@ class BTreeLocalTests(unittest.TestCase):
                           'model-hypothesis-widened', 'model-reads-another-statement-file', 'product-kernel-changed',
                           'projected-body-changed', 'projected-search-body-changed', 'projected-entry-body-changed',
                           'projected-split-off-body-changed', 'projected-clone-body-changed', 'projected-fix-body-changed',
+                          'projected-bulk-start-changed', 'projected-append-start-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 

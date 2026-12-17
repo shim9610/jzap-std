@@ -63,8 +63,6 @@ REMOVAL = 'rem_props, fix_step, joined_valid, low_floor_is_valid, merge_pairs, s
 SPLIT_OFF = 'msplit_props, shrink_all_props, border_props, split_off_words'
 PACKED = 'push_keeps_loose, push_root_keeps_loose, pillar_is_loose, push_keeps_packed, push_root_keeps_packed'
 SEARCH_THEOREMS = 'searched_insert_premises, search_paths_ok, scan_props'
-BULK_ENTRY = ('new reviewed projections of try_from_sorted_source and try_append (the empty map and leaf = None '
-              'that the bulk_push call sites of the kernel start from)')
 REMOVE_AT = 'remove_at (removal group)'
 SPLIT_PATH = 'split_path_ok, lscan_props'
 ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the projected bodies (beyond root/height/len)'
@@ -91,9 +89,9 @@ LOOPS = ('btree_descend_caller', 'btree_found_slot_caller', 'btree_search_node_c
          'btree_count_caller', 'btree_cursor')
 MAP = {
     # node.rs kernels
-    'btree_actual_insert': row('needs-projection', ['insert'], 'insert_refines; insert_premises_hold, '
-                               'fit_changes_one_leaf, push_keeps_loose, ' + SEARCH_THEOREMS,
-                               ['commit_fit', 'commit_insert', 'bulk_push'], projection=[BULK_ENTRY]),
+    'btree_actual_insert': row('candidate', ['insert'], 'insert_refines; insert_premises_hold, '
+                               'fit_changes_one_leaf, push_keeps_loose, push_keeps_packed, first_pair_is_packed, '
+                               + SEARCH_THEOREMS, ['commit_fit', 'commit_insert', 'bulk_push']),
     'btree_actual_split': row('candidate', ['split'], 'split_refines; insert_premises_hold', ['commit_insert']),
     'btree_actual_merge': row('needs-projection', ['merge'], 'merge_refines, merge_keeps_loose, ' + REMOVAL + ', '
                               + SPLIT_OFF, ['remove_at', 'fix_border', 'fix_packed_border'],
@@ -147,11 +145,12 @@ MAP = {
     'btree_split_off_caller': row('candidate', ['move_suffix', 'set_child (root link)'],
                                   SPLIT_OFF + ', ' + SPLIT_PATH + ', msplit_is_move_suffix, move_suffix_refines, '
                                   'pillar_is_loose', caller='btree_split_off_caller', map_words=True),
-    'btree_pillar_caller': row('needs-projection', ['set_child (root link)'], 'pillar_is_loose, pillar_is_packed, '
-                               'pillar_words', caller='btree_pillar_caller', map_words=True, projection=[BULK_ENTRY]),
-    'btree_bulk_push_caller': row('needs-projection', ['insert', 'set_child (root link)'],
-                                  PACKED + ', first_pair_words, push_root_words, push_root_height_below',
-                                  caller='btree_bulk_push_caller', map_words=True, projection=[BULK_ENTRY]),
+    'btree_pillar_caller': row('candidate', ['set_child (root link)'], 'pillar_is_loose, pillar_is_packed, '
+                               'pillar_words', caller='btree_pillar_caller', map_words=True),
+    'btree_bulk_push_caller': row('candidate', ['insert', 'set_child (root link)'],
+                                  PACKED + ', first_pair_is_packed, first_pair_words, push_root_words, '
+                                  'push_root_height_below, empty_map_words', caller='btree_bulk_push_caller',
+                                  map_words=True),
     'btree_cursor_state': row('needs-model', callers=['struct literals of State, BorrowState and the map',
                                                       'node::parent', '14 Send/Sync impls'], map_words=True,
                               model=['iterator model', 'the 14 auto-trait rows follow the Send/Sync direction']),

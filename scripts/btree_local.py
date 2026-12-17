@@ -210,7 +210,10 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('operations.rs', '', 'unsafe fn count_subtree('), ('btree_map.rs', '', 'unsafe fn shrink_root('),
              ('operations.rs', '', 'unsafe fn clone_node<'), ('node.rs', '', 'fn fix<'),
              ('operations.rs', '', 'fn try_clone(&self)'), ('operations.rs', '', 'fn try_clone_from(&mut self, source: &Self)'),
-             ('operations.rs', '', 'fn try_clone_in(&self, budget: Budget<')]
+             ('operations.rs', '', 'fn try_clone_in(&self, budget: Budget<'),
+             # Checkpoint 3: the start state of the packed construction (an empty map, leaf = None).
+             ('bulk.rs', '', 'pub(in crate::collections) fn try_from_sorted_source('),
+             ('bulk.rs', '', 'pub fn try_append(&mut self, other: &mut Self)')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -451,6 +454,18 @@ def text_controls(root=ROOT):
              '    let mut i = from;\n    while i < to {')
         return PINS, STATEMENTS
     refused('projected-fix-body-changed', fix_changed)
+
+    def bulk_start_changed(work):
+        edit(work / 'src/collections/btree_map/bulk.rs', '        let mut leaf = None;\n        for pair in source {',
+             '        let mut leaf = result.root;\n        for pair in source {')
+        return PINS, STATEMENTS
+    refused('projected-bulk-start-changed', bulk_start_changed)
+
+    def append_start_changed(work):
+        edit(work / 'src/collections/btree_map/bulk.rs', '        let mut leaf = None;\n        struct Repair',
+             '        let mut leaf = self.root;\n        struct Repair')
+        return PINS, STATEMENTS
+    refused('projected-append-start-changed', append_start_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -597,6 +612,8 @@ KANI_CONTROLS = [
 # Part B and C defects: a weakened statement or model in a copy; Verus must
 # report at least one error (not a syntax or type error).
 VERUS_CONTROLS = [
+    ('first-push-into-a-full-leaf', MODEL, "    ensures packed(m_insert(Tree { count: 0, kids: Seq::empty() }, 0, None), 0),",
+     "    ensures packed(m_insert(Tree { count: 11, kids: Seq::empty() }, 0, None), 0),"),
     ('clone-links-the-next-child', MODEL,
      "    if k == 0 { t } else { m_link(links(t, s, (k - 1) as nat), (k - 1) as nat, m_clone(s.kids[k - 1])) }",
      "    if k == 0 { t } else { m_link(links(t, s, (k - 1) as nat), (k - 1) as nat, m_clone(s.kids[k as int])) }"),

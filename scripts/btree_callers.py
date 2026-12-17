@@ -209,6 +209,53 @@ BODIES={
   'letstate=self.range_state::<K,R>(range)?;Ok(ExtractIf{map:self,state,predicate,marker:PhantomData,})',
  ('operations.rs', '', 'pub fn try_retain<'):
   'letstate=State{front:self.first_cursor(),back:self.last_cursor(),remaining:self.len,};letmutiter=ExtractIf{map:self,state,predicate:|k:&K,v:&mutV|predicate(k,v).map(|keep|!keep),marker:PhantomData,};whileletSome(pair)=iter.try_next()?{drop(pair);}Ok(())',
+ # Iterator checkpoint, parts 2 and 3: the borrowed and owning iterator states.
+ ('iter.rs', 'impl<K, V> BorrowState<K, V> {', 'unsafe fn edge('):
+  'unsafe{whileheight>0{node=node::child(node,ifback{node::len(node)}else{0});height=sub(height,1);}BorrowEdge::new(node,ifback{node::len(node)}else{0},0)}',
+ ('iter.rs', 'impl<K, V> BorrowState<K, V> {', 'fn empty('):
+  'Self{front:BorrowEdge::new(Link::dangling(),0,0),back:BorrowEdge::new(Link::dangling(),0,0),remaining:Checked::new(0),}',
+ ('iter.rs', 'impl<K, V> BorrowState<K, V> {', 'fn new<P: AllocationPolicy>('):
+  'letSome(root)=map.rootelse{returnSelf::empty();};unsafe{Self{front:Self::edge(root,map.height.get(),false),back:Self::edge(root,map.height.get(),true),remaining:Checked::new(map.len()),}}',
+ ('iter.rs', 'impl<K, V> BorrowState<K, V> {', 'pub(super) fn remaining('):
+  'Self{front:state.front.map(BorrowEdge::from_cursor).unwrap_or_else(||BorrowEdge::new(Link::dangling(),0,0)),back:state.back.map(|mutc|{ifc.height()==0{c.set_index(add(c.index(),1));}BorrowEdge::from_cursor(c)}).unwrap_or_else(||BorrowEdge::new(Link::dangling(),0,0)),remaining:state.remaining,}',
+ ('iter.rs', 'impl<K, V> BorrowState<K, V> {', 'pub(super) unsafe fn interval('):
+  'letmutresult=Self::remaining(state);unsafe{ifresult.front.height()>0{letc=result.front;result.front=Self::edge(node::child(c.node,c.index()),sub(c.height(),1),true);}ifresult.back.height()>0{letc=result.back;result.back=Self::edge(node::child(c.node,add(c.index(),1)),sub(c.height(),1),false,);}}result',
+ ('iter.rs', 'impl<K, V> BorrowState<K, V> {', 'unsafe fn take<const EXACT: bool>('):
+  'letremaining=self.remaining.get();ifremaining==0{returnNone;}if!EXACT&&self.front==self.back{self.remaining=Checked::new(0);returnNone;}letmutc=ifback{self.back}else{self.front};letlast=EXACT&&remaining==1;unsafe{letnext;ifc.height()>0{next=iflast{c}else{Self::edge(node::child(c.node,ifback{c.index()}else{add(c.index(),1)}),sub(c.height(),1),back,)};}elseif(back&&c.index()>0)||(!back&&c.index()<node::len(c.node)){let(i,edge)=super::geometry::leaf_edge(c.index(),node::len(c.node),back);next=BorrowEdge::new(c.node,edge,0);c.set_index(i);}else{core::hint::cold_path();letmutn=c.node;letmuth=0;loop{let(parent,i)=node::parent(n)?;h=add(h,1);if(back&&i>0)||(!back&&i<node::len(parent)){letat=ifback{sub(i,1)}else{i};c=BorrowEdge::new(parent,at,h);next=iflast{c}else{Self::edge(node::child(parent,ifback{at}else{add(at,1)}),sub(h,1),back,)};break;}n=parent;}}ifEXACT{self.remaining=Checked::new(sub(remaining,1));}ifback{self.back=next;}else{self.front=next;}}Some(c)',
+ ('iter.rs', 'impl<K, V> Clone for BorrowState<K, V> {', 'fn clone('):
+  'Self{front:self.front,back:self.back,remaining:self.remaining,}',
+ ('iter.rs', 'pub(super) struct State<K, V> {', 'pub(super) fn new<P: AllocationPolicy>('):
+  'Self{front:map.first_cursor(),back:map.last_cursor(),remaining:Checked::new(map.len()),}',
+ ('iter.rs', 'pub(super) struct State<K, V> {', 'pub(super) fn empty('):
+  'Self{front:None,back:None,remaining:Checked::new(0),}',
+ ('iter.rs', 'impl<K, V> Clone for State<K, V> {', 'fn clone('):
+  'Self{front:self.front,back:self.back,remaining:self.remaining,}',
+ ('iter.rs', '', 'pub(super) unsafe fn advance_owned('):
+  'unsafe{self.remaining=Checked::new(sub(self.remaining.get(),1));ifself.remaining.get()==0{letmutn=c.node;letmuth=c.height();loop{letparent=node::parent(n);retire(n,h);matchparent{Some((p,_))=>{n=p;h=add(h,1);}None=>break,}}self.front=None;self.back=None;return;}letnext=ifc.height()>0{ifback{Cursor::last(node::child(c.node,c.index()),sub(c.height(),1))}else{Cursor::first(node::child(c.node,add(c.index(),1)),sub(c.height(),1))}}elseifback&&c.index()>0{Some(Cursor::new(c.node,sub(c.index(),1),0))}elseif!back&&add(c.index(),1)<node::len(c.node){Some(Cursor::new(c.node,add(c.index(),1),0))}else{letmutn=c.node;letmuth=0;loop{letparent=node::parent(n);retire(n,h);letSome((p,i))=parentelse{breakNone};h=add(h,1);ifback&&i>0{breakSome(Cursor::new(p,sub(i,1),h));}if!back&&i<node::len(p){breakSome(Cursor::new(p,i,h));}n=p;}};ifback{self.back=next;}else{self.front=next;}}',
+ ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIterator for BTreeMap<K, V, P> {', 'fn into_iter('):
+  'letstate=State::new(&self);letroot=self.root.take();self.len=Checked::new(0);ifstate.remaining.get()==0&&letSome(root)=root{unsafe{node::free(root,0,&self.policy)};}letowner=core::mem::ManuallyDrop::new(self);IntoIter{state,policy:unsafe{core::ptr::read(&owner.policy)},}',
+ ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub fn as_iter('):
+  'Iter{state:BorrowState::remaining(self.state.clone()),marker:PhantomData,}',
+ ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'fn take(&mut self, back: bool)'):
+  'letaccounting=self.policy.budget();Self::take_state(&mutself.state,back,|n,h|{unsafe{crate::storage::deallocate(n.cast(),node::layout::<K,V>(h),accounting,#[cfg(verus_keep_ghost)]&mutvstd::prelude::Tracked::assume_new(),#[cfg(verus_keep_ghost)]vstd::prelude::Tracked::assume_new(),)};})',
+ ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'fn take_state('):
+  'ifstate.remaining.get()==0{returnNone;}letc=ifback{state.back?}else{state.front?};unsafe{letpair=(node::key(c.node,c.index()).read(),node::val(c.node,c.index()).read(),);state.advance_owned(c,back,retire);Some(pair)}',
+ ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'fn drop_next('):
+  'ifself.state.remaining.get()==0{returnfalse;}letSome(mutc)=self.state.frontelse{returnfalse;};letpolicy=&self.policy;if!core::mem::needs_drop::<K>()&&!core::mem::needs_drop::<V>(){unsafe{ifc.height()==0{letskip=super::geometry::drop_skip(c.index(),node::len(c.node),self.state.remaining.get(),);c.set_index(add(c.index(),skip));self.state.front=Some(c);self.state.remaining=Checked::new(sub(self.state.remaining.get(),skip));}self.state.advance_owned(c,false,|n,h|node::free(n,h,policy));}}else{letmutdeferred=node::Spares::new(policy);unsafe{self.state.advance_owned(c,false,|n,h|deferred.recycle(n,h));node::drop_pair(c.node,c.index());}}true',
+ ('iter.rs', "impl<'a, K, V> Iter<'a, K, V> {", 'pub(super) fn new<'):
+  'Self{state:BorrowState::new(map),marker:PhantomData,}',
+ ('iter.rs', "impl<'a, K, V> IterMut<'a, K, V> {", 'pub(super) fn new<'):
+  'Self{state:BorrowState::new(map),marker:PhantomData,}',
+ ('bulk.rs', "impl<'a, K, V> PlanningStream<'a, K, V> {", 'fn new<'):
+  'Self{state:iter::State::new(map),marker:PhantomData,}',
+ ('bulk.rs', "impl<'a, K, V> PlanningStream<'a, K, V> {", 'fn next(&mut self'):
+  'ifself.state.remaining.get()==0{returnNone;}letc=self.state.front?;unsafe{letkey=&*node::key(c.node,c.index());self.state.advance_owned(c,false,|_,h|{retired.record_retired(h);});Some(key)}',
+ ('operations.rs', '', 'pub fn try_range<'):
+  'Ok(Range(Iter{state:unsafe{BorrowState::interval(self.range_state(range)?)},marker:PhantomData,}))',
+ ('operations.rs', '', 'pub fn try_range_mut<'):
+  'Ok(RangeMut(IterMut{state:unsafe{BorrowState::interval(self.range_state(range)?)},marker:PhantomData,}))',
+ ('operations.rs', "core::fmt::Debug\n    for ExtractIf<'_, K, V, P, F, E>\n{", 'fn fmt('):
+  'letfront=self.state.front;letstate=State{front,back:front,remaining:Checked::new(usize::from(front.is_some()&&self.state.remaining.get()>0,)),};letmutpeek=Iter{state:BorrowState::remaining(state),marker:PhantomData,};f.debug_struct("ExtractIf").field("peek",&peek.next()).finish_non_exhaustive()',
 }
 # Maintained caller -> product calls its text must contain.
 CALLERS={

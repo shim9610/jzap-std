@@ -72,6 +72,14 @@ ITER = ('extract_step, extract_start, range_start, remove_at_live, rem_live, rem
         'prev_ok, bounds_ok, linked_inj')
 ITER_LABEL = ('iterator model: tracked and stepped cursors stay pairs of the tree (index, height, address), not the '
               'same pair; distinct addresses from the parent links of the node condition (reviewed projection)')
+RANK = ('own_start, own_front, own_back, own_inv_step, own_skip, own_last, bor_new, bor_from_owned, bor_step, '
+        'bor_inv_step, bor_any_step, bor_interval, bor_empty, enames_unique, climb_front, climb_back, down_rank, '
+        'prank_in, contains, next_ok, prev_ok, range_start, extract_step, linked_inj')
+RANK_LABEL = ('rank model: iterator edges stand at in-order ranks of the tree; the exact remaining count is the '
+              'rank distance, and every node a take or advance reads meets the remaining ranks (as_iter of a '
+              'partially consumed IntoIter included); node addresses and parent links by the reviewed projection '
+              'of the node condition (linked); not covered: drop_pair after advance_owned in the needs_drop branch '
+              'of drop_next, and retiring each node once (btree_forest_branch)')
 ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the projected bodies (beyond root/height/len)'
 
 
@@ -115,10 +123,10 @@ MAP = {
     'btree_actual_remove_leaf': row('candidate', ['remove_leaf'], 'remove_leaf_refines, '
                                     'rem_leaf_is_remove_leaf, ' + REMOVAL + ', ' + REMOVAL_PATHS + ', ' + ITER,
                                     ['remove_at'], labels=[ITER_LABEL]),
-    'btree_actual_leaf_edge': row('needs-model', callers=['BorrowState'],
-                                  model=['borrowed iterator model (leaf-edge frontier)']),
-    'btree_actual_drop_skip': row('needs-model', callers=['IntoIter::drop_next'], map_words=True,
-                                  model=['owning iterator model (remaining > 0 at a leaf edge)']),
+    'btree_actual_leaf_edge': row('candidate', [], RANK, callers=['BorrowState'], map_words=True,
+                                  labels=[RANK_LABEL]),
+    'btree_actual_drop_skip': row('candidate', [], RANK, callers=['IntoIter::drop_next'], map_words=True,
+                                  labels=[RANK_LABEL]),
     # node.rs primitives: every caller must be covered (condition 6)
     **{name: row('needs-callers', callers=['the node kernels and every function that calls the primitive'],
                  projection=['every product caller of the primitive that is not projected (remove_at, '

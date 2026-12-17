@@ -3889,6 +3889,8 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-remove-at-body-changed', 'projected-packed-border-body-changed',
                           'projected-cursor-last-body-changed', 'projected-cursor-next-body-changed',
                           'projected-extract-if-body-changed', 'projected-range-state-body-changed',
+                          'projected-borrow-take-body-changed', 'projected-advance-owned-body-changed',
+                          'projected-borrow-remaining-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 

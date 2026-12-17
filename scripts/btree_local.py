@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: '89892f3ef99dc1a245bf59f0fc05b0ea43e26537b3cdebe9e58a4d96964cf906',
+    MODEL: '3ede063026b65c5c4ecb83f6ccf84c306cc25ab5a59ceb587a94535a3eea34b0',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -201,6 +201,15 @@ REPAIR = "impl<K, V, P: AllocationPolicy> Drop for Repair<'_, K, V, P> {"
 CURSOR = 'impl<K, V> Cursor<K, V> {'
 STATE = 'pub(super) struct State<K, V> {'
 EXTRACT = 'TryIterator\n    for ExtractIf<'
+BORROW = 'impl<K, V> BorrowState<K, V> {'
+BCLONE = 'impl<K, V> Clone for BorrowState<K, V> {'
+SCLONE = 'impl<K, V> Clone for State<K, V> {'
+INTO = 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {'
+INTOIT = 'impl<K, V, P: AllocationPolicy> IntoIterator for BTreeMap<K, V, P> {'
+ITER = "impl<'a, K, V> Iter<'a, K, V> {"
+ITERMUT = "impl<'a, K, V> IterMut<'a, K, V> {"
+PLAN = "impl<'a, K, V> PlanningStream<'a, K, V> {"
+DEBUG = "core::fmt::Debug\n    for ExtractIf<'_, K, V, P, F, E>\n{"
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
              ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
@@ -232,7 +241,22 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('iter.rs', STATE, 'unsafe fn take('), ('operations.rs', EXTRACT, 'fn try_next('),
              ('operations.rs', '', 'fn lower<'), ('operations.rs', '', 'fn upper<'),
              ('operations.rs', '', 'fn range_state<'), ('operations.rs', '', 'pub fn try_extract_if<'),
-             ('operations.rs', '', 'pub fn try_retain<')]
+             ('operations.rs', '', 'pub fn try_retain<'),
+             # Iterator checkpoint, parts 2 and 3: every function that writes or converts a
+             # BorrowState or an owning State, and the take steps.
+             ('iter.rs', BORROW, 'unsafe fn edge('), ('iter.rs', BORROW, 'fn empty('),
+             ('iter.rs', BORROW, 'fn new<P: AllocationPolicy>('), ('iter.rs', BORROW, 'pub(super) fn remaining('),
+             ('iter.rs', BORROW, 'pub(super) unsafe fn interval('),
+             ('iter.rs', BORROW, 'unsafe fn take<const EXACT: bool>('), ('iter.rs', BCLONE, 'fn clone('),
+             ('iter.rs', STATE, 'pub(super) fn new<P: AllocationPolicy>('),
+             ('iter.rs', STATE, 'pub(super) fn empty('), ('iter.rs', SCLONE, 'fn clone('),
+             ('iter.rs', '', 'pub(super) unsafe fn advance_owned('), ('iter.rs', INTOIT, 'fn into_iter('),
+             ('iter.rs', INTO, 'pub fn as_iter('), ('iter.rs', INTO, 'fn take(&mut self, back: bool)'),
+             ('iter.rs', INTO, 'fn take_state('), ('iter.rs', INTO, 'fn drop_next('),
+             ('iter.rs', ITER, 'pub(super) fn new<'), ('iter.rs', ITERMUT, 'pub(super) fn new<'),
+             ('bulk.rs', PLAN, 'fn new<'), ('bulk.rs', PLAN, 'fn next(&mut self'),
+             ('operations.rs', '', 'pub fn try_range<'), ('operations.rs', '', 'pub fn try_range_mut<'),
+             ('operations.rs', DEBUG, 'fn fmt(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -247,14 +271,18 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             # Iterator model (part E).
             'next_ok', 'prev_ok', 'ends_ok', 'merge_live', 'steal_left_live', 'steal_right_live', 'rem_paths',
             'rem_live', 'names_pair_ok', 'remove_at_live', 'extract_step', 'extract_start', 'pair_node',
-            'edge_node', 'bounds_ok', 'range_start', 'linked_inj']
+            'edge_node', 'bounds_ok', 'range_start', 'linked_inj',
+            # Rank model (part F): the borrowed and the owning iterator states.
+            'prank_in', 'contains', 'climb_front', 'climb_back', 'down_rank', 'own_front', 'own_back', 'own_start',
+            'own_skip', 'own_last', 'own_inv_step', 'bor_new', 'bor_from_owned', 'bor_step', 'bor_inv_step',
+            'bor_any_step', 'bor_interval', 'bor_empty', 'enames_unique']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 213
+MINIMUM_VERIFIED = 249
 
 
 def strip(text):
@@ -528,6 +556,24 @@ def text_controls(root=ROOT):
              '            Bound::Excluded(k) => self.lower(k, true),')
         return PINS, STATEMENTS
     refused('projected-range-state-body-changed', range_state_changed)
+
+    def borrow_take_changed(work):
+        edit(work / 'src/collections/btree_map/iter.rs', '                        node::child(c.node, if back { c.index() } else { add(c.index(), 1) }),',
+             '                        node::child(c.node, c.index()),')
+        return PINS, STATEMENTS
+    refused('projected-borrow-take-body-changed', borrow_take_changed)
+
+    def advance_owned_changed(work):
+        edit(work / 'src/collections/btree_map/iter.rs', '            } else if !back && add(c.index(), 1) < node::len(c.node) {',
+             '            } else if !back && c.index() < node::len(c.node) {')
+        return PINS, STATEMENTS
+    refused('projected-advance-owned-body-changed', advance_owned_changed)
+
+    def as_iter_back_changed(work):
+        edit(work / 'src/collections/btree_map/iter.rs', '                    if c.height() == 0 {\n                        c.set_index(add(c.index(), 1));',
+             '                    if c.height() > 0 {\n                        c.set_index(add(c.index(), 1));')
+        return PINS, STATEMENTS
+    refused('projected-borrow-remaining-body-changed', as_iter_back_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -696,6 +742,25 @@ VERUS_CONTROLS = [
     ('take-keeps-the-taken-front', MODEL,
      "            else { Ends { front: cur_next(t, h, ids, c), back: st.back } },",
      "            else { Ends { front: Some(c), back: st.back } },"),
+    # Rank model (part F): each defect moves an iterator edge off the remaining ranks.
+    ('borrowed-front-descends-into-the-taken-child', MODEL,
+     "        Some(((q, i), if last { (q, i) } else { bedge(t, h, q.push(if back { i } else { i + 1 }), back) }))",
+     "        Some(((q, i), if last { (q, i) } else { bedge(t, h, q.push(i), back) }))"),
+    ('leaf-edge-front-does-not-advance', MODEL,
+     "        Some(((q, i), (q, i + 1)))",
+     "        Some(((q, i), (q, i)))"),
+    ('drop-skip-one-past-the-remaining', MODEL,
+     "            at(t, qf).count - i - 1 } else { prank(t, h, qb, j) - prank(t, h, qf, i) },",
+     "            at(t, qf).count - i - 1 } else { prank(t, h, qb, j) - prank(t, h, qf, i) + 1 },"),
+    ('as-iter-back-edge-before-the-pair', MODEL,
+     "        let bj: nat = if qb.len() == h { j + 1 } else { j };",
+     "        let bj: nat = if qb.len() == h { j } else { j };"),
+    ('back-edge-at-the-leaf-start', MODEL,
+     "    (d, if back { at(t, d).count } else { 0 })",
+     "    (d, if back { 0 } else { 0 })"),
+    ('owned-count-one-past-the-back', MODEL,
+     "            && prank(t, h, qf, i) + rem == prank(t, h, qb, j) + 1)",
+     "            && prank(t, h, qf, i) + rem == prank(t, h, qb, j) + 2)"),
     ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
     ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
      "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),

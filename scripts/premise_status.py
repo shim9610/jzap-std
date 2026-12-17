@@ -1606,17 +1606,31 @@ _TRUSTED_ROWS = {name: dict(status=TRUSTED, basis=TRUSTED, item=item, evidence=T
                  for name, item in TRUST_BOUNDARY.items()}
 _tables = (ESTABLISHED, STATED, _INSTANTIATED_ROWS, _TRUSTED_ROWS, _LOCAL_ROWS, PINNED_DROP_CONTRACTS)
 assert sum(map(len, _tables)) == len(set().union(*_tables)), 'a contract has two premise statuses'
-PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS, **PINNED_DROP_CONTRACTS}
+_CHAIN_ROWS = {'pinned_index_chain': dict(status='no-premise@pinned-chain', basis='no-premise@pinned-chain',
+                                         evidence='scripts/pinned_chain.py (owner decision of 2026-12-17): the bound i < N from '
+                                                  'the directly verified init::driver::run, through the pinned bodies of '
+                                                  'prefix::initialize (from 0), initialize_one and try_init_array / array_from_fn; '
+                                                  'a text pin, not a solver proof')}
+assert not set(_CHAIN_ROWS) & set().union(*_tables), 'a contract has two premise statuses'
+PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS, **PINNED_DROP_CONTRACTS, **_CHAIN_ROWS}
 
 PROVED = 'solver-and-source-connected'
+# Owner decision of 2026-12-17 (scripts/pinned_chain.py): a requires-free contract tied to its four
+# rows by a chain of pinned product bodies. The connection is a text pin, not a solver proof, so the
+# rows are reported under this name, apart from solver-proved rows. A row has it only while the chain
+# is checked on this source (PINNED_CHAIN_CHECKED, added by the certificate after
+# pinned_chain.check passes) and the driver's direct target is verified.
+PINNED_CHAIN = 'no-premise@pinned-chain'
+PINNED_CHAIN_CHECKED = 'pinned-chain:checked'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, HASH_FOLLOWUP, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, HASH_FOLLOWUP,
+                STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
 NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
-               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT)
+               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN)
 # The follow-up bases (owner decision d2be10c): reported under their own names and
 # counts in a separate group; their rows block completion.
 FOLLOW_UP = (HASH_FOLLOWUP,)
@@ -1647,6 +1661,12 @@ def disposition(contract, verified, closure=None, site=None):
     if contract not in verified:
         return UNPROVED
     status = premise(contract)['status']
+    if status == PINNED_CHAIN:
+        import pinned_chain
+        # Refuses a row outside the four; stated until the chain is checked and the driver verified.
+        on_chain = site is not None and pinned_chain.row(contract, site)
+        return PINNED_CHAIN if on_chain and PINNED_CHAIN_CHECKED in verified and pinned_chain.TARGET in verified \
+            else STATED_NOT_PROVED
     basis = row_basis(contract, site, verified)
     if basis == 'direct-source':
         return PROVED

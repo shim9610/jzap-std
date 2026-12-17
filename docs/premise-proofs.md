@@ -15523,3 +15523,75 @@ Conditions:
 - The 900-hour campaign is not run.
 - Work in checkpoints of one function group at a time. Rows are not counted
   until the coordinator reruns the checks of a checkpoint.
+
+### Group A: the four `get_unchecked` rows on the pinned chain (2026-12-17)
+
+Applies "Owner decision: the four `get_unchecked` rows take a pinned chain
+(2026-12-17)" (`ebfc918`) to `clone.rs:255`, `:261`, `:273`, `:283`. No
+product file changed (`git diff ebfc918 -- src` is empty).
+
+**Contract.** `pinned_index_chain(n)` (`tools/memory-proof/raw-owner.verus.rs`)
+has no `requires`. It runs the product `init::driver::run` from 0 to `n` and
+proves `index < n` for the step (`unchecked_index_precondition`). The four
+rows, the blocks `unsafe { self.get_unchecked(i) }` of the `[T; N]` clones
+(`try_clone`, `try_clone_into`, `try_clone_in`, `try_clone_into_in`), are
+bound to it; they were `prefix_storage_connection`.
+
+**Chain** (`scripts/pinned_chain.py`). Nine bodies are pinned by sha256 of the
+comment-stripped, compacted item, each with its links named:
+
+| Link | Body | Named link text |
+| --- | --- | --- |
+| the bound | `init::driver::run` (direct target `init-prefix`) | the loop `while state.get() < end`, `step(index)`, the increment |
+| the start and the length | `prefix::initialize` | `Prefix { ptr, state: Checked::new(0) }`; `run(&mut prefix.state, length, \|index\| .. initialize_one(ptr, index, ..))` |
+| the index unchanged | `initialize_one` | `initialize(index, &mut slot)` |
+| the length `N` | `InitSlot::try_init_array`, `clone::array_from_fn` | `prefix::initialize(.., N, ..)`; `f(index)` |
+| the rows | the four clone functions, each inside its `[T; N]` impl block | `self.get_unchecked(i)` in the closure |
+
+That `N` of `try_init_array` and `array_from_fn` is the `N` of `self: &[T; N]`
+follows from the types (`InitSlot<'_, Self>`, `Result<Self, Error>`), a
+compiler fact.
+
+**Report.** The rows are `no-premise@pinned-chain`
+(`premise_status.PINNED_CHAIN`): the connection is a text pin, not a solver
+proof, so the name is apart from `solver-and-source-connected`. A row has it
+only while `pinned_chain.check` passed on the source
+(`pinned-chain:checked`, added by `source_certificate.py`), the target
+`direct:init-prefix` is verified and the contract is verified; otherwise it
+is stated. `pinned_chain.row` refuses the contract on any other row. The
+basis is listed with the named bases (not blocking completion); the decision
+did not state its completion effect, and `FOLLOW_UP` is the one-line
+alternative if it should block.
+
+**Controls** (`PinnedChainTests`, each refused): a changed body on every link
+(the driver, both prefix functions, `try_init_array`, `array_from_fn`, a
+clone function); an index modified between the driver and the row (in the
+driver's step call, in `initialize`, in `initialize_one`, in
+`array_from_fn`, at the row in two clone functions); a start other than 0 or
+a length other than `length`/`N` (in `initialize`, `try_init_array`,
+`array_from_fn`), and the model with a `requires` or a start of 1; the form
+applied to another row (another function, impl, file or block) or through
+another contract.
+
+**Run** (this session; the coordinator reruns before counting):
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass, 67 results, the owner composition 632 verified and 0 errors (with `pinned_index_chain`), 66 mutation controls detected, `source_closure_complete`, no reused prerequisite; bindings 481 (91, 10, 132, 180), unchanged | 23 min 26 s |
+| `python3 scripts/test_verify.py` | 144 tests OK (5 in `PinnedChainTests`) | 6 min 13 s |
+| `python3 scripts/check_unsafe_inventory.py` | pass | under 1 min |
+| `bash scripts/verify.sh --check docs --check format` | PASS | under 1 min |
+
+A first owner-protocol run failed on a mutation-control anchor
+(`prefix_driver_one_past`): the new model repeated the line that control
+replaces. The model's local was renamed and the run repeated. The rest of
+that first sequence kept running and overlapped the second owner-protocol run
+for about 5 minutes; its results are not counted, and the test suite was run
+again alone afterwards (the row above).
+
+On the bindings of that run, the four rows are `no-premise@pinned-chain`
+when the two facts the certificate adds are present (`pinned-chain:checked`
+after `pinned_chain.check` passes, and `direct:init-prefix`, which was not
+rerun here). Not run: `scripts/source_certificate.py`, the direct Verus
+target `init-prefix` (no source change), Kani, `cargo test` and clippy (no
+Rust file changed), Miri.

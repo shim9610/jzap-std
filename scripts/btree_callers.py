@@ -202,6 +202,13 @@ BODIES={
   'unsafe{whileheight>0{node=node::child(node,node::len(node));height=sub(height,1);}letn=node::len(node);ifn==0{None}else{Some(Self::new(node,sub(n,1),0))}}',
  ('bulk.rs', "impl<K, V, P: AllocationPolicy> Drop for Repair<'_, K, V, P> {", 'fn drop(&mut self)'):
   'unsafe{self.0.fix_packed_border()};',
+ # Iterator checkpoint: the start states of ExtractIf.
+ ('operations.rs', '', 'fn range_state<'):
+  'let(start,end)=(range.start_bound(),range.end_bound());iflet(Bound::Included(a)|Bound::Excluded(a),Bound::Included(b)|Bound::Excluded(b))=(start,end){letorder=a.cmp(b);iforder==Ordering::Greater||(order==Ordering::Equal&&matches!((start,end),(Bound::Excluded(_),Bound::Excluded(_)))){returnErr(Error::Bounds);}}letfront=matchstart{Bound::Unbounded=>self.first_cursor(),Bound::Included(k)=>self.lower(k,true),Bound::Excluded(k)=>self.lower(k,false),};letback=matchend{Bound::Unbounded=>self.last_cursor(),Bound::Included(k)=>self.upper(k,true),Bound::Excluded(k)=>self.upper(k,false),};match(front,back){(Some(a),Some(b))ifmatches!(start,Bound::Unbounded)||matches!(end,Bound::Unbounded)||ordered(a,b)=>{Ok(State{front,back,remaining:self.len,})}_=>Ok(State::empty()),}',
+ ('operations.rs', '', 'pub fn try_extract_if<'):
+  'letstate=self.range_state::<K,R>(range)?;Ok(ExtractIf{map:self,state,predicate,marker:PhantomData,})',
+ ('operations.rs', '', 'pub fn try_retain<'):
+  'letstate=State{front:self.first_cursor(),back:self.last_cursor(),remaining:self.len,};letmutiter=ExtractIf{map:self,state,predicate:|k:&K,v:&mutV|predicate(k,v).map(|keep|!keep),marker:PhantomData,};whileletSome(pair)=iter.try_next()?{drop(pair);}Ok(())',
 }
 # Maintained caller -> product calls its text must contain.
 CALLERS={

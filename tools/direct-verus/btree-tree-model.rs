@@ -2405,3 +2405,1670 @@ pub proof fn removal_valid(t: Tree, h: nat, p: Seq<nat>)
 }
 
 }
+
+// Part E lives in its own module, so that the queries of parts A to D keep
+// their context.
+pub mod iter_model {
+use vstd::prelude::*;
+use super::*;
+verus! {
+
+// Part E: the iterator model (owner decision of 2026-12-17, item (c)). The
+// product keeps a cursor as a node address, a pair index and a height, and
+// walks parent links. The model names a node of a `Tree` by its path of edges
+// from the root and gives each node its address through `ids`, a function from
+// paths to addresses. `names` says that an address cursor points at the node
+// of a path; `inj` says that distinct nodes have distinct addresses. That the
+// product's child and parent links are the edges of the model tree is the
+// reviewed projection of the node condition (`linked`, item 7).
+pub struct Cur { pub id: int, pub idx: nat, pub ht: nat }
+
+pub open spec fn npath(t: Tree, h: nat, q: Seq<nat>) -> bool
+    decreases q.len(),
+{
+    q.len() == 0 || (h > 0 && q[0] < t.kids.len()
+        && npath(t.kids[q[0] as int], (h - 1) as nat, q.subrange(1, q.len() as int)))
+}
+
+pub open spec fn at(t: Tree, q: Seq<nat>) -> Tree
+    decreases q.len(),
+{
+    if q.len() == 0 { t } else { at(t.kids[q[0] as int], q.subrange(1, q.len() as int)) }
+}
+
+pub open spec fn names(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>) -> bool {
+    npath(t, h, q) && ids(q) == c.id && c.ht + q.len() == h && c.idx < at(t, q).count
+}
+
+pub open spec fn live(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> bool {
+    exists|q: Seq<nat>| #[trigger] names(t, h, ids, c, q)
+}
+
+pub open spec fn inj(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int) -> bool {
+    forall|a: Seq<nat>, b: Seq<nat>| #![trigger ids(a), ids(b)]
+        npath(t, h, a) && npath(t, h, b) && ids(a) == ids(b) ==> a == b
+}
+
+proof fn step(t: Tree, h: nat, e: nat, r: Seq<nat>)
+    ensures
+        npath(t, h, seq![e] + r) == (h > 0 && e < t.kids.len() && npath(t.kids[e as int], (h - 1) as nat, r)),
+        at(t, seq![e] + r) == at(t.kids[e as int], r),
+{
+    let q = seq![e] + r;
+    assert(q.subrange(1, q.len() as int) =~= r);
+}
+
+proof fn push_step(t: Tree, h: nat, q: Seq<nat>, k: nat)
+    ensures
+        npath(t, h, q.push(k)) == (npath(t, h, q) && q.len() < h && k < at(t, q).kids.len()),
+        at(t, q.push(k)) == at(t, q).kids[k as int],
+    decreases q.len(),
+{
+    if q.len() == 0 {
+        assert(q.push(k) =~= seq![k] + Seq::<nat>::empty());
+        step(t, h, k, Seq::empty());
+    } else {
+        let r = q.subrange(1, q.len() as int);
+        assert(q.push(k) =~= seq![q[0]] + r.push(k));
+        assert(q =~= seq![q[0]] + r);
+        step(t, h, q[0], r.push(k));
+        step(t, h, q[0], r);
+        push_step(t.kids[q[0] as int], (h - 1) as nat, r, k);
+    }
+}
+
+proof fn concat_step(t: Tree, h: nat, q: Seq<nat>, r: Seq<nat>)
+    requires npath(t, h, q),
+    ensures
+        q.len() <= h,
+        npath(t, h, q + r) == npath(at(t, q), (h - q.len()) as nat, r),
+        at(t, q + r) == at(at(t, q), r),
+    decreases q.len(),
+{
+    if q.len() > 0 {
+        let s = q.subrange(1, q.len() as int);
+        assert(q =~= seq![q[0]] + s);
+        assert(q + r =~= seq![q[0]] + (s + r));
+        step(t, h, q[0], s);
+        step(t, h, q[0], s + r);
+        concat_step(t.kids[q[0] as int], (h - 1) as nat, s, r);
+    }
+}
+
+proof fn at_loose(t: Tree, h: nat, q: Seq<nat>)
+    requires loose(t, h), npath(t, h, q),
+    ensures q.len() <= h, loose(at(t, q), (h - q.len()) as nat),
+    decreases q.len(),
+{
+    if q.len() > 0 {
+        let s = q.subrange(1, q.len() as int);
+        assert(q =~= seq![q[0]] + s);
+        step(t, h, q[0], s);
+        at_loose(t.kids[q[0] as int], (h - 1) as nat, s);
+    }
+}
+
+proof fn prefix_step(t: Tree, h: nat, q: Seq<nat>)
+    requires npath(t, h, q), q.len() > 0,
+    ensures
+        npath(t, h, q.subrange(0, q.len() - 1)),
+        q[q.len() - 1] < at(t, q.subrange(0, q.len() - 1)).kids.len(),
+        at(t, q) == at(t, q.subrange(0, q.len() - 1)).kids[q[q.len() - 1] as int],
+{
+    let p = q.subrange(0, q.len() - 1);
+    assert(q =~= p.push(q[q.len() - 1]));
+    push_step(t, h, p, q[q.len() - 1]);
+}
+
+/// The edges `Cursor::first` (`last == false`) or `Cursor::last` follow from
+/// a node of height `g` down to a leaf.
+pub open spec fn down(t: Tree, g: nat, last: bool) -> Seq<nat>
+    decreases g,
+{
+    if g == 0 { seq![] } else {
+        let e: nat = if last { t.count } else { 0 };
+        seq![e] + down(t.kids[e as int], (g - 1) as nat, last)
+    }
+}
+
+proof fn down_ok(t: Tree, g: nat, last: bool)
+    requires loose(t, g),
+    ensures npath(t, g, down(t, g, last)), down(t, g, last).len() == g,
+    decreases g,
+{
+    if g > 0 {
+        let e: nat = if last { t.count } else { 0 };
+        down_ok(t.kids[e as int], (g - 1) as nat, last);
+        step(t, g, e, down(t.kids[e as int], (g - 1) as nat, last));
+    }
+}
+
+/// The parent walk of `Cursor::next` (`back == false`) and `Cursor::prev`.
+pub open spec fn climb(t: Tree, q: Seq<nat>, back: bool) -> Option<(Seq<nat>, nat)>
+    decreases q.len(),
+{
+    if q.len() == 0 { None } else {
+        let p = q.subrange(0, q.len() - 1);
+        let i = q[q.len() - 1];
+        if back { if i > 0 { Some((p, (i - 1) as nat)) } else { climb(t, p, back) } }
+        else if i < at(t, p).count { Some((p, i)) } else { climb(t, p, back) }
+    }
+}
+
+proof fn climb_ok(t: Tree, h: nat, q: Seq<nat>, back: bool)
+    requires loose(t, h), npath(t, h, q),
+    ensures match climb(t, q, back) {
+        Some((p, i)) => npath(t, h, p) && i < at(t, p).count && p.len() < q.len(),
+        None => true,
+    },
+    decreases q.len(),
+{
+    if q.len() > 0 {
+        let p = q.subrange(0, q.len() - 1);
+        prefix_step(t, h, q);
+        at_loose(t, h, q);
+        at_loose(t, h, p);
+        climb_ok(t, h, p, back);
+    }
+}
+
+/// `Cursor::next` of the cursor at pair `idx` of the node at `q`: the first
+/// pair of the subtree right of an internal pair, else the next pair of the
+/// leaf, else the first ancestor pair above a last edge.
+pub open spec fn m_next(t: Tree, h: nat, q: Seq<nat>, idx: nat) -> Option<(Seq<nat>, nat)> {
+    let g = (h - q.len()) as nat;
+    if g > 0 {
+        let cq = q.push(idx + 1);
+        let leaf = cq + down(at(t, cq), (g - 1) as nat, false);
+        if at(t, leaf).count == 0 { None } else { Some((leaf, 0nat)) }
+    } else if idx + 1 < at(t, q).count {
+        Some((q, idx + 1))
+    } else {
+        climb(t, q, false)
+    }
+}
+
+/// A next cursor is a pair of the tree and differs from the cursor it came
+/// from: a lower height, a higher height or the next index of the same node.
+pub proof fn next_ok(t: Tree, h: nat, q: Seq<nat>, idx: nat)
+    requires loose(t, h), npath(t, h, q), idx < at(t, q).count,
+    ensures match m_next(t, h, q, idx) {
+        Some((q2, j)) => npath(t, h, q2) && j < at(t, q2).count
+            && (q2.len() != q.len() || (q2 == q && j != idx)),
+        None => true,
+    },
+{
+    at_loose(t, h, q);
+    let g = (h - q.len()) as nat;
+    if g > 0 {
+        let cq = q.push(idx + 1);
+        push_step(t, h, q, idx + 1);
+        at_loose(t, h, cq);
+        down_ok(at(t, cq), (g - 1) as nat, false);
+        concat_step(t, h, cq, down(at(t, cq), (g - 1) as nat, false));
+    } else if idx + 1 >= at(t, q).count {
+        climb_ok(t, h, q, false);
+    }
+}
+
+/// `Cursor::first` and `Cursor::last` of the root (`first_cursor`,
+/// `last_cursor`): a pair of the tree when the leaf has one.
+pub proof fn ends_ok(t: Tree, h: nat, last: bool)
+    requires loose(t, h),
+    ensures npath(t, h, down(t, h, last)), down(t, h, last).len() == h,
+{
+    down_ok(t, h, last);
+}
+
+
+// A node operation in the model gives the new tree, the map `back` from each
+// new path to the old path of the same node, and the cursor update that the
+// pinned product body (`remove_at`) applies. Addresses do not change:
+// `after(ids, back)` gives each new path the address of its old node.
+pub open spec fn after(ids: spec_fn(Seq<nat>) -> int, back: spec_fn(Seq<nat>) -> Seq<nat>) -> spec_fn(Seq<nat>) -> int {
+    |x: Seq<nat>| ids(back(x))
+}
+
+pub open spec fn maps(t2: Tree, t: Tree, h: nat, back: spec_fn(Seq<nat>) -> Seq<nat>) -> bool {
+    forall|x: Seq<nat>| #[trigger] npath(t2, h, x) ==> npath(t, h, back(x))
+}
+
+pub open spec fn one_one(t2: Tree, h: nat, back: spec_fn(Seq<nat>) -> Seq<nat>) -> bool {
+    forall|x: Seq<nat>, y: Seq<nat>| #![trigger back(x), back(y)]
+        npath(t2, h, x) && npath(t2, h, y) && back(x) == back(y) ==> x == y
+}
+
+proof fn inj_after(t: Tree, t2: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, back: spec_fn(Seq<nat>) -> Seq<nat>)
+    requires inj(t, h, ids), maps(t2, t, h, back), one_one(t2, h, back),
+    ensures inj(t2, h, after(ids, back)),
+{
+    assert forall|a: Seq<nat>, b: Seq<nat>| npath(t2, h, a) && npath(t2, h, b)
+        && #[trigger] after(ids, back)(a) == #[trigger] after(ids, back)(b) implies a == b by {
+        assert(npath(t, h, back(a)) && npath(t, h, back(b)));
+        assert(ids(back(a)) == ids(back(b)));
+    }
+}
+
+proof fn two(t: Tree, h: nat, a: nat, b: nat, r: Seq<nat>)
+    ensures
+        npath(t, h, seq![a, b] + r) == (h > 1 && a < t.kids.len() && b < t.kids[a as int].kids.len()
+            && npath(t.kids[a as int].kids[b as int], (h - 2) as nat, r)),
+        at(t, seq![a, b] + r) == at(t.kids[a as int].kids[b as int], r),
+{
+    assert(seq![a, b] + r =~= seq![a] + (seq![b] + r));
+    step(t, h, a, seq![b] + r);
+    step(t.kids[a as int], (h - 1) as nat, b, r);
+}
+
+/// A path of length at least one or two, taken apart.
+proof fn split1(q: Seq<nat>)
+    requires q.len() >= 1,
+    ensures q =~= seq![q[0]] + q.subrange(1, q.len() as int),
+{
+}
+
+proof fn split2(q: Seq<nat>)
+    requires q.len() >= 2,
+    ensures q =~= seq![q[0], q[1]] + q.subrange(2, q.len() as int),
+{
+}
+
+// `node::merge(p, s, ..)` with the cursor update of `remove_at`: a cursor in
+// the right child moves behind the separator in the left child, the separator
+// cursor moves to the left child, later parent pairs move down by one.
+pub open spec fn merge_back(p: Tree, s: nat) -> spec_fn(Seq<nat>) -> Seq<nat> {
+    |q: Seq<nat>| if q.len() == 0 || q[0] < s { q }
+        else if q[0] == s {
+            if q.len() >= 2 && q[1] > p.kids[s as int].count {
+                seq![s + 1, (q[1] - p.kids[s as int].count - 1) as nat] + q.subrange(2, q.len() as int)
+            } else { q }
+        } else { seq![(q[0] + 1) as nat] + q.subrange(1, q.len() as int) }
+}
+
+pub open spec fn merge_fwd(p: Tree, s: nat, q: Seq<nat>) -> Seq<nat> {
+    if q.len() == 0 || q[0] <= s { q }
+    else if q[0] == s + 1 {
+        if q.len() >= 2 { seq![s, q[1] + p.kids[s as int].count + 1] + q.subrange(2, q.len() as int) }
+        else { seq![s] }
+    } else { seq![(q[0] - 1) as nat] + q.subrange(1, q.len() as int) }
+}
+
+pub open spec fn merge_trk(p: Tree, h: nat, s: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Cur {
+    let l = p.kids[s as int].count;
+    if c.id == ids(seq![s + 1]) { Cur { id: ids(seq![s]), idx: l + 1 + c.idx, ht: (h - 1) as nat } }
+    else if c.id == ids(Seq::empty()) && c.idx == s { Cur { id: ids(seq![s]), idx: l, ht: (h - 1) as nat } }
+    else if c.id == ids(Seq::empty()) && c.idx > s { Cur { id: c.id, idx: (c.idx - 1) as nat, ht: c.ht } }
+    else { c }
+}
+
+proof fn merge_paths(p: Tree, h: nat, s: nat)
+    requires loose(p, h), h > 0, s < p.count,
+    ensures
+        maps(m_merge(p, s), p, h, merge_back(p, s)),
+        one_one(m_merge(p, s), h, merge_back(p, s)),
+        forall|q: Seq<nat>| npath(p, h, q) && q.len() >= 1 && q != seq![s + 1] ==>
+            npath(m_merge(p, s), h, #[trigger] merge_fwd(p, s, q))
+            && merge_back(p, s)(merge_fwd(p, s, q)) == q
+            && merge_fwd(p, s, q).len() == q.len()
+            && at(p, q).count <= at(m_merge(p, s), merge_fwd(p, s, q)).count,
+{
+    let m = m_merge(p, s);
+    let l = p.kids[s as int];
+    let r = p.kids[s + 1 as int];
+    let mm = m.kids[s as int];
+    let back = merge_back(p, s);
+    assert(mm.count == l.count + r.count + 1 && mm.kids == l.kids + r.kids);
+    assert(m.kids.len() == p.count);
+    assert forall|j: int| 0 <= j < s implies m.kids[j] == p.kids[j] by {}
+    assert forall|j: int| s < j < m.kids.len() implies m.kids[j] == p.kids[j + 1] by {}
+    if h > 1 {
+        assert(loose(l, (h - 1) as nat) && loose(r, (h - 1) as nat));
+        assert(l.kids.len() == l.count + 1 && r.kids.len() == r.count + 1);
+    } else {
+        assert(loose(l, 0) && loose(r, 0));
+        assert(mm.kids.len() == 0);
+    }
+    assert forall|x: Seq<nat>| #[trigger] npath(m, h, x) implies npath(p, h, back(x)) by {
+        if x.len() > 0 {
+            split1(x);
+            let x1 = x.subrange(1, x.len() as int);
+            step(m, h, x[0], x1);
+            if x[0] < s {
+                step(p, h, x[0], x1);
+            } else if x[0] == s {
+                if x.len() >= 2 && x[1] > l.count {
+                    split2(x);
+                    let x2 = x.subrange(2, x.len() as int);
+                    two(m, h, s, x[1], x2);
+                    two(p, h, s + 1, (x[1] - l.count - 1) as nat, x2);
+                    assert(mm.kids[x[1] as int] == r.kids[x[1] - l.count - 1]);
+                } else {
+                    if x.len() >= 2 {
+                        split2(x);
+                        let x2 = x.subrange(2, x.len() as int);
+                        two(m, h, s, x[1], x2);
+                        two(p, h, s, x[1], x2);
+                        assert(mm.kids[x[1] as int] == l.kids[x[1] as int]);
+                    } else {
+                        step(p, h, s, x1);
+                    }
+                }
+            } else {
+                step(p, h, (x[0] + 1) as nat, x1);
+            }
+        }
+    }
+    assert forall|x: Seq<nat>| #[trigger] back(x) == back(x) implies merge_fwd(p, s, back(x)) == x by {
+        let b = back(x);
+        if x.len() > 0 && !(x[0] < s) {
+            if x[0] == s {
+                if x.len() >= 2 && x[1] > l.count {
+                    split2(x);
+                    assert(b.subrange(2, b.len() as int) =~= x.subrange(2, x.len() as int));
+                    assert(merge_fwd(p, s, b) =~= x);
+                }
+            } else {
+                split1(x);
+                assert(b.subrange(1, b.len() as int) =~= x.subrange(1, x.len() as int));
+                assert(merge_fwd(p, s, b) =~= x);
+            }
+        }
+    }
+    assert forall|x: Seq<nat>, y: Seq<nat>| npath(m, h, x) && npath(m, h, y) && #[trigger] back(x) == #[trigger] back(y)
+        implies x == y by {
+        assert(merge_fwd(p, s, back(x)) == x);
+        assert(merge_fwd(p, s, back(y)) == y);
+    }
+    assert forall|q: Seq<nat>| npath(p, h, q) && q.len() >= 1 && q != seq![s + 1] implies
+        npath(m, h, #[trigger] merge_fwd(p, s, q)) && back(merge_fwd(p, s, q)) == q
+        && merge_fwd(p, s, q).len() == q.len()
+        && at(p, q).count <= at(m, merge_fwd(p, s, q)).count by {
+        split1(q);
+        let q1 = q.subrange(1, q.len() as int);
+        step(p, h, q[0], q1);
+        let x = merge_fwd(p, s, q);
+        if q[0] < s {
+            step(m, h, q[0], q1);
+        } else if q[0] == s {
+            step(m, h, s, q1);
+            if q.len() >= 2 {
+                split2(q);
+                let q2 = q.subrange(2, q.len() as int);
+                two(p, h, s, q[1], q2);
+                two(m, h, s, q[1], q2);
+                assert(mm.kids[q[1] as int] == l.kids[q[1] as int]);
+            } else {
+                assert(q1.len() == 0);
+            }
+        } else if q[0] == s + 1 {
+            assert(q.len() >= 2);
+            split2(q);
+            let q2 = q.subrange(2, q.len() as int);
+            let k = q[1] + l.count + 1;
+            two(p, h, s + 1, q[1], q2);
+            two(m, h, s, k, q2);
+            assert(mm.kids[k as int] == r.kids[q[1] as int]);
+            assert(x =~= seq![s, k] + q2);
+            assert(back(x) =~= seq![s + 1, q[1]] + q2);
+        } else {
+            step(m, h, (q[0] - 1) as nat, q1);
+            assert(back(x) =~= seq![q[0]] + q1);
+        }
+    }
+}
+
+/// After a merge, every cursor that names a pair other than the moved
+/// separator's old place names a pair of the new tree.
+pub proof fn merge_live(p: Tree, h: nat, s: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires
+        loose(p, h), h > 0, s < p.count,
+        p.kids[s as int].count + p.kids[s + 1 as int].count + 1 <= 11,
+        inj(p, h, ids), names(p, h, ids, c, q),
+    ensures
+        live(m_merge(p, s), h, after(ids, merge_back(p, s)), merge_trk(p, h, s, ids, c)),
+        inj(m_merge(p, s), h, after(ids, merge_back(p, s))),
+        maps(m_merge(p, s), p, h, merge_back(p, s)),
+{
+    let m = m_merge(p, s);
+    let l = p.kids[s as int];
+    let r = p.kids[s + 1 as int];
+    let back = merge_back(p, s);
+    let ids2 = after(ids, back);
+    merge_paths(p, h, s);
+    inj_after(p, m, h, ids, back);
+    let e: Seq<nat> = Seq::empty();
+    step(p, h, s, e);
+    step(p, h, s + 1, e);
+    step(m, h, s, e);
+    assert(seq![s] + e =~= seq![s]);
+    assert(seq![s + 1] + e =~= seq![s + 1]);
+    assert(npath(p, h, e) && npath(m, h, e));
+    assert(back(e) == e);
+    assert(back(seq![s]) == seq![s]);
+    let c2 = merge_trk(p, h, s, ids, c);
+    if q == seq![s + 1] {
+        assert(names(m, h, ids2, c2, seq![s]));
+    } else if q.len() == 0 {
+        assert(q == e);
+        assert(c.id != ids(seq![s + 1]));
+        if c.idx == s {
+            assert(names(m, h, ids2, c2, seq![s]));
+        } else {
+            assert(names(m, h, ids2, c2, e));
+        }
+    } else {
+        assert(c.id != ids(seq![s + 1]));
+        assert(c.id != ids(e));
+        assert(c2 == c);
+        assert(names(m, h, ids2, c2, merge_fwd(p, s, q)));
+    }
+}
+
+
+// `node::steal_left(p, s, ..)` with the cursor update of `remove_at`: the last
+// pair of the left child moves up to the separator, the separator moves to
+// the front of the right child, and with it the left child's last child.
+pub open spec fn sl_back(p: Tree, s: nat) -> spec_fn(Seq<nat>) -> Seq<nat> {
+    |x: Seq<nat>| if x.len() >= 2 && x[0] == s + 1 {
+        if x[1] == 0 { seq![s, p.kids[s as int].count] + x.subrange(2, x.len() as int) }
+        else { seq![s + 1, (x[1] - 1) as nat] + x.subrange(2, x.len() as int) }
+    } else { x }
+}
+
+pub open spec fn sl_fwd(p: Tree, s: nat, q: Seq<nat>) -> Seq<nat> {
+    if q.len() >= 2 && q[0] == s && q[1] == p.kids[s as int].count { seq![s + 1, 0nat] + q.subrange(2, q.len() as int) }
+    else if q.len() >= 2 && q[0] == s + 1 { seq![s + 1, q[1] + 1] + q.subrange(2, q.len() as int) }
+    else { q }
+}
+
+pub open spec fn sl_trk(p: Tree, h: nat, s: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Cur {
+    if c.id == ids(seq![s + 1]) { Cur { id: c.id, idx: c.idx + 1, ht: c.ht } }
+    else if c.id == ids(Seq::empty()) && c.idx == s { Cur { id: ids(seq![s + 1]), idx: 0, ht: (h - 1) as nat } }
+    else if c.id == ids(seq![s]) && c.idx + 1 == p.kids[s as int].count { Cur { id: ids(Seq::empty()), idx: s, ht: h } }
+    else { c }
+}
+
+// `node::steal_right(p, s, ..)` with the cursor update of `remove_at`.
+pub open spec fn sr_back(p: Tree, s: nat) -> spec_fn(Seq<nat>) -> Seq<nat> {
+    |x: Seq<nat>| if x.len() >= 2 && x[0] == s && x[1] == p.kids[s as int].count + 1 {
+        seq![s + 1, 0nat] + x.subrange(2, x.len() as int)
+    } else if x.len() >= 2 && x[0] == s + 1 {
+        seq![s + 1, x[1] + 1] + x.subrange(2, x.len() as int)
+    } else { x }
+}
+
+pub open spec fn sr_fwd(p: Tree, s: nat, q: Seq<nat>) -> Seq<nat> {
+    if q.len() >= 2 && q[0] == s + 1 {
+        if q[1] == 0 { seq![s, p.kids[s as int].count + 1] + q.subrange(2, q.len() as int) }
+        else { seq![s + 1, (q[1] - 1) as nat] + q.subrange(2, q.len() as int) }
+    } else { q }
+}
+
+pub open spec fn sr_trk(p: Tree, h: nat, s: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Cur {
+    if c.id == ids(Seq::empty()) && c.idx == s { Cur { id: ids(seq![s]), idx: p.kids[s as int].count, ht: (h - 1) as nat } }
+    else if c.id == ids(seq![s + 1]) {
+        if c.idx == 0 { Cur { id: ids(Seq::empty()), idx: s, ht: h } }
+        else { Cur { id: c.id, idx: (c.idx - 1) as nat, ht: c.ht } }
+    } else { c }
+}
+
+proof fn sl_paths(p: Tree, h: nat, s: nat)
+    requires loose(p, h), h > 0, s < p.count, p.kids[s as int].count > 0,
+    ensures
+        maps(m_steal_left(p, s), p, h, sl_back(p, s)),
+        one_one(m_steal_left(p, s), h, sl_back(p, s)),
+        forall|q: Seq<nat>| npath(p, h, q) && q.len() >= 2 ==>
+            npath(m_steal_left(p, s), h, #[trigger] sl_fwd(p, s, q))
+            && sl_back(p, s)(sl_fwd(p, s, q)) == q
+            && sl_fwd(p, s, q).len() == q.len()
+            && at(p, q) == at(m_steal_left(p, s), sl_fwd(p, s, q)),
+{
+    let m = m_steal_left(p, s);
+    let l = p.kids[s as int];
+    let n = p.kids[s + 1 as int];
+    let nl = m.kids[s as int];
+    let nr = m.kids[s + 1 as int];
+    let back = sl_back(p, s);
+    assert(m.kids.len() == p.kids.len());
+    assert forall|j: int| 0 <= j < p.kids.len() && j != s && j != s + 1 implies m.kids[j] == p.kids[j] by {}
+    assert(loose(l, (h - 1) as nat) && loose(n, (h - 1) as nat));
+    if h > 1 {
+        assert(l.kids.len() == l.count + 1 && n.kids.len() == n.count + 1);
+        assert(nl.kids == l.kids.subrange(0, l.count as int));
+        assert(nr.kids == seq![l.kids[l.count as int]] + n.kids);
+    } else {
+        assert(nl.kids.len() == 0 && nr.kids.len() == 0);
+    }
+    assert forall|x: Seq<nat>| #[trigger] npath(m, h, x) implies npath(p, h, back(x)) by {
+        if x.len() >= 2 {
+            split2(x);
+            let x2 = x.subrange(2, x.len() as int);
+            two(m, h, x[0], x[1], x2);
+            if x[0] == s + 1 {
+                if x[1] == 0 { two(p, h, s, l.count, x2); } else { two(p, h, s + 1, (x[1] - 1) as nat, x2); }
+            } else {
+                two(p, h, x[0], x[1], x2);
+            }
+        } else if x.len() == 1 {
+            split1(x);
+            step(m, h, x[0], x.subrange(1, 1));
+            step(p, h, x[0], x.subrange(1, 1));
+        }
+    }
+    assert forall|x: Seq<nat>| npath(m, h, x) implies #[trigger] sl_fwd(p, s, back(x)) == x by {
+        if x.len() >= 2 {
+            split2(x);
+            let x2 = x.subrange(2, x.len() as int);
+            let b = back(x);
+            two(m, h, x[0], x[1], x2);
+            if x[0] == s + 1 {
+                assert(b.subrange(2, b.len() as int) =~= x2);
+                assert(sl_fwd(p, s, b) =~= x);
+            } else if x[0] == s {
+                assert(x[1] < l.count);
+            }
+        }
+    }
+    assert forall|x: Seq<nat>, y: Seq<nat>| npath(m, h, x) && npath(m, h, y) && #[trigger] back(x) == #[trigger] back(y)
+        implies x == y by {
+        assert(sl_fwd(p, s, back(x)) == x);
+        assert(sl_fwd(p, s, back(y)) == y);
+    }
+    assert forall|q: Seq<nat>| npath(p, h, q) && q.len() >= 2 implies
+        npath(m, h, #[trigger] sl_fwd(p, s, q)) && back(sl_fwd(p, s, q)) == q
+        && sl_fwd(p, s, q).len() == q.len() && at(p, q) == at(m, sl_fwd(p, s, q)) by {
+        split2(q);
+        let q2 = q.subrange(2, q.len() as int);
+        two(p, h, q[0], q[1], q2);
+        let x = sl_fwd(p, s, q);
+        if q[0] == s && q[1] == l.count {
+            two(m, h, s + 1, 0, q2);
+            assert(back(x) =~= q);
+        } else if q[0] == s + 1 {
+            two(m, h, s + 1, q[1] + 1, q2);
+            assert(back(x) =~= q);
+        } else {
+            two(m, h, q[0], q[1], q2);
+        }
+    }
+}
+
+pub proof fn steal_left_live(p: Tree, h: nat, s: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires
+        loose(p, h), h > 0, s < p.count, p.kids[s as int].count > 0, p.kids[s + 1 as int].count < 11,
+        inj(p, h, ids), names(p, h, ids, c, q),
+    ensures
+        live(m_steal_left(p, s), h, after(ids, sl_back(p, s)), sl_trk(p, h, s, ids, c)),
+        inj(m_steal_left(p, s), h, after(ids, sl_back(p, s))),
+        maps(m_steal_left(p, s), p, h, sl_back(p, s)),
+{
+    let m = m_steal_left(p, s);
+    let back = sl_back(p, s);
+    let ids2 = after(ids, back);
+    sl_paths(p, h, s);
+    inj_after(p, m, h, ids, back);
+    let e: Seq<nat> = Seq::empty();
+    step(p, h, s, e);
+    step(p, h, s + 1, e);
+    step(m, h, s, e);
+    step(m, h, s + 1, e);
+    assert(seq![s] + e =~= seq![s]);
+    assert(seq![s + 1] + e =~= seq![s + 1]);
+    assert(npath(p, h, e) && npath(m, h, e));
+    assert(back(e) == e && back(seq![s]) == seq![s] && back(seq![s + 1]) == seq![s + 1]);
+    let c2 = sl_trk(p, h, s, ids, c);
+    if q == seq![s + 1] {
+        assert(names(m, h, ids2, c2, q));
+    } else if q.len() == 0 {
+        assert(q == e);
+        assert(c.id != ids(seq![s + 1]));
+        if c.idx == s { assert(names(m, h, ids2, c2, seq![s + 1])); } else { assert(names(m, h, ids2, c2, e)); }
+    } else if q == seq![s] {
+        assert(c.id != ids(seq![s + 1]) && c.id != ids(e));
+        if c.idx + 1 == p.kids[s as int].count { assert(names(m, h, ids2, c2, e)); }
+        else { assert(names(m, h, ids2, c2, q)); }
+    } else if q.len() == 1 {
+        split1(q);
+        step(p, h, q[0], q.subrange(1, 1));
+        step(m, h, q[0], q.subrange(1, 1));
+        assert(c.id != ids(seq![s + 1]) && c.id != ids(e) && c.id != ids(seq![s]));
+        assert(names(m, h, ids2, c2, q));
+    } else {
+        assert(c.id != ids(seq![s + 1]) && c.id != ids(e) && c.id != ids(seq![s]));
+        assert(names(m, h, ids2, c2, sl_fwd(p, s, q)));
+    }
+}
+
+proof fn sr_paths(p: Tree, h: nat, s: nat)
+    requires loose(p, h), h > 0, s < p.count, p.kids[s + 1 as int].count > 0,
+    ensures
+        maps(m_steal_right(p, s), p, h, sr_back(p, s)),
+        one_one(m_steal_right(p, s), h, sr_back(p, s)),
+        forall|q: Seq<nat>| npath(p, h, q) && q.len() >= 2 ==>
+            npath(m_steal_right(p, s), h, #[trigger] sr_fwd(p, s, q))
+            && sr_back(p, s)(sr_fwd(p, s, q)) == q
+            && sr_fwd(p, s, q).len() == q.len()
+            && at(p, q) == at(m_steal_right(p, s), sr_fwd(p, s, q)),
+{
+    let m = m_steal_right(p, s);
+    let n = p.kids[s as int];
+    let r = p.kids[s + 1 as int];
+    let nl = m.kids[s as int];
+    let nr = m.kids[s + 1 as int];
+    let back = sr_back(p, s);
+    assert(m.kids.len() == p.kids.len());
+    assert forall|j: int| 0 <= j < p.kids.len() && j != s && j != s + 1 implies m.kids[j] == p.kids[j] by {}
+    assert(loose(n, (h - 1) as nat) && loose(r, (h - 1) as nat));
+    if h > 1 {
+        assert(n.kids.len() == n.count + 1 && r.kids.len() == r.count + 1);
+        assert(nl.kids == n.kids.push(r.kids[0]));
+        assert(nr.kids == r.kids.subrange(1, r.kids.len() as int));
+    } else {
+        assert(nl.kids.len() == 0 && nr.kids.len() == 0);
+    }
+    assert forall|x: Seq<nat>| #[trigger] npath(m, h, x) implies npath(p, h, back(x)) by {
+        if x.len() >= 2 {
+            split2(x);
+            let x2 = x.subrange(2, x.len() as int);
+            two(m, h, x[0], x[1], x2);
+            if x[0] == s && x[1] == n.count + 1 { two(p, h, s + 1, 0, x2); }
+            else if x[0] == s + 1 { two(p, h, s + 1, x[1] + 1, x2); }
+            else { two(p, h, x[0], x[1], x2); }
+        } else if x.len() == 1 {
+            split1(x);
+            step(m, h, x[0], x.subrange(1, 1));
+            step(p, h, x[0], x.subrange(1, 1));
+        }
+    }
+    assert forall|x: Seq<nat>| npath(m, h, x) implies #[trigger] sr_fwd(p, s, back(x)) == x by {
+        if x.len() >= 2 {
+            split2(x);
+            let x2 = x.subrange(2, x.len() as int);
+            let b = back(x);
+            if (x[0] == s && x[1] == n.count + 1) || x[0] == s + 1 {
+                assert(b.subrange(2, b.len() as int) =~= x2);
+                assert(sr_fwd(p, s, b) =~= x);
+            }
+        }
+    }
+    assert forall|x: Seq<nat>, y: Seq<nat>| npath(m, h, x) && npath(m, h, y) && #[trigger] back(x) == #[trigger] back(y)
+        implies x == y by {
+        assert(sr_fwd(p, s, back(x)) == x);
+        assert(sr_fwd(p, s, back(y)) == y);
+    }
+    assert forall|q: Seq<nat>| npath(p, h, q) && q.len() >= 2 implies
+        npath(m, h, #[trigger] sr_fwd(p, s, q)) && back(sr_fwd(p, s, q)) == q
+        && sr_fwd(p, s, q).len() == q.len() && at(p, q) == at(m, sr_fwd(p, s, q)) by {
+        split2(q);
+        let q2 = q.subrange(2, q.len() as int);
+        two(p, h, q[0], q[1], q2);
+        let x = sr_fwd(p, s, q);
+        if q[0] == s + 1 {
+            if q[1] == 0 { two(m, h, s, n.count + 1, q2); } else { two(m, h, s + 1, (q[1] - 1) as nat, q2); }
+            assert(back(x) =~= q);
+        } else {
+            two(m, h, q[0], q[1], q2);
+            if q[0] == s { assert(q[1] <= n.count); }
+        }
+    }
+}
+
+pub proof fn steal_right_live(p: Tree, h: nat, s: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires
+        loose(p, h), h > 0, s < p.count, p.kids[s as int].count < 11, p.kids[s + 1 as int].count > 0,
+        inj(p, h, ids), names(p, h, ids, c, q),
+    ensures
+        live(m_steal_right(p, s), h, after(ids, sr_back(p, s)), sr_trk(p, h, s, ids, c)),
+        inj(m_steal_right(p, s), h, after(ids, sr_back(p, s))),
+        maps(m_steal_right(p, s), p, h, sr_back(p, s)),
+{
+    let m = m_steal_right(p, s);
+    let back = sr_back(p, s);
+    let ids2 = after(ids, back);
+    sr_paths(p, h, s);
+    inj_after(p, m, h, ids, back);
+    let e: Seq<nat> = Seq::empty();
+    step(p, h, s, e);
+    step(p, h, s + 1, e);
+    step(m, h, s, e);
+    step(m, h, s + 1, e);
+    assert(seq![s] + e =~= seq![s]);
+    assert(seq![s + 1] + e =~= seq![s + 1]);
+    assert(npath(p, h, e) && npath(m, h, e));
+    assert(back(e) == e && back(seq![s]) == seq![s] && back(seq![s + 1]) == seq![s + 1]);
+    let c2 = sr_trk(p, h, s, ids, c);
+    if q.len() == 0 {
+        assert(q == e);
+        assert(c.id != ids(seq![s + 1]));
+        if c.idx == s { assert(names(m, h, ids2, c2, seq![s])); } else { assert(names(m, h, ids2, c2, e)); }
+    } else if q == seq![s + 1] {
+        assert(c.id != ids(e));
+        if c.idx == 0 { assert(names(m, h, ids2, c2, e)); } else { assert(names(m, h, ids2, c2, q)); }
+    } else if q.len() == 1 {
+        split1(q);
+        step(p, h, q[0], q.subrange(1, 1));
+        step(m, h, q[0], q.subrange(1, 1));
+        assert(c.id != ids(seq![s + 1]) && c.id != ids(e));
+        assert(names(m, h, ids2, c2, q));
+    } else {
+        assert(c.id != ids(seq![s + 1]) && c.id != ids(e));
+        assert(names(m, h, ids2, c2, sr_fwd(p, s, q)));
+    }
+}
+
+
+// The repair `m_fix(p, i)` with the update of the branch it takes.
+pub open spec fn fix_back(p: Tree, i: nat) -> spec_fn(Seq<nat>) -> Seq<nat> {
+    if i > 0 && p.kids[i - 1].count + p.kids[i as int].count + 1 > 11 { sl_back(p, (i - 1) as nat) }
+    else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 { sr_back(p, 0) }
+    else { merge_back(p, if i > 0 { (i - 1) as nat } else { 0 }) }
+}
+
+pub open spec fn fix_trk(p: Tree, h: nat, i: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Cur {
+    if i > 0 && p.kids[i - 1].count + p.kids[i as int].count + 1 > 11 { sl_trk(p, h, (i - 1) as nat, ids, c) }
+    else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 { sr_trk(p, h, 0, ids, c) }
+    else { merge_trk(p, h, if i > 0 { (i - 1) as nat } else { 0 }, ids, c) }
+}
+
+proof fn fix_paths(p: Tree, h: nat, i: nat)
+    requires loose(p, h), h > 0, i <= p.count, fix_premises(p, i),
+    ensures maps(m_fix(p, i), p, h, fix_back(p, i)), one_one(m_fix(p, i), h, fix_back(p, i)),
+{
+    if i > 0 && p.kids[i - 1].count + p.kids[i as int].count + 1 > 11 { sl_paths(p, h, (i - 1) as nat); }
+    else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 { sr_paths(p, h, 0); }
+    else { merge_paths(p, h, if i > 0 { (i - 1) as nat } else { 0 }); }
+}
+
+proof fn fix_live(p: Tree, h: nat, i: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires loose(p, h), h > 0, i <= p.count, fix_premises(p, i), inj(p, h, ids), names(p, h, ids, c, q),
+    ensures live(m_fix(p, i), h, after(ids, fix_back(p, i)), fix_trk(p, h, i, ids, c)),
+{
+    if i > 0 && p.kids[i - 1].count + p.kids[i as int].count + 1 > 11 { steal_left_live(p, h, (i - 1) as nat, ids, c, q); }
+    else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 { steal_right_live(p, h, 0, ids, c, q); }
+    else { merge_live(p, h, if i > 0 { (i - 1) as nat } else { 0 }, ids, c, q); }
+}
+
+/// The repair changes only cursors whose address is one of the node's.
+proof fn fix_frame(p: Tree, h: nat, i: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur)
+    requires loose(p, h), h > 0, i <= p.count, fix_premises(p, i),
+        forall|x: Seq<nat>| #[trigger] npath(p, h, x) ==> ids(x) != c.id,
+    ensures fix_trk(p, h, i, ids, c) == c,
+{
+    let e: Seq<nat> = Seq::empty();
+    assert(npath(p, h, e));
+    let s: nat = if i > 0 && p.kids[i - 1].count + p.kids[i as int].count + 1 > 11 { (i - 1) as nat }
+        else if i == 0 && 0 < p.count && p.kids[1].count + p.kids[0].count + 1 > 11 { 0 }
+        else if i > 0 { (i - 1) as nat } else { 0 };
+    assert(s < p.count);
+    step(p, h, s, e);
+    step(p, h, s + 1, e);
+    assert(seq![s] + e =~= seq![s]);
+    assert(seq![s + 1] + e =~= seq![s + 1]);
+    assert(npath(p, h, seq![s]) && npath(p, h, seq![s + 1]));
+}
+
+// `node::remove_leaf(leaf, j)` with the update of `remove_at`.
+pub open spec fn leaf_trk(j: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Cur {
+    if c.id == ids(Seq::empty()) && c.idx > j { Cur { id: c.id, idx: (c.idx - 1) as nat, ht: c.ht } } else { c }
+}
+
+pub open spec fn under(ids: spec_fn(Seq<nat>) -> int, e: nat) -> spec_fn(Seq<nat>) -> int {
+    |x: Seq<nat>| ids(seq![e] + x)
+}
+
+pub open spec fn lift(e: nat, b: spec_fn(Seq<nat>) -> Seq<nat>) -> spec_fn(Seq<nat>) -> Seq<nat> {
+    |x: Seq<nat>| if x.len() > 0 && x[0] == e { seq![e] + b(x.subrange(1, x.len() as int)) } else { x }
+}
+
+pub open spec fn compose(f: spec_fn(Seq<nat>) -> Seq<nat>, g: spec_fn(Seq<nat>) -> Seq<nat>) -> spec_fn(Seq<nat>) -> Seq<nat> {
+    |x: Seq<nat>| f(g(x))
+}
+
+/// `remove_at` below the root in the model: `rem` with the map from new
+/// paths to old ones and the update of each tracked cursor.
+pub open spec fn rem_back(t: Tree, h: nat, path: Seq<nat>) -> spec_fn(Seq<nat>) -> Seq<nat>
+    decreases h,
+{
+    if h == 0 { |x: Seq<nat>| x } else {
+        let e = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let c = rem(t.kids[e as int], (h - 1) as nat, rest);
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, c) };
+        let lb = lift(e, rem_back(t.kids[e as int], (h - 1) as nat, rest));
+        if c.count < 5 { compose(lb, fix_back(u, e)) } else { lb }
+    }
+}
+
+pub open spec fn rem_trk(t: Tree, h: nat, path: Seq<nat>, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Cur
+    decreases h,
+{
+    if h == 0 { leaf_trk(path[0], ids, c) } else {
+        let e = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let cc = rem(t.kids[e as int], (h - 1) as nat, rest);
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, cc) };
+        let lb = lift(e, rem_back(t.kids[e as int], (h - 1) as nat, rest));
+        let c1 = rem_trk(t.kids[e as int], (h - 1) as nat, rest, under(ids, e), c);
+        if cc.count < 5 { fix_trk(u, h, e, after(ids, lb), c1) } else { c1 }
+    }
+}
+
+proof fn lift_paths(t: Tree, h: nat, e: nat, c2: Tree, b: spec_fn(Seq<nat>) -> Seq<nat>)
+    requires h > 0, e < t.kids.len(),
+        maps(c2, t.kids[e as int], (h - 1) as nat, b), one_one(c2, (h - 1) as nat, b),
+    ensures
+        maps(Tree { count: t.count, kids: t.kids.update(e as int, c2) }, t, h, lift(e, b)),
+        one_one(Tree { count: t.count, kids: t.kids.update(e as int, c2) }, h, lift(e, b)),
+{
+    let u = Tree { count: t.count, kids: t.kids.update(e as int, c2) };
+    let lb = lift(e, b);
+    assert forall|x: Seq<nat>| #[trigger] npath(u, h, x) implies npath(t, h, lb(x)) by {
+        if x.len() > 0 {
+            split1(x);
+            let x1 = x.subrange(1, x.len() as int);
+            step(u, h, x[0], x1);
+            if x[0] == e { step(t, h, e, b(x1)); } else { step(t, h, x[0], x1); }
+        }
+    }
+    assert forall|x: Seq<nat>, y: Seq<nat>| npath(u, h, x) && npath(u, h, y) && #[trigger] lb(x) == #[trigger] lb(y)
+        implies x == y by {
+        if x.len() > 0 { split1(x); step(u, h, x[0], x.subrange(1, x.len() as int)); }
+        if y.len() > 0 { split1(y); step(u, h, y[0], y.subrange(1, y.len() as int)); }
+        if x.len() > 0 && x[0] == e && y.len() > 0 && y[0] == e {
+            let x1 = x.subrange(1, x.len() as int);
+            let y1 = y.subrange(1, y.len() as int);
+            assert(lb(x).subrange(1, lb(x).len() as int) =~= b(x1));
+            assert(lb(y).subrange(1, lb(y).len() as int) =~= b(y1));
+            assert(x1 == y1);
+            assert(x =~= y);
+        } else if x.len() > 0 && x[0] == e {
+            assert(lb(x)[0] == e && lb(x).len() > 0);
+        } else if y.len() > 0 && y[0] == e {
+            assert(lb(y)[0] == e && lb(y).len() > 0);
+        }
+    }
+}
+
+proof fn compose_paths(t3: Tree, t2: Tree, t: Tree, h: nat, f: spec_fn(Seq<nat>) -> Seq<nat>, g: spec_fn(Seq<nat>) -> Seq<nat>)
+    requires maps(t2, t, h, f), one_one(t2, h, f), maps(t3, t2, h, g), one_one(t3, h, g),
+    ensures maps(t3, t, h, compose(f, g)), one_one(t3, h, compose(f, g)),
+{
+    assert forall|x: Seq<nat>| #[trigger] npath(t3, h, x) implies npath(t, h, compose(f, g)(x)) by {
+        assert(npath(t2, h, g(x)));
+    }
+    assert forall|x: Seq<nat>, y: Seq<nat>| npath(t3, h, x) && npath(t3, h, y)
+        && #[trigger] compose(f, g)(x) == #[trigger] compose(f, g)(y) implies x == y by {
+        assert(npath(t2, h, g(x)) && npath(t2, h, g(y)));
+        assert(f(g(x)) == f(g(y)));
+    }
+}
+
+/// The node of the repair: every child valid except the repaired one, which
+/// came out of the removal `low`.
+proof fn repair_node(t: Tree, h: nat, root: bool, e: nat, c: Tree)
+    requires valid(t, h, root), h > 0, e < t.kids.len(), low(c, (h - 1) as nat, false),
+    ensures loose(Tree { count: t.count, kids: t.kids.update(e as int, c) }, h),
+{
+    let u = Tree { count: t.count, kids: t.kids.update(e as int, c) };
+    low_is_loose(c, (h - 1) as nat, false);
+    assert forall|j: int| 0 <= j < u.kids.len() implies loose(#[trigger] u.kids[j], (h - 1) as nat) by {
+        if j != e { valid_is_loose(t.kids[j], (h - 1) as nat, false); }
+    }
+}
+
+pub proof fn rem_paths(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), rpath_ok(t, h, path),
+    ensures maps(rem(t, h, path), t, h, rem_back(t, h, path)), one_one(rem(t, h, path), h, rem_back(t, h, path)),
+    decreases h,
+{
+    if h == 0 {
+        let r = rem(t, h, path);
+        assert forall|x: Seq<nat>| #[trigger] npath(r, h, x) implies npath(t, h, rem_back(t, h, path)(x)) by {}
+        assert forall|x: Seq<nat>, y: Seq<nat>| npath(r, h, x) && npath(r, h, y)
+            && #[trigger] rem_back(t, h, path)(x) == #[trigger] rem_back(t, h, path)(y) implies x == y by {}
+    } else {
+        let e = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let c0 = t.kids[e as int];
+        let c = rem(c0, (h - 1) as nat, rest);
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, c) };
+        rem_paths(c0, (h - 1) as nat, false, rest);
+        rem_props(c0, (h - 1) as nat, false, rest);
+        let lb = lift(e, rem_back(c0, (h - 1) as nat, rest));
+        lift_paths(t, h, e, c, rem_back(c0, (h - 1) as nat, rest));
+        if c.count < 5 {
+            fix_step(u, h, root, e);
+            repair_node(t, h, root, e, c);
+            fix_paths(u, h, e);
+            compose_paths(m_fix(u, e), u, t, h, lb, fix_back(u, e));
+        }
+    }
+}
+
+proof fn names_in_kid(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires names(t, h, ids, c, q), q.len() > 0,
+    ensures
+        q =~= seq![q[0]] + q.subrange(1, q.len() as int),
+        names(t.kids[q[0] as int], (h - 1) as nat, under(ids, q[0]), c, q.subrange(1, q.len() as int)),
+{
+    split1(q);
+    step(t, h, q[0], q.subrange(1, q.len() as int));
+}
+
+/// Tracking below a node changes no cursor outside it.
+proof fn rem_frame(t: Tree, h: nat, root: bool, path: Seq<nat>, ids: spec_fn(Seq<nat>) -> int, c: Cur)
+    requires valid(t, h, root), rpath_ok(t, h, path),
+        forall|x: Seq<nat>| #[trigger] npath(t, h, x) ==> ids(x) != c.id,
+    ensures rem_trk(t, h, path, ids, c) == c,
+    decreases h,
+{
+    let e0: Seq<nat> = Seq::empty();
+    assert(npath(t, h, e0));
+    if h > 0 {
+        let e = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let c0 = t.kids[e as int];
+        let cc = rem(c0, (h - 1) as nat, rest);
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, cc) };
+        assert forall|x: Seq<nat>| #[trigger] npath(c0, (h - 1) as nat, x) implies under(ids, e)(x) != c.id by {
+            step(t, h, e, x);
+        }
+        rem_frame(c0, (h - 1) as nat, false, rest, under(ids, e), c);
+        if cc.count < 5 {
+            rem_paths(c0, (h - 1) as nat, false, rest);
+            rem_props(c0, (h - 1) as nat, false, rest);
+            lift_paths(t, h, e, cc, rem_back(c0, (h - 1) as nat, rest));
+            fix_step(u, h, root, e);
+            repair_node(t, h, root, e, cc);
+            let lb = lift(e, rem_back(c0, (h - 1) as nat, rest));
+            assert forall|x: Seq<nat>| #[trigger] npath(u, h, x) implies after(ids, lb)(x) != c.id by {
+                assert(npath(t, h, lb(x)));
+            }
+            fix_frame(u, h, e, after(ids, lb), c);
+        }
+    }
+}
+
+/// Every tracked cursor that does not name the removed pair names a pair
+/// after `remove_at` has removed it below the root.
+pub proof fn rem_live(t: Tree, h: nat, root: bool, path: Seq<nat>, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires
+        valid(t, h, root), rpath_ok(t, h, path), inj(t, h, ids), names(t, h, ids, c, q),
+        !(q == path.subrange(0, h as int) && c.idx == path[h as int]),
+    ensures live(rem(t, h, path), h, after(ids, rem_back(t, h, path)), rem_trk(t, h, path, ids, c)),
+    decreases h, 1nat,
+{
+    let r = rem(t, h, path);
+    let ids2 = after(ids, rem_back(t, h, path));
+    let c2 = rem_trk(t, h, path, ids, c);
+    if h == 0 {
+        rem_leaf_live(t, path, ids, c, q);
+    } else {
+        let e = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let c0 = t.kids[e as int];
+        let cc = rem(c0, (h - 1) as nat, rest);
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, cc) };
+        let cb = rem_back(c0, (h - 1) as nat, rest);
+        let lb = lift(e, cb);
+        let uids = after(ids, lb);
+        let c1 = rem_trk(c0, (h - 1) as nat, rest, under(ids, e), c);
+        rem_up(t, h, root, path, ids, c, q);
+        if cc.count < 5 {
+            let w = choose|w: Seq<nat>| #[trigger] names(u, h, uids, c1, w);
+            rem_props(c0, (h - 1) as nat, false, rest);
+            rem_paths(c0, (h - 1) as nat, false, rest);
+            lift_paths(t, h, e, cc, cb);
+            inj_after(t, u, h, ids, lb);
+            fix_step(u, h, root, e);
+            repair_node(t, h, root, e, cc);
+            fix_live(u, h, e, uids, c1, w);
+            let w2 = choose|w2: Seq<nat>| #[trigger] names(m_fix(u, e), h, after(uids, fix_back(u, e)), c2, w2);
+            assert(names(r, h, ids2, c2, w2));
+        }
+    }
+}
+
+proof fn rem_leaf_live(t: Tree, path: Seq<nat>, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires
+        rpath_ok(t, 0, path), names(t, 0, ids, c, q),
+        !(q == path.subrange(0, 0) && c.idx == path[0]),
+    ensures live(rem(t, 0, path), 0, after(ids, rem_back(t, 0, path)), rem_trk(t, 0, path, ids, c)),
+{
+    let r = rem(t, 0, path);
+    let ids2 = after(ids, rem_back(t, 0, path));
+    let c2 = rem_trk(t, 0, path, ids, c);
+    assert(q.len() == 0);
+    assert(q =~= Seq::<nat>::empty());
+    assert(path.subrange(0, 0) =~= q);
+    assert(c.idx != path[0]);
+    assert(c.id == ids(Seq::<nat>::empty()));
+    assert(r.count + 1 == t.count && path[0] < t.count);
+    assert(rem_back(t, 0, path)(q) == q);
+    assert(c2 == leaf_trk(path[0], ids, c));
+    assert(npath(r, 0, q));
+    assert(names(r, 0, ids2, c2, q));
+}
+
+/// One level up: the cursor after the removal below child `path[0]` names a
+/// node of the parent with that child replaced.
+proof fn rem_up(t: Tree, h: nat, root: bool, path: Seq<nat>, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires
+        h > 0, valid(t, h, root), rpath_ok(t, h, path), inj(t, h, ids), names(t, h, ids, c, q),
+        !(q == path.subrange(0, h as int) && c.idx == path[h as int]),
+    ensures ({
+        let e = path[0];
+        let rest = path.subrange(1, path.len() as int);
+        let c0 = t.kids[e as int];
+        let u = Tree { count: t.count, kids: t.kids.update(e as int, rem(c0, (h - 1) as nat, rest)) };
+        live(u, h, after(ids, lift(e, rem_back(c0, (h - 1) as nat, rest))),
+            rem_trk(c0, (h - 1) as nat, rest, under(ids, e), c))
+    }),
+    decreases h, 0nat,
+{
+    let e = path[0];
+    let rest = path.subrange(1, path.len() as int);
+    let c0 = t.kids[e as int];
+    let cc = rem(c0, (h - 1) as nat, rest);
+    let u = Tree { count: t.count, kids: t.kids.update(e as int, cc) };
+    let cb = rem_back(c0, (h - 1) as nat, rest);
+    let lb = lift(e, cb);
+    let uids = after(ids, lb);
+    let cids = under(ids, e);
+    let c1 = rem_trk(c0, (h - 1) as nat, rest, cids, c);
+    if q.len() > 0 && q[0] == e {
+        names_in_kid(t, h, ids, c, q);
+        let q1 = q.subrange(1, q.len() as int);
+        assert(t.kids.len() == t.count + 1);
+        kid_inj(t, h, ids, e);
+        if q1 == rest.subrange(0, (h - 1) as int) && c.idx == rest[(h - 1) as int] {
+            assert(q =~= path.subrange(0, h as int));
+        }
+        rem_live(c0, (h - 1) as nat, false, rest, cids, c, q1);
+        let w1 = choose|w1: Seq<nat>| #[trigger] names(cc, (h - 1) as nat, after(cids, cb), c1, w1);
+        step(u, h, e, w1);
+        assert(lb(seq![e] + w1) == seq![e] + cb(w1)) by {
+            assert((seq![e] + w1).subrange(1, w1.len() + 1 as int) =~= w1);
+        }
+        assert(names(u, h, uids, c1, seq![e] + w1));
+    } else {
+        assert forall|x: Seq<nat>| #[trigger] npath(c0, (h - 1) as nat, x) implies cids(x) != c.id by {
+            step(t, h, e, x);
+            if q.len() > 0 { split1(q); }
+        }
+        rem_frame(c0, (h - 1) as nat, false, rest, cids, c);
+        if q.len() > 0 {
+            split1(q);
+            let q1 = q.subrange(1, q.len() as int);
+            step(t, h, q[0], q1);
+            step(u, h, q[0], q1);
+        }
+        assert(names(u, h, uids, c1, q));
+    }
+}
+
+proof fn kid_inj(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, e: nat)
+    requires inj(t, h, ids), h > 0, e < t.kids.len(),
+    ensures inj(t.kids[e as int], (h - 1) as nat, under(ids, e)),
+{
+    let cids = under(ids, e);
+    assert forall|a: Seq<nat>, b: Seq<nat>| npath(t.kids[e as int], (h - 1) as nat, a) && npath(t.kids[e as int], (h - 1) as nat, b)
+        && #[trigger] cids(a) == #[trigger] cids(b) implies a == b by {
+        step(t, h, e, a);
+        step(t, h, e, b);
+        assert(seq![e] + a == seq![e] + b);
+        assert(a =~= (seq![e] + a).subrange(1, a.len() + 1 as int));
+        assert(b =~= (seq![e] + b).subrange(1, b.len() + 1 as int));
+    }
+}
+
+
+/// A named cursor is a pair of the tree in the sense of `pair_ok`.
+pub proof fn names_pair_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires loose(t, h), names(t, h, ids, c, q),
+    ensures pair_ok(t, h, q.push(c.idx)),
+    decreases q.len(),
+{
+    let p = q.push(c.idx);
+    if q.len() > 0 {
+        names_in_kid(t, h, ids, c, q);
+        let q1 = q.subrange(1, q.len() as int);
+        assert(loose(t.kids[q[0] as int], (h - 1) as nat));
+        names_pair_ok(t.kids[q[0] as int], (h - 1) as nat, under(ids, q[0]), c, q1);
+        assert(p.subrange(1, p.len() as int) =~= q1.push(c.idx));
+        assert(t.kids.len() == t.count + 1);
+    }
+}
+
+/// `Cursor::last` of the left child of an internal pair is the pair
+/// `pred_path` names; at a leaf `pred_path` is the pair itself.
+proof fn last_path_is_down(t: Tree, g: nat)
+    ensures last_path(t, g) =~= down(t, g, true).push((at(t, down(t, g, true)).count - 1) as nat),
+    decreases g,
+{
+    if g > 0 {
+        last_path_is_down(t.kids[t.count as int], (g - 1) as nat);
+        let d = down(t.kids[t.count as int], (g - 1) as nat, true);
+        concat_at(t, t.count, d);
+    }
+}
+
+proof fn concat_at(t: Tree, e: nat, d: Seq<nat>)
+    ensures at(t, seq![e] + d) == at(t.kids[e as int], d),
+{
+    step(t, 0, e, d);
+}
+
+proof fn pred_shape(t: Tree, h: nat, q: Seq<nat>, idx: nat)
+    requires npath(t, h, q),
+    ensures pred_path(t, h, q.push(idx)) =~= if q.len() < h {
+        q.push(idx) + last_path(at(t, q.push(idx)), (h - q.len() - 1) as nat)
+    } else { q.push(idx) },
+    decreases q.len(),
+{
+    let p = q.push(idx);
+    if q.len() > 0 {
+        split1(q);
+        let q1 = q.subrange(1, q.len() as int);
+        step(t, h, q[0], q1);
+        pred_shape(t.kids[q[0] as int], (h - 1) as nat, q1, idx);
+        assert(p.subrange(1, p.len() as int) =~= q1.push(idx));
+        assert(q.push(idx) =~= seq![q[0]] + q1.push(idx));
+        step(t, h, q[0], q1.push(idx));
+        if q.len() < h {
+            assert(q.push(idx) + last_path(at(t, q.push(idx)), (h - q.len() - 1) as nat)
+                =~= seq![q[0]] + (q1.push(idx) + last_path(at(t, q.push(idx)), (h - q.len() - 1) as nat)));
+        }
+    } else if h > 0 {
+        assert(p =~= seq![idx]);
+        step(t, h, idx, Seq::empty());
+        assert(seq![idx] + Seq::<nat>::empty() =~= seq![idx]);
+    }
+}
+
+/// `remove_at(c, tracked)` in the model: the pair removed is `c` at a leaf,
+/// else its predecessor (`pred_path`); a tracked cursor equal to the
+/// predecessor is moved to `c`, whose slot receives the predecessor's pair;
+/// then `rem`, then one `shrink_root` step of an emptied internal root.
+pub open spec fn rpair(t: Tree, h: nat, q: Seq<nat>, idx: nat) -> Seq<nat> { pred_path(t, h, q.push(idx)) }
+
+pub open spec fn swap_trk(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, q: Seq<nat>, c: Cur, tr: Cur) -> Cur {
+    let rp = rpair(t, h, q, c.idx);
+    if q.len() < h && tr == (Cur { id: ids(rp.subrange(0, h as int)), idx: rp[h as int], ht: 0 }) { c } else { tr }
+}
+
+pub open spec fn drop0() -> spec_fn(Seq<nat>) -> Seq<nat> { |x: Seq<nat>| seq![0nat] + x }
+
+pub open spec fn shrinks(t: Tree, h: nat, q: Seq<nat>, idx: nat) -> bool {
+    h > 0 && rem(t, h, rpair(t, h, q, idx)).count == 0
+}
+
+pub open spec fn rm_tree(t: Tree, h: nat, q: Seq<nat>, idx: nat) -> Tree {
+    rem_root(t, h, rpair(t, h, q, idx)).0
+}
+
+pub open spec fn rm_height(t: Tree, h: nat, q: Seq<nat>, idx: nat) -> nat {
+    rem_root(t, h, rpair(t, h, q, idx)).1
+}
+
+pub open spec fn rm_ids(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, q: Seq<nat>, idx: nat) -> spec_fn(Seq<nat>) -> int {
+    let b = rem_back(t, h, rpair(t, h, q, idx));
+    if shrinks(t, h, q, idx) { after(ids, compose(b, drop0())) } else { after(ids, b) }
+}
+
+pub open spec fn rm_trk(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, q: Seq<nat>, c: Cur, tr: Cur) -> Cur {
+    rem_trk(t, h, rpair(t, h, q, c.idx), ids, swap_trk(t, h, ids, q, c, tr))
+}
+
+/// The removal keeps the map valid and its addresses distinct, and every
+/// tracked cursor other than `c` names a pair afterwards.
+pub proof fn remove_at_live(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>, tr: Cur, tq: Seq<nat>)
+    requires valid(t, h, true), inj(t, h, ids), names(t, h, ids, c, q), names(t, h, ids, tr, tq), tr != c,
+    ensures
+        valid(rm_tree(t, h, q, c.idx), rm_height(t, h, q, c.idx), true),
+        inj(rm_tree(t, h, q, c.idx), rm_height(t, h, q, c.idx), rm_ids(t, h, ids, q, c.idx)),
+        live(rm_tree(t, h, q, c.idx), rm_height(t, h, q, c.idx), rm_ids(t, h, ids, q, c.idx),
+            rm_trk(t, h, ids, q, c, tr)),
+{
+    remove_at_valid(t, h, ids, c, q);
+    let rp = rpair(t, h, q, c.idx);
+    let tr1 = swap_trk(t, h, ids, q, c, tr);
+    let tq1 = if tr1 == c { q } else { tq };
+    valid_is_loose(t, h, true);
+    names_pair_ok(t, h, ids, c, q);
+    pred_path_ok(t, h, true, q.push(c.idx));
+    at_loose(t, h, q);
+    pred_shape(t, h, q, c.idx);
+    assert(rp.len() == h + 1) by { rpath_len(t, h, rp); }
+    assert(!(tq1 == rp.subrange(0, h as int) && tr1.idx == rp[h as int])) by {
+        if tq1 == rp.subrange(0, h as int) && tr1.idx == rp[h as int] {
+            if tr1 == c {
+                assert(q.len() < h ==> q.len() != rp.subrange(0, h as int).len());
+                assert(q.len() == h ==> rp =~= q.push(c.idx));
+            } else {
+                assert(tr1 == tr);
+                assert(tr.ht == 0 && tr.id == ids(rp.subrange(0, h as int)));
+                if q.len() == h {
+                    assert(rp =~= q.push(c.idx));
+                    assert(rp.subrange(0, h as int) =~= q);
+                }
+            }
+        }
+    }
+    rem_live(t, h, true, rp, ids, tr1, tq1);
+    rem_paths(t, h, true, rp);
+    let r = rem(t, h, rp);
+    let b = rem_back(t, h, rp);
+    inj_after(t, r, h, ids, b);
+    let tr2 = rm_trk(t, h, ids, q, c, tr);
+    if shrinks(t, h, q, c.idx) {
+        rem_props(t, h, true, rp);
+        let w = choose|w: Seq<nat>| #[trigger] names(r, h, after(ids, b), tr2, w);
+        assert(w.len() > 0);
+        names_in_kid(r, h, after(ids, b), tr2, w);
+        assert(w[0] == 0);
+        let w1 = w.subrange(1, w.len() as int);
+        let k = r.kids[0];
+        let ids3 = rm_ids(t, h, ids, q, c.idx);
+        assert(ids3(w1) == after(ids, b)(seq![0nat] + w1));
+        assert(names(k, (h - 1) as nat, ids3, tr2, w1));
+        assert forall|a: Seq<nat>, x: Seq<nat>| npath(k, (h - 1) as nat, a) && npath(k, (h - 1) as nat, x)
+            && #[trigger] ids3(a) == #[trigger] ids3(x) implies a == x by {
+            step(r, h, 0, a);
+            step(r, h, 0, x);
+            assert(seq![0nat] + a == seq![0nat] + x);
+            assert(a =~= (seq![0nat] + a).subrange(1, a.len() + 1 as int));
+            assert(x =~= (seq![0nat] + x).subrange(1, x.len() + 1 as int));
+        }
+    }
+}
+
+proof fn rpath_len(t: Tree, h: nat, p: Seq<nat>)
+    requires rpath_ok(t, h, p),
+    ensures p.len() == h + 1,
+{
+}
+
+proof fn remove_at_valid(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires valid(t, h, true), names(t, h, ids, c, q),
+    ensures valid(rm_tree(t, h, q, c.idx), rm_height(t, h, q, c.idx), true),
+{
+    valid_is_loose(t, h, true);
+    names_pair_ok(t, h, ids, c, q);
+    if h == 0 { assert(q.len() == 0); }
+    removal_valid(t, h, q.push(c.idx));
+}
+
+// `ExtractIf`: the iteration state is a front and a back cursor. Each
+// `try_next` takes the front (`State::take(false)`), which advances it by
+// `Cursor::next` unless front and back are equal, and on a `true` reply
+// removes the taken pair with both cursors tracked.
+pub struct Ends { pub front: Option<Cur>, pub back: Option<Cur> }
+
+pub open spec fn path_of(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Seq<nat> {
+    choose|q: Seq<nat>| #[trigger] names(t, h, ids, c, q)
+}
+
+pub open spec fn cur_next(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur) -> Option<Cur> {
+    match m_next(t, h, path_of(t, h, ids, c), c.idx) {
+        Some((q2, j)) => Some(Cur { id: ids(q2), idx: j, ht: (h - q2.len()) as nat }),
+        None => None,
+    }
+}
+
+pub open spec fn take_front(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, st: Ends) -> Ends {
+    match st.front {
+        Some(c) => if st.front == st.back { Ends { front: None, back: None } }
+            else { Ends { front: cur_next(t, h, ids, c), back: st.back } },
+        None => st,
+    }
+}
+
+pub open spec fn state_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, st: Ends) -> bool {
+    valid(t, h, true) && inj(t, h, ids)
+        && (st.front matches Some(f) ==> live(t, h, ids, f))
+        && (st.back matches Some(b) ==> live(t, h, ids, b))
+}
+
+pub open spec fn track(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, q: Seq<nat>, c: Cur, o: Option<Cur>) -> Option<Cur> {
+    match o { Some(x) => Some(rm_trk(t, h, ids, q, c, x)), None => None }
+}
+
+/// One `try_next` step: the taken cursor names a pair (the predicate reads
+/// it), the cursors left in the state name other pairs, and after a removal
+/// the state names pairs of the new tree.
+pub proof fn extract_step(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, st: Ends, c: Cur)
+    requires state_ok(t, h, ids, st), st.front == Some(c),
+    ensures
+        live(t, h, ids, c),
+        state_ok(t, h, ids, take_front(t, h, ids, st)),
+        take_front(t, h, ids, st).front != Some(c),
+        take_front(t, h, ids, st).back != Some(c),
+        ({
+            let q = path_of(t, h, ids, c);
+            let s1 = take_front(t, h, ids, st);
+            state_ok(rm_tree(t, h, q, c.idx), rm_height(t, h, q, c.idx), rm_ids(t, h, ids, q, c.idx),
+                Ends { front: track(t, h, ids, q, c, s1.front), back: track(t, h, ids, q, c, s1.back) })
+        }),
+{
+    let q = path_of(t, h, ids, c);
+    assert(names(t, h, ids, c, q));
+    valid_is_loose(t, h, true);
+    let s1 = take_front(t, h, ids, st);
+    if st.front != st.back {
+        next_ok(t, h, q, c.idx);
+        match m_next(t, h, q, c.idx) {
+            Some((q2, j)) => {
+                let f = Cur { id: ids(q2), idx: j, ht: (h - q2.len()) as nat };
+                at_loose(t, h, q2);
+                assert(names(t, h, ids, f, q2));
+                if f == c {
+                    assert(q2 == q);
+                }
+            },
+            None => {},
+        }
+    }
+    let t2 = rm_tree(t, h, q, c.idx);
+    let h2 = rm_height(t, h, q, c.idx);
+    let ids2 = rm_ids(t, h, ids, q, c.idx);
+    remove_at_valid(t, h, ids, c, q);
+    match s1.front {
+        Some(f) => {
+            let fq = path_of(t, h, ids, f);
+            assert(names(t, h, ids, f, fq));
+            remove_at_live(t, h, ids, c, q, f, fq);
+        },
+        None => {},
+    }
+    match s1.back {
+        Some(b) => {
+            let bq = path_of(t, h, ids, b);
+            assert(names(t, h, ids, b, bq));
+            remove_at_live(t, h, ids, c, q, b, bq);
+        },
+        None => {},
+    }
+    if s1.front is None && s1.back is None {
+        rm_inj(t, h, ids, c, q);
+    }
+}
+
+proof fn rm_inj(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires valid(t, h, true), inj(t, h, ids), names(t, h, ids, c, q),
+    ensures inj(rm_tree(t, h, q, c.idx), rm_height(t, h, q, c.idx), rm_ids(t, h, ids, q, c.idx)),
+{
+    let rp = rpair(t, h, q, c.idx);
+    valid_is_loose(t, h, true);
+    names_pair_ok(t, h, ids, c, q);
+    pred_path_ok(t, h, true, q.push(c.idx));
+    rem_paths(t, h, true, rp);
+    let r = rem(t, h, rp);
+    let b = rem_back(t, h, rp);
+    inj_after(t, r, h, ids, b);
+    if shrinks(t, h, q, c.idx) {
+        rem_props(t, h, true, rp);
+        let k = r.kids[0];
+        let ids3 = rm_ids(t, h, ids, q, c.idx);
+        assert forall|a: Seq<nat>, x: Seq<nat>| npath(k, (h - 1) as nat, a) && npath(k, (h - 1) as nat, x)
+            && #[trigger] ids3(a) == #[trigger] ids3(x) implies a == x by {
+            step(r, h, 0, a);
+            step(r, h, 0, x);
+            assert(seq![0nat] + a == seq![0nat] + x);
+            assert(a =~= (seq![0nat] + a).subrange(1, a.len() + 1 as int));
+            assert(x =~= (seq![0nat] + x).subrange(1, x.len() + 1 as int));
+        }
+    }
+}
+
+/// The state that `extract_if` and `try_retain` build: `first_cursor` and
+/// `last_cursor` of a valid map.
+pub proof fn extract_start(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, par: spec_fn(int) -> Option<(int, nat)>)
+    requires valid(t, h, true), linked(t, h, ids, par),
+    ensures ({
+        let f = down(t, h, false);
+        let l = down(t, h, true);
+        state_ok(t, h, ids, Ends {
+            front: if at(t, f).count == 0 { None } else { Some(Cur { id: ids(f), idx: 0, ht: 0 }) },
+            back: if at(t, l).count == 0 { None } else { Some(Cur { id: ids(l), idx: (at(t, l).count - 1) as nat, ht: 0 }) },
+        })
+    }),
+{
+    linked_inj(t, h, ids, par);
+    valid_is_loose(t, h, true);
+    first_last_names(t, h, ids, false);
+    first_last_names(t, h, ids, true);
+}
+
+proof fn first_last_names(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, last: bool)
+    requires loose(t, h),
+    ensures ({
+        let d = down(t, h, last);
+        at(t, d).count > 0 ==> names(t, h, ids, Cur { id: ids(d), idx: if last { (at(t, d).count - 1) as nat } else { 0 }, ht: 0 }, d)
+    }),
+{
+    ends_ok(t, h, last);
+}
+
+
+/// `Cursor::prev`: the last pair of the subtree left of an internal pair,
+/// else the previous pair of the leaf, else the first ancestor pair left of a
+/// non-first edge.
+pub open spec fn m_prev(t: Tree, h: nat, q: Seq<nat>, idx: nat) -> Option<(Seq<nat>, nat)> {
+    let g = (h - q.len()) as nat;
+    if g > 0 {
+        let cq = q.push(idx);
+        let leaf = cq + down(at(t, cq), (g - 1) as nat, true);
+        if at(t, leaf).count == 0 { None } else { Some((leaf, (at(t, leaf).count - 1) as nat)) }
+    } else if idx > 0 {
+        Some((q, (idx - 1) as nat))
+    } else {
+        climb(t, q, true)
+    }
+}
+
+pub proof fn prev_ok(t: Tree, h: nat, q: Seq<nat>, idx: nat)
+    requires loose(t, h), npath(t, h, q), idx < at(t, q).count,
+    ensures match m_prev(t, h, q, idx) {
+        Some((q2, j)) => npath(t, h, q2) && j < at(t, q2).count,
+        None => true,
+    },
+{
+    at_loose(t, h, q);
+    let g = (h - q.len()) as nat;
+    if g > 0 {
+        let cq = q.push(idx);
+        push_step(t, h, q, idx);
+        at_loose(t, h, cq);
+        down_ok(at(t, cq), (g - 1) as nat, true);
+        concat_step(t, h, cq, down(at(t, cq), (g - 1) as nat, true));
+    } else if idx == 0 {
+        climb_ok(t, h, q, true);
+    }
+}
+
+/// A pair path (`search` found a pair) and an edge path (`search` stopped at
+/// a leaf edge) as the node path and the index of the product cursor.
+pub proof fn pair_node(t: Tree, h: nat, p: Seq<nat>)
+    requires loose(t, h), pair_ok(t, h, p),
+    ensures npath(t, h, p.subrange(0, p.len() - 1)),
+        p[p.len() - 1] < at(t, p.subrange(0, p.len() - 1)).count,
+    decreases h,
+{
+    if p.len() > 1 {
+        let r = p.subrange(1, p.len() as int);
+        assert(t.kids.len() == t.count + 1);
+        pair_node(t.kids[p[0] as int], (h - 1) as nat, r);
+        assert(p.subrange(0, p.len() - 1) =~= seq![p[0]] + r.subrange(0, r.len() - 1));
+        step(t, h, p[0], r.subrange(0, r.len() - 1));
+    } else {
+        assert(p.subrange(0, 0) =~= Seq::<nat>::empty());
+    }
+}
+
+pub proof fn edge_node(t: Tree, h: nat, p: Seq<nat>)
+    requires loose(t, h), path_ok(t, h, p),
+    ensures npath(t, h, p.subrange(0, h as int)), p[h as int] <= at(t, p.subrange(0, h as int)).count,
+        at(t, p.subrange(0, h as int)).kids.len() == 0,
+    decreases h,
+{
+    if h > 0 {
+        let r = p.subrange(1, p.len() as int);
+        assert(loose(t.kids[p[0] as int], (h - 1) as nat));
+        edge_node(t.kids[p[0] as int], (h - 1) as nat, r);
+        assert(p.subrange(0, h as int) =~= seq![p[0]] + r.subrange(0, (h - 1) as int));
+        step(t, h, p[0], r.subrange(0, (h - 1) as int));
+        assert(r[(h - 1) as int] == p[h as int]);
+    } else {
+        assert(p.subrange(0, 0) =~= Seq::<nat>::empty());
+    }
+}
+
+/// `BTreeMap::lower` and `upper` (the bounds of `range_state`) in the model.
+pub open spec fn m_lower(t: Tree, h: nat, reply: spec_fn(nat, nat) -> Reply, inclusive: bool) -> Option<(Seq<nat>, nat)> {
+    match m_search(t, h, reply) {
+        Searched::Pair(p) => {
+            let q = p.subrange(0, p.len() - 1);
+            let i = p[p.len() - 1];
+            if inclusive { Some((q, i)) } else { m_next(t, h, q, i) }
+        },
+        Searched::Edge(p) => {
+            let q = p.subrange(0, h as int);
+            let i = p[h as int];
+            if i < at(t, q).count { Some((q, i)) } else { climb(t, q, false) }
+        },
+    }
+}
+
+pub open spec fn m_upper(t: Tree, h: nat, reply: spec_fn(nat, nat) -> Reply, inclusive: bool) -> Option<(Seq<nat>, nat)> {
+    match m_search(t, h, reply) {
+        Searched::Pair(p) => {
+            let q = p.subrange(0, p.len() - 1);
+            let i = p[p.len() - 1];
+            if inclusive { Some((q, i)) } else { m_prev(t, h, q, i) }
+        },
+        Searched::Edge(p) => {
+            let q = p.subrange(0, h as int);
+            let i = p[h as int];
+            if i > 0 { Some((q, (i - 1) as nat)) } else { climb(t, q, true) }
+        },
+    }
+}
+
+/// Whatever the user's comparison replies, a bound is a pair of the tree.
+pub proof fn bounds_ok(t: Tree, h: nat, reply: spec_fn(nat, nat) -> Reply, inclusive: bool)
+    requires valid(t, h, true),
+    ensures
+        match m_lower(t, h, reply, inclusive) { Some((q, j)) => npath(t, h, q) && j < at(t, q).count, None => true },
+        match m_upper(t, h, reply, inclusive) { Some((q, j)) => npath(t, h, q) && j < at(t, q).count, None => true },
+{
+    valid_is_loose(t, h, true);
+    search_paths_ok(t, h, true, reply);
+    match m_search(t, h, reply) {
+        Searched::Pair(p) => {
+            pair_node(t, h, p);
+            let q = p.subrange(0, p.len() - 1);
+            next_ok(t, h, q, p[p.len() - 1]);
+            prev_ok(t, h, q, p[p.len() - 1]);
+        },
+        Searched::Edge(p) => {
+            edge_node(t, h, p);
+            let q = p.subrange(0, h as int);
+            at_loose(t, h, q);
+            climb_ok(t, h, q, false);
+            climb_ok(t, h, q, true);
+        },
+    }
+}
+
+
+/// The ends `range_state` gives `extract_if` (and `try_retain` the
+/// unbounded ones): each end is `first_cursor`/`last_cursor` or a bound, and
+/// a pair of the tree when present; an empty state has none.
+pub open spec fn pos_ok(t: Tree, h: nat, o: Option<(Seq<nat>, nat)>) -> bool {
+    match o { Some((q, j)) => npath(t, h, q) && j < at(t, q).count, None => true }
+}
+
+pub open spec fn as_cur(h: nat, ids: spec_fn(Seq<nat>) -> int, o: Option<(Seq<nat>, nat)>) -> Option<Cur> {
+    match o { Some((q, j)) => Some(Cur { id: ids(q), idx: j, ht: (h - q.len()) as nat }), None => None }
+}
+
+pub open spec fn m_first(t: Tree, h: nat, last: bool) -> Option<(Seq<nat>, nat)> {
+    let d = down(t, h, last);
+    if at(t, d).count == 0 { None } else { Some((d, if last { (at(t, d).count - 1) as nat } else { 0 })) }
+}
+
+pub proof fn range_start(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, par: spec_fn(int) -> Option<(int, nat)>,
+    reply_lo: spec_fn(nat, nat) -> Reply, reply_hi: spec_fn(nat, nat) -> Reply, inc_lo: bool, inc_hi: bool, lo: nat,
+    hi: nat, empty: bool)
+    requires valid(t, h, true), linked(t, h, ids, par),
+    ensures ({
+        let f = if lo == 0 { m_first(t, h, false) } else { m_lower(t, h, reply_lo, inc_lo) };
+        let b = if hi == 0 { m_first(t, h, true) } else { m_upper(t, h, reply_hi, inc_hi) };
+        state_ok(t, h, ids, if empty { Ends { front: None, back: None } }
+            else { Ends { front: as_cur(h, ids, f), back: as_cur(h, ids, b) } })
+    }),
+{
+    linked_inj(t, h, ids, par);
+    valid_is_loose(t, h, true);
+    ends_ok(t, h, false);
+    ends_ok(t, h, true);
+    bounds_ok(t, h, reply_lo, inc_lo);
+    bounds_ok(t, h, reply_hi, inc_hi);
+    let f = if lo == 0 { m_first(t, h, false) } else { m_lower(t, h, reply_lo, inc_lo) };
+    let b = if hi == 0 { m_first(t, h, true) } else { m_upper(t, h, reply_hi, inc_hi) };
+    assert(pos_ok(t, h, f) && pos_ok(t, h, b));
+    match f { Some((q, j)) => { at_loose(t, h, q); assert(names(t, h, ids, as_cur(h, ids, f).unwrap(), q)); }, None => {} }
+    match b { Some((q, j)) => { at_loose(t, h, q); assert(names(t, h, ids, as_cur(h, ids, b).unwrap(), q)); }, None => {} }
+}
+
+
+/// The parent links the product stores (`node::parent`): the root has none,
+/// every other node links to the node one edge up and that edge's index. This
+/// is the node condition's `linked` read at every node, with the root's empty
+/// parent that ends every parent walk of the projected bodies. Distinct
+/// addresses follow from it.
+pub open spec fn linked(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, par: spec_fn(int) -> Option<(int, nat)>) -> bool {
+    par(ids(Seq::empty())) is None
+        && forall|q: Seq<nat>| #[trigger] npath(t, h, q) && q.len() > 0 ==>
+            par(ids(q)) == Some((ids(q.subrange(0, q.len() - 1)), q[q.len() - 1]))
+}
+
+proof fn linked_eq(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, par: spec_fn(int) -> Option<(int, nat)>,
+    a: Seq<nat>, b: Seq<nat>)
+    requires linked(t, h, ids, par), npath(t, h, a), npath(t, h, b), ids(a) == ids(b),
+    ensures a == b,
+    decreases a.len(),
+{
+    if a.len() == 0 && b.len() == 0 {
+        assert(a =~= b);
+    } else if a.len() > 0 && b.len() > 0 {
+        let pa = a.subrange(0, a.len() - 1);
+        let pb = b.subrange(0, b.len() - 1);
+        prefix_step(t, h, a);
+        prefix_step(t, h, b);
+        assert(par(ids(a)) == par(ids(b)));
+        linked_eq(t, h, ids, par, pa, pb);
+        assert(a =~= pa.push(a[a.len() - 1]));
+        assert(b =~= pb.push(b[b.len() - 1]));
+    } else if a.len() > 0 {
+        assert(par(ids(a)) is Some);
+        assert(b =~= Seq::<nat>::empty());
+    } else {
+        assert(par(ids(b)) is Some);
+        assert(a =~= Seq::<nat>::empty());
+    }
+}
+
+pub proof fn linked_inj(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, par: spec_fn(int) -> Option<(int, nat)>)
+    requires linked(t, h, ids, par),
+    ensures inj(t, h, ids),
+{
+    assert forall|a: Seq<nat>, b: Seq<nat>| npath(t, h, a) && npath(t, h, b)
+        && #[trigger] ids(a) == #[trigger] ids(b) implies a == b by {
+        linked_eq(t, h, ids, par, a, b);
+    }
+}
+
+}
+}

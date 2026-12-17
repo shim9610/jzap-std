@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'd425771eec94eb8587a6c176421836435580c0e658291ece0d9f04ca08ecd1db',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: '186fa0d30077460b694611a682aeb130f6b70535ed654b76c6d85f57f2ccad9a',
+    MODEL: '89892f3ef99dc1a245bf59f0fc05b0ea43e26537b3cdebe9e58a4d96964cf906',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -198,6 +198,9 @@ HELPER_ASSUMES = {'pooled': ['count<=11']}
 VACANT = "impl<'a, K, V, P: AllocationPolicy> VacantEntry<'a, K, V, P> {"
 OCCUPIED = "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {"
 REPAIR = "impl<K, V, P: AllocationPolicy> Drop for Repair<'_, K, V, P> {"
+CURSOR = 'impl<K, V> Cursor<K, V> {'
+STATE = 'pub(super) struct State<K, V> {'
+EXTRACT = 'TryIterator\n    for ExtractIf<'
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
              ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
@@ -223,7 +226,13 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('btree_map.rs', '', 'pub fn first_entry('), ('btree_map.rs', '', 'pub fn last_entry('),
              ('entry.rs', OCCUPIED, 'pub fn remove_entry(self)'), ('iter.rs', '', 'pub(super) unsafe fn first('),
              ('iter.rs', '', 'pub(super) unsafe fn last('), ('bulk.rs', '', 'unsafe fn fix_packed_border('),
-             ('bulk.rs', REPAIR, 'fn drop(&mut self)')]
+             ('bulk.rs', REPAIR, 'fn drop(&mut self)'),
+             # Iterator checkpoint (ExtractIf): the cursor steps, the state step and the start states.
+             ('iter.rs', CURSOR, 'unsafe fn next('), ('iter.rs', CURSOR, 'unsafe fn prev('),
+             ('iter.rs', STATE, 'unsafe fn take('), ('operations.rs', EXTRACT, 'fn try_next('),
+             ('operations.rs', '', 'fn lower<'), ('operations.rs', '', 'fn upper<'),
+             ('operations.rs', '', 'fn range_state<'), ('operations.rs', '', 'pub fn try_extract_if<'),
+             ('operations.rs', '', 'pub fn try_retain<')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -234,14 +243,18 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             'lscan_props', 'split_path_ok', 'place_returns_the_pair', 'link_refines', 'clone_links_give_the_source',
             'border_valid', 'side_valid', 'split_off_valid', 'steals_spine', 'msplit_spine', 'fix_packed_valid',
             'psteals_props', 'packed_construction_valid', 'first_path_ok', 'last_path_ok', 'pred_path_ok',
-            'removal_valid']
+            'removal_valid',
+            # Iterator model (part E).
+            'next_ok', 'prev_ok', 'ends_ok', 'merge_live', 'steal_left_live', 'steal_right_live', 'rem_paths',
+            'rem_live', 'names_pair_ok', 'remove_at_live', 'extract_step', 'extract_start', 'pair_node',
+            'edge_node', 'bounds_ok', 'range_start', 'linked_inj']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 157
+MINIMUM_VERIFIED = 213
 
 
 def strip(text):
@@ -497,6 +510,24 @@ def text_controls(root=ROOT):
              '                Some(Self::new(node, n, 0))')
         return PINS, STATEMENTS
     refused('projected-cursor-last-body-changed', cursor_last_changed)
+
+    def cursor_next_changed(work):
+        edit(work / 'src/collections/btree_map/iter.rs', '                if i < node::len(p) {\n                    return Some(Self::new(p, i, h));',
+             '                if i <= node::len(p) {\n                    return Some(Self::new(p, i, h));')
+        return PINS, STATEMENTS
+    refused('projected-cursor-next-body-changed', cursor_next_changed)
+
+    def extract_if_changed(work):
+        edit(work / 'src/collections/btree_map/operations.rs', '                    let mut tracked = [self.state.front, self.state.back];',
+             '                    let mut tracked = [self.state.front, None];')
+        return PINS, STATEMENTS
+    refused('projected-extract-if-body-changed', extract_if_changed)
+
+    def range_state_changed(work):
+        edit(work / 'src/collections/btree_map/operations.rs', '            Bound::Excluded(k) => self.lower(k, false),',
+             '            Bound::Excluded(k) => self.lower(k, true),')
+        return PINS, STATEMENTS
+    refused('projected-range-state-body-changed', range_state_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -643,6 +674,28 @@ KANI_CONTROLS = [
 # Part B and C defects: a weakened statement or model in a copy; Verus must
 # report at least one error (not a syntax or type error).
 VERUS_CONTROLS = [
+    # Iterator model (part E): each defect leaves a tracked or stepped cursor outside the tree.
+    ('merge-leaves-right-cursors', MODEL,
+     "    if c.id == ids(seq![s + 1]) { Cur { id: ids(seq![s]), idx: l + 1 + c.idx, ht: (h - 1) as nat } }",
+     "    if c.id == ids(seq![s + 1]) { c }"),
+    ('leaf-removal-keeps-later-indices', MODEL,
+     "    if c.id == ids(Seq::empty()) && c.idx > j { Cur",
+     "    if c.id == ids(Seq::empty()) && c.idx > j + 1 { Cur"),
+    ('next-climbs-past-the-last-pair', MODEL,
+     "        else if i < at(t, p).count { Some((p, i)) } else { climb(t, p, back) }",
+     "        else if i <= at(t, p).count { Some((p, i)) } else { climb(t, p, back) }"),
+    ('steal-right-separator-at-the-parent-height', MODEL,
+     "Cur { id: ids(seq![s]), idx: p.kids[s as int].count, ht: (h - 1) as nat } }",
+     "Cur { id: ids(seq![s]), idx: p.kids[s as int].count, ht: h } }"),
+    ('swap-keeps-the-predecessor-cursor', MODEL,
+     "idx: rp[h as int], ht: 0 }) { c } else { tr }",
+     "idx: rp[h as int], ht: 0 }) { tr } else { tr }"),
+    ('parent-walk-without-a-root', MODEL,
+     "    par(ids(Seq::empty())) is None\n        && forall|q: Seq<nat>|",
+     "    true\n        && forall|q: Seq<nat>|"),
+    ('take-keeps-the-taken-front', MODEL,
+     "            else { Ends { front: cur_next(t, h, ids, c), back: st.back } },",
+     "            else { Ends { front: Some(c), back: st.back } },"),
     ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
     ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
      "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),

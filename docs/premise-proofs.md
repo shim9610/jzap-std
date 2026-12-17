@@ -15700,3 +15700,29 @@ Not run:
 - `scripts/source_certificate.py`;
 - `cargo test` and clippy (only a `cfg(kani)` module changed);
 - Miri.
+
+#### Owner decision: the pointer returned by `storage::allocate` (2026-12-17)
+
+Context: the two Box caller rows that block the `InitSlot` and `Prefix`
+owners (`src/boxed.rs:81`, `src/boxed/slice.rs:58`) pass the fresh result of
+`storage::allocate` to the call. The owner was asked whether that pointer is
+left stated, trusted, or proved, and decided to split it in two:
+
+1. **Trusted.** What the system allocator returns: a non-null result of
+   `alloc::alloc::alloc` / `alloc_zeroed` for a valid non-zero layout is
+   storage of that layout that no other live allocation overlaps. This is the
+   fixed trust item `allocator-storage` (issue #16 approval (3): values given
+   by std, the allocator and the OS). No tool proves the system allocator.
+2. **Proved, not trusted.** What the library's own body does with it:
+   `allocate_impl` returns `Ok(ptr)` only with the allocator's non-null result
+   unchanged, or, for a zero-size layout, a non-null address aligned to
+   `layout.align()`. This part must be proved on the product source and is
+   not accepted as trust at any call site.
+
+Terms: proof only. No product behaviour change; `cfg(kani)`- or Verus-only
+lines in a product file need the machine-code identity check. Whether part 2
+can be proved without the reserve/commit call-site work that was deferred in
+`b2935d0` is not yet known; the unit first reports that, and stops if the
+proof needs that deferred scope, a new kind of trust, or a new proof form.
+Until part 2 is verified by the coordinator, the two Box rows and the
+`InitSlot` / `Prefix` rows stay `premise-stated-not-proved`.

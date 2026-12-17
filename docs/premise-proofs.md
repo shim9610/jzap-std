@@ -16572,3 +16572,117 @@ Rows that would move, by contract (45 rows: 39 on
 | `btree_packed_border_caller` | 4 |
 
 The other 176 B-tree rows stay: blocked on a model (146) or on callers (30).
+
+### B-tree iterator checkpoint, part 1: `ExtractIf` (not counted)
+
+This checkpoint opens the iterator group. Part 1 covers `ExtractIf`: the
+cursor that `ExtractIf::try_next` passes to `remove_at`, and the two cursors
+the iterator keeps across each removal. `BorrowState` (the borrowed
+iterators) and `IntoIter` (the owning iterator) are parts 2 and 3. Product
+source is unchanged; only the Verus model and the scripts changed.
+
+**The model (part E of `tools/direct-verus/btree-tree-model.rs`).** Part E
+is a separate module, so the queries of parts A to D keep their context.
+
+- *Cursors and addresses.* The product keeps a cursor as a node address, a
+  pair index and a height. The model names a node of the `Tree` by its path
+  of edges and gives each node its address through `ids`, a function from
+  paths to addresses. `names` says that a cursor points at the node of a
+  path, with its height and an index below the node's count. `live` says
+  that some path is named. `inj` says that distinct nodes have distinct
+  addresses.
+- *Operations.* Each node operation of the removal gives three things: the
+  new tree, the map `back` from each new path to the old path of the same
+  node, and the cursor update that the pinned body of `remove_at` applies to
+  each tracked cursor. The operations are `merge`, `steal_left`,
+  `steal_right`, `remove_leaf`, the swap with the predecessor and one
+  `shrink_root` step.
+- *Cursor steps.* `m_next` and `m_prev` are `Cursor::next` and
+  `Cursor::prev`, with the parent walk `climb`. `m_lower` and `m_upper` are
+  the bounds of `range_state`.
+
+**Theorems.**
+
+| Theorem | Statement |
+| --- | --- |
+| `next_ok`, `prev_ok` | A step from a pair of the tree gives a pair of the tree or `None`. `next_ok` also shows that the result differs from the start cursor. |
+| `merge_live`, `steal_left_live`, `steal_right_live` | After the operation, each cursor that named a pair names a pair of the new tree, and addresses stay distinct. |
+| `rem_paths`, `rem_live` | The same along a whole removal path with every repair, for each cursor other than the removed pair. |
+| `remove_at_live` | `remove_at` keeps the map valid and its addresses distinct. Every tracked cursor other than `c` still names a pair. |
+| `names_pair_ok` | A named cursor is a pair path (`pair_ok`), so `removal_valid` applies to the cursor `ExtractIf` passes. |
+| `extract_step` | One `try_next`: the taken cursor names a pair (the predicate reads it). The front and back left in the state name other pairs. After a removal with both tracked, the state names pairs of the new tree. |
+| `extract_start`, `range_start`, `bounds_ok` | The start states of `try_retain` and `try_extract_if` name pairs: `first_cursor`, `last_cursor` and the bounds `lower` and `upper` (including the `Cursor::next`/`prev` and parent-walk cases), or the empty state. |
+| `linked_inj` | Distinct addresses follow from the parent links (see the reading below). |
+
+**What part 1 proves, and what it does not.**
+
+- *Proved:* every cursor that `ExtractIf` reads, passes or keeps is a pair of
+  the current tree: its index is below the node's count, its height is the
+  node's height, and its address is the node's.
+- *Not proved:* that a tracked cursor still points at the same pair after a
+  removal. The iteration order of `ExtractIf` is therefore not a theorem
+  here. The rows need only the first property: the cursor and parent indices,
+  the heights and the node shape that `remove_at` and its kernels use.
+
+**Reading of the parent links (reviewed projection).** `extract_start` and
+`range_start` take `linked`:
+
+- the root has no parent;
+- every other node's parent link is the node one edge up, with that edge's
+  index.
+
+`linked` is the node condition's `linked`, read at every node, together with
+the root's empty parent. The same reading is already behind every projected
+parent walk: the `remove_at` loop, `plan_insert`, `Cursor::first` and
+`Cursor::last`. It is not a solver result. From it, `linked_inj` proves the
+distinct addresses that the start states need. Inside the iteration,
+distinctness is carried by the theorems above, not assumed again.
+
+**New pinned projected bodies:**
+
+- `Cursor::next`, `Cursor::prev` and `State::take`;
+- `ExtractIf::try_next`, `try_extract_if` and `try_retain`;
+- `range_state`, `lower` and `upper`.
+
+The new bodies of `btree_callers.BODIES` are `range_state`,
+`try_extract_if` and `try_retain`; the others were already pinned there.
+
+**New controls:**
+
+| Kind | Controls |
+| --- | --- |
+| Text | `projected-cursor-next-body-changed`, `projected-extract-if-body-changed`, `projected-range-state-body-changed` |
+| Verus | `merge-leaves-right-cursors`, `leaf-removal-keeps-later-indices`, `next-climbs-past-the-last-pair`, `steal-right-separator-at-the-parent-height`, `swap-keeps-the-predecessor-cursor`, `parent-walk-without-a-root`, `take-keeps-the-taken-front` |
+
+In each Verus control, the defect leaves a tracked or stepped cursor
+outside the tree.
+
+**Rows that would move.** These contracts lose the blocker "ExtractIf passes
+`remove_at` a cursor from the iterator state":
+
+| Contract | Rows |
+| --- | --- |
+| `btree_actual_merge` | 2 |
+| `btree_actual_steal_left` | 2 |
+| `btree_actual_steal_right` | 2 |
+| `btree_actual_remove_leaf` | 2 |
+| `btree_rebalance_caller` | 7 |
+| `btree_shrink_caller` | 2 |
+
+Together that is 17 rows. Each carries the label "iterator model: tracked and
+stepped cursors stay pairs of the tree (index, height, address), not the same
+pair; distinct addresses from the parent links of the node condition
+(reviewed projection)". The removal writer's theorems in the row checker
+now also include `remove_at_live`.
+
+**Still open:**
+
+- `btree_actual_leaf_edge` (`BorrowState`), for part 2;
+- `btree_actual_drop_skip` (`IntoIter`), for part 3;
+- `btree_cursor_state`, which also holds the `BorrowState` and `IntoIter`
+  literals and the auto-trait rows.
+
+After the iterator group come the range, view, destruction, traversal and
+credit models, then the primitive contracts.
+
+The receipts of this checkpoint are recorded in the next section, once run.

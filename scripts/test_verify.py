@@ -1451,7 +1451,7 @@ class PremiseTests(unittest.TestCase):
                          [PROVED, STATED_NOT_PROVED, UNPROVED, UNPROVED, STATED_NOT_PROVED, STATED_NOT_PROVED])
         self.assertEqual(rows[-1]['contract'], 'lookup_path_read')
         from premise_status import INSTANTIATED, TRUSTED
-        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, 'local-induction@projection': 0, 'model-projection@sampled-kani': 0, 'model-projection@kani-k46': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
+        self.assertEqual(obligation_counts(rows), {PROVED: 1, INSTANTIATED: 0, 'instantiated-kani@method': 0, 'instantiated-kani+local': 0, 'instantiated-kani+trust': 0, 'instantiated-kani+guard': 0, TRUSTED: 0, 'pinned-drop-model': 0, 'relaxed-projection': 0, 'pinned-ownership-induction': 0, 'pinned-ownership-induction+trust': 0, 'pinned-credit-induction': 0, 'pinned-credit-induction+trust': 0, 'pinned-handle-induction': 0, 'pinned-handle-induction+trust': 0, 'auto-trait-shadow': 0, 'no-premise@pinned-chain': 0, 'local-induction@projection': 0, 'model-projection@sampled-kani': 0, 'model-projection@kani-k46': 0, STATED_NOT_PROVED: 3, UNPROVED: 2})
         # Without a verified lemma the B+ ancestor row is unproved, not connected.
         self.assertEqual(obligations(owner, string, (area,), verified - {'lookup_path_read'}, lookup)[-1]['disposition'], UNPROVED)
         with self.assertRaisesRegex(AssertionError, 'B\\+ ancestor read moved'):
@@ -1464,7 +1464,7 @@ class PremiseTests(unittest.TestCase):
         from source_certificate import BPLUS_ANCESTOR, obligation_counts, obligations
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         vec = {'checked_owner_length', 'split_owner', 'shortened_owner', 'owner_to_array',
                'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'}
         # Issue #16, Vec and Box local premises: seven more, restated as the exact invariant.
@@ -1476,7 +1476,9 @@ class PremiseTests(unittest.TestCase):
                    'dedup_in_owner', 'kani:suffix_guard_restores_every_admitted_original_length',
                    'kani:within_capacity_push_preserves_every_numeric_owner'}
         self.assertEqual(set(INSTANTIATED_KANI), {'buffer_reserve', 'buffer_push', 'buffer_finish', 'buffer_collect', 'buffer_append',
-                                                  'owned_iterator_cursor'} | vec | decided)
+                                                  'owned_iterator_cursor'} | vec | decided
+                         # Owner decision of 2026-12-17: Capacity closed as an owner.
+                         | {'capacity_bytes'})
         self.assertEqual({c for c, r in INSTANTIATED_KANI.items() if r.get('form') == 'expanded'},
                          {'memory_reserve', 'insertion_before_moves', 'internal_copy_before_append', 'drain_constructor'} | restated
                          | {'retained_in_owner', 'dedup_in_owner'})
@@ -1515,7 +1517,7 @@ class PremiseTests(unittest.TestCase):
         # Vec capacity contracts of rule A, and the nine group B contracts (issue #16:
         # scratch_pop_caller, seven heap guard callers and the set_len wrapper), and the two
         # compaction contracts (owner decision of 2026-12-10).
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 90)
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 91)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -1525,6 +1527,13 @@ class PremiseTests(unittest.TestCase):
         for other in (dict(vsite, file='src/clone.rs'), dict(vsite, context='Vec < u8 , P , L >')):
             with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
                 check_instantiated(ROOT, closed, [(other, 'drain_constructor')])
+        # Owner decision of 2026-12-17: Capacity has the element as its one type parameter.
+        csite = dict(file='src/capacity.rs', function='layout', context='Capacity < T >')
+        check_instantiated(ROOT, closed, [(csite, 'capacity_bytes')])
+        for other in (dict(csite, file='src/vec.rs'), dict(csite, context='Capacity < u8 >'),
+                      dict(csite, context='Capacity < [T ; 2] >')):
+            with self.assertRaisesRegex(AssertionError, 'outside a function of the owner'):
+                check_instantiated(ROOT, closed, [(other, 'capacity_bytes')])
         site = dict(file='src/boxed/buffer.rs', function='push', context='Buffer < T , P >')
         check_instantiated(ROOT, closed, [(site, 'buffer_push')])
         for other in (dict(site, file='src/vec.rs'), dict(site, context='Buffer < u8 , P >')):
@@ -1580,7 +1589,7 @@ class PremiseTests(unittest.TestCase):
         heap = list(local_acceptance.verify_binary_heap_contracts())
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         self.assertEqual(set(local_acceptance.LEFT), {'heap_peek_caller', 'heap_restore_caller'})
         for contract in heap:
             expected = STATED_NOT_PROVED if contract in local_acceptance.LEFT else INSTANTIATED_LOCAL
@@ -1605,7 +1614,7 @@ class PremiseTests(unittest.TestCase):
         import heap_callers
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         self.assertEqual(set(la.check(ROOT, closed)), set(la.CONTRACTS))
 
         def copy(tmp):
@@ -2195,7 +2204,7 @@ class PremiseTests(unittest.TestCase):
         from premise_status import INSTANTIATED_LOCAL, INSTANTIATED_TRUST, STATED_NOT_PROVED, disposition
         closed = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
                   'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'VecDeque': dict(closed=True),
-                  'IntoIter': dict(closed=True)}
+                  'IntoIter': dict(closed=True), 'Capacity': dict(closed=True)}
         self.assertEqual(la.basis('scratch_buf_copy_caller'), INSTANTIATED_TRUST)
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},
@@ -2526,7 +2535,10 @@ class OwnerWordTests(unittest.TestCase):
                           # Issue #16, Vec and Box local premises: the pair owner IntoIter.
                           'iterator-inner-not-closed', 'iterator-harness-assumption', 'iterator-unmapped-transition',
                           'iterator-field-write', 'iterator-field-lend', 'iterator-unmapped-literal', 'iterator-pattern',
-                          'iterator-third-field', 'iterator-getter-writes'])
+                          'iterator-third-field', 'iterator-getter-writes',
+                          # Owner decision of 2026-12-17: core-semantics at the for_slice literal only.
+                          'core-semantics-other-capacity-site', 'core-semantics-other-owner-site',
+                          'core-semantics-body-changed'])
         self.assertTrue(all(r['detected'] for r in results), results)
 
     def test_borrows_of_other_fields_are_counted_not_bound(self):
@@ -3400,7 +3412,7 @@ class VecLocalPremiseTests(unittest.TestCase):
     """Issue #16, Vec and Box local premises: each basis assignment is refused under its controls."""
     CLOSED = {'Buffer': dict(closed=True), 'Vec': dict(closed=True), 'BinaryHeap': dict(closed=True),
               'ScratchBuf': dict(closed=True), 'Scratch': dict(closed=True), 'IntoIter': dict(closed=True),
-              'VecDeque': dict(closed=True)}
+              'VecDeque': dict(closed=True), 'Capacity': dict(closed=True)}
 
     def copy(self, tmp):
         shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
@@ -4162,6 +4174,95 @@ class GroupATrustRowTests(unittest.TestCase):
                         text.index("elif group in ('G10','G11','G12','G09','G05'):contract='transferred_credit'"))
         import check_unsafe_inventory
         self.assertEqual(check_unsafe_inventory.EXPECTED['G05'], 31)
+
+
+class PinnedChainTests(unittest.TestCase):
+    """Owner decision of 2026-12-17: the four get_unchecked rows of the [T; N] clones take a pinned chain.
+    The four controls of the decision, each refused."""
+
+    def copy(self, tmp):
+        shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+        shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+        return Path(tmp)
+
+    def refused(self, file, old, new, message):
+        import pinned_chain
+        with self.subTest(file=file, new=new), tempfile.TemporaryDirectory() as tmp:
+            root = self.copy(tmp)
+            path = root / file
+            text = path.read_text()
+            self.assertEqual(text.count(old), 1, (file, old))
+            path.write_text(text.replace(old, new))
+            with self.assertRaisesRegex(AssertionError, message):
+                pinned_chain.check(root)
+
+    def test_chain_is_pinned_and_rows_are_reported_apart(self):
+        import pinned_chain
+        from premise_status import NAMED_BASES, PINNED_CHAIN, PINNED_CHAIN_CHECKED, PROVED, STATED_NOT_PROVED, UNPROVED, disposition
+        self.assertEqual(len(pinned_chain.check(ROOT)), 9)
+        self.assertNotEqual(PINNED_CHAIN, PROVED)
+        self.assertIn(PINNED_CHAIN, NAMED_BASES)
+        site = dict(file='src/clone.rs', function='try_clone', context='[T ; N]', expression='unsafe { self.get_unchecked(i) }')
+        full = {'pinned_index_chain', PINNED_CHAIN_CHECKED, pinned_chain.TARGET}
+        self.assertEqual(disposition('pinned_index_chain', full, None, site), PINNED_CHAIN)
+        self.assertEqual(disposition('pinned_index_chain', full - {'pinned_index_chain'}, None, site), UNPROVED)
+        for missing in (PINNED_CHAIN_CHECKED, pinned_chain.TARGET):
+            self.assertEqual(disposition('pinned_index_chain', full - {missing}, None, site), STATED_NOT_PROVED)
+        for function in ('try_clone_into', 'try_clone_in', 'try_clone_into_in'):
+            self.assertEqual(disposition('pinned_index_chain', full, None, dict(site, function=function)), PINNED_CHAIN)
+
+    def test_a_changed_body_anywhere_on_the_chain_is_refused(self):
+        # One edit per link that keeps the named links but changes the body.
+        for file, old, new in (
+                ('src/init/driver.rs', '        result?;\n', '        result?;\n        let _ = end;\n'),
+                ('src/init/prefix.rs', '    prefix.state = Checked::new(0);\n    Ok(())', '    prefix.state = Checked::new(0);\n    let _ = length;\n    Ok(())'),
+                ('src/init/prefix.rs', '    slot.finish().map_err(InitError::Storage)\n}', '    let _ = index;\n    slot.finish().map_err(InitError::Storage)\n}'),
+                ('src/init.rs', '        self.initialized = true;\n        Ok(())\n    }\n}', '        self.initialized = true;\n        let _ = N;\n        Ok(())\n    }\n}'),
+                ('src/clone.rs', '    Ok(unsafe { storage.assume_init() })', '    let _ = N;\n    Ok(unsafe { storage.assume_init() })'),
+                ('src/clone.rs', '            unsafe { self.get_unchecked(i) }.try_clone_into(element)\n        })\n        .map_err(',
+                 '            unsafe { self.get_unchecked(i) }.try_clone_into(element)\n        })\n        .map(|value| value)\n        .map_err(')):
+            self.refused(file, old, new, 'pinned chain body changed')
+
+    def test_an_index_modified_between_the_driver_and_the_row_is_refused(self):
+        for file, old, new in (
+                ('src/init/driver.rs', '        let result = step(index);', '        let result = step(index + 1);'),
+                ('src/init/prefix.rs', '|index| unsafe {\n        initialize_one(ptr, index, initialize)', '|index| unsafe {\n        initialize_one(ptr, index + 1, initialize)'),
+                ('src/init/prefix.rs', '    initialize(index, &mut slot)', '    initialize(index + 1, &mut slot)'),
+                ('src/clone.rs', '        slot.write(f(index)?)', '        slot.write(f(index + 1)?)'),
+                ('src/clone.rs', '            unsafe { self.get_unchecked(i) }.try_clone()', '            unsafe { self.get_unchecked(i + 1) }.try_clone()'),
+                ('src/clone.rs', '            unsafe { self.get_unchecked(i) }.try_clone_into_in(budget, element)', '            unsafe { self.get_unchecked(i + 1) }.try_clone_into_in(budget, element)')):
+            self.refused(file, old, new, 'pinned chain (link|body) changed')
+
+    def test_a_start_other_than_zero_or_another_length_is_refused(self):
+        self.refused('src/init/prefix.rs', '        state: Checked::new(0),', '        state: Checked::new(1),', 'pinned chain link changed')
+        self.refused('src/init/prefix.rs', 'super::driver::run(&mut prefix.state, length,', 'super::driver::run(&mut prefix.state, length + 1,',
+                     'pinned chain link changed')
+        self.refused('src/init.rs', 'prefix::initialize(self.ptr.cast::<T>(), N, &mut initialize)', 'prefix::initialize(self.ptr.cast::<T>(), N + 1, &mut initialize)',
+                     'pinned chain link changed')
+        self.refused('src/clone.rs', 'crate::init::prefix::initialize(ptr, N, &mut initialize)', 'crate::init::prefix::initialize(ptr, N + 1, &mut initialize)',
+                     'pinned chain link changed')
+        # The model contract stays requires-free and starts from 0.
+        self.refused('tools/memory-proof/raw-owner.verus.rs', 'fn pinned_index_chain(n:usize)\n{', 'fn pinned_index_chain(n:usize)\n    requires n>0,\n{',
+                     'pinned chain model changed')
+        self.refused('tools/memory-proof/raw-owner.verus.rs', '    let mut state=crate::Checked::new(0usize);\n    let _=crate::init::driver::run(&mut state,n,|index:usize| -> (out:Result<(),()>)\n        requires index<n,',
+                     '    let mut state=crate::Checked::new(1usize);\n    let _=crate::init::driver::run(&mut state,n,|index:usize| -> (out:Result<(),()>)\n        requires index<n,',
+                     'pinned chain model changed')
+
+    def test_the_form_applied_to_any_other_row_is_refused(self):
+        import pinned_chain
+        from premise_status import PINNED_CHAIN_CHECKED, STATED_NOT_PROVED, disposition
+        full = {'pinned_index_chain', PINNED_CHAIN_CHECKED, pinned_chain.TARGET}
+        site = dict(file='src/clone.rs', function='try_clone', context='[T ; N]', expression='unsafe { self.get_unchecked(i) }')
+        for other in (dict(site, function='array_from_fn', context=''), dict(site, context='Reverse < T >'), dict(site, file='src/vec.rs'),
+                      dict(site, expression='unsafe { storage . assume_init () }'), dict(site, expression='unsafe { self.get_unchecked(i + 1) }')):
+            with self.assertRaisesRegex(AssertionError, 'applied to another row'):
+                disposition('pinned_index_chain', full, None, other)
+        # Another contract never takes the basis through this path.
+        self.assertFalse(pinned_chain.row('prefix_storage_connection', site))
+        self.assertEqual(disposition('prefix_storage_connection', {'prefix_storage_connection', PINNED_CHAIN_CHECKED, pinned_chain.TARGET}, None, site),
+                         STATED_NOT_PROVED)
+        text = (ROOT / 'scripts/caller_bindings.py').read_text()
+        self.assertEqual(text.count("contract='pinned_index_chain'"), 1)
 
 
 if __name__=='__main__':unittest.main()

@@ -241,7 +241,7 @@ FOUNDATION_GROUPS=(
     'vec-element-loops deque-closure heap-closure scratch-closure '
 ).split()
 
-FOUNDATION_CONTROLS=205
+FOUNDATION_CONTROLS=207
 
 
 def commands(out,profiles):
@@ -646,6 +646,11 @@ def main():
     from premise_status import ALLOCATION_CHECKED
     allocation_closure.check(ROOT);allocation_closure.check_rows(ROOT)
     verified|={ALLOCATION_CHECKED}|{'kani-control:'+c['name'] for c in shared['allocation_closure'].get('kani_controls',[]) if c['detected']}
+    # Owner decision of 2026-12-17: the four get_unchecked rows take the pinned chain.
+    import pinned_chain
+    from premise_status import PINNED_CHAIN_CHECKED
+    pinned_chain.check(ROOT)
+    verified|={PINNED_CHAIN_CHECKED}
     # Issue #16 unit 6: the composition of the two closures (pinned-handle-induction).
     import handle_closure
     handle_closure.check_sources(ROOT);handle_closure.check_initialization(ROOT);handle_closure.check_rows(ROOT)

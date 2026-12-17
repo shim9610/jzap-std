@@ -1235,6 +1235,15 @@ OWNER_INVARIANT = {
                                      'exchange of try_clone_from and every method of the iterator (zero-sized element, '
                                      'Unmetered, LengthLimit of any word and Unlimited), on a Vec closed by '
                                      'scripts/owner_closure.py; every other use of the two fields is a pinned read']),
+    # Owner decision of 2026-12-17 (issue #16, group A): Capacity closed in the instantiated-kani
+    # form. The harness invariant layout::array::<T>(count).is_ok() implies this text.
+    'Capacity': dict(requires='{cap}asint*sizeasint<=isize::MAXasint',
+                     files=('src/capacity.rs',),
+                     instantiations=['T = () for every constructor literal and library call of '
+                                     'Capacity::from_validated_raw (zero-sized element; scripts/owner_closure.py)',
+                                     'T = u8, u64, [u64; 200] and a 64-aligned 64-byte type for the constructors, the '
+                                     'from_validated_raw literal and the call in VecDeque::from_vec, with '
+                                     'storage::deallocate stubbed']),
 }
 _BUFFER_EVIDENCE = ('scripts/owner_closure.py reports Buffer closed at the zero-sized element (constructor new, the '
                     'writes of reserve, push, append and finish, the lends of collect and collect_rest, each under '
@@ -1253,7 +1262,13 @@ _ITER_EVIDENCE = ('scripts/owner_closure.py reports the pair owner IntoIter (src
                   'harness that assumes only the pair invariant and the Vec invariant and asserts both on every exit, every '
                   'other use of its two private fields a pinned read, and Vec closed; the maintained requires is the pair '
                   'invariant front <= back <= cap with the byte bound of the Vec capacity')
-_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE, 'IntoIter': _ITER_EVIDENCE}
+_CAPACITY_EVIDENCE = ('scripts/owner_closure.py reports Capacity closed (owner decision of 2026-12-17): the literals of '
+                      'empty, try_new and from_validated_raw and the call in VecDeque::from_vec under closure harnesses '
+                      'that assert layout::array::<T>(count).is_ok(), the literal of for_slice under core-semantics '
+                      '(its body pinned), and the call in the public unsafe Vec::from_raw_parts under '
+                      'public-unsafe-caller; the maintained requires cap * size <= isize::MAX is implied by the '
+                      'harness invariant, vacuous at T = () and asserted at the sized instantiations')
+_EVIDENCE = {'Buffer': None, 'Vec': _VEC_EVIDENCE, 'IntoIter': _ITER_EVIDENCE, 'Capacity': _CAPACITY_EVIDENCE}
 INSTANTIATED_KANI = {
     'buffer_reserve': dict(owner='Buffer', maintained='tools/memory-proof/owner-state.verus.rs',
                            words=dict(len='len', cap='cap'), call_requires=()),
@@ -1315,6 +1330,9 @@ INSTANTIATED_KANI = {
        for name in ('checked_index_before_access', 'removal_before_moves', 'swap_remove_before_moves',
                     'spare_view_before_slice', 'owned_resize_in_owner', 'clone_within_owner',
                     'owned_iterator_constructor')},
+    # Owner decision of 2026-12-17 (issue #16, group A): every row in Capacity<T>.
+    'capacity_bytes': dict(owner='Capacity', maintained='tools/direct-verus/layout-adapters.rs',
+                           words=dict(cap='cap'), call_requires=()),
 }
 
 
@@ -1391,7 +1409,9 @@ def check_instantiated(root, closure, rows=(), verified=None, groups=None):
             continue
         owner = INSTANTIATED_KANI[contract]['owner']
         context = re.sub(r'\s+', '', site.get('context', ''))
-        assert site.get('file') in OWNER_INVARIANT[owner]['files'] and context.startswith(owner + '<T,'), \
+        # Capacity has the element as its one type parameter (owner decision of 2026-12-17).
+        assert site.get('file') in OWNER_INVARIANT[owner]['files'] and (
+            context.startswith(owner + '<T,') or (owner == 'Capacity' and context == owner + '<T>')), \
             ('instantiated-kani row outside a function of the owner generic in its element', contract, site)
     # trust-boundary (issue #16, unit 9): exactly one fixed item, checked; not listed.
     check_trusted(root, rows)
@@ -1456,9 +1476,6 @@ STATED = {
               'staged_collection_extent (tools/direct-verus/vec-adapters.rs) restates the same '
               'requires',
               ['staged_collection_extent']),
-    **_stated('Capacity cap * size <= isize::MAX: Capacity::from_validated_raw is an unsafe constructor '
-              'whose bound is a caller obligation (src/capacity.rs), not a verified invariant',
-              ['capacity_bytes']),
     **_stated('write > 0 is required (tools/direct-verus/state-adapters.rs:27); the try_dedup_by '
               'closure that calls previous_kept is unverified Rust',
               ['c_previous_kept']),
@@ -1618,20 +1635,33 @@ _TRUSTED_ROWS = {name: dict(status=TRUSTED, basis=TRUSTED, item=item, evidence=T
                  for name, item in TRUST_BOUNDARY.items()}
 _tables = (ESTABLISHED, STATED, _INSTANTIATED_ROWS, _TRUSTED_ROWS, _LOCAL_ROWS, PINNED_DROP_CONTRACTS)
 assert sum(map(len, _tables)) == len(set().union(*_tables)), 'a contract has two premise statuses'
-PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS, **PINNED_DROP_CONTRACTS}
+_CHAIN_ROWS = {'pinned_index_chain': dict(status='no-premise@pinned-chain', basis='no-premise@pinned-chain',
+                                         evidence='scripts/pinned_chain.py (owner decision of 2026-12-17): the bound i < N from '
+                                                  'the directly verified init::driver::run, through the pinned bodies of '
+                                                  'prefix::initialize (from 0), initialize_one and try_init_array / array_from_fn; '
+                                                  'a text pin, not a solver proof')}
+assert not set(_CHAIN_ROWS) & set().union(*_tables), 'a contract has two premise statuses'
+PREMISES = {**ESTABLISHED, **STATED, **_INSTANTIATED_ROWS, **_TRUSTED_ROWS, **_LOCAL_ROWS, **PINNED_DROP_CONTRACTS, **_CHAIN_ROWS}
 
 PROVED = 'solver-and-source-connected'
+# Owner decision of 2026-12-17 (scripts/pinned_chain.py): a requires-free contract tied to its four
+# rows by a chain of pinned product bodies. The connection is a text pin, not a solver proof, so the
+# rows are reported under this name, apart from solver-proved rows. A row has it only while the chain
+# is checked on this source (PINNED_CHAIN_CHECKED, added by the certificate after
+# pinned_chain.check passes) and the driver's direct target is verified.
+PINNED_CHAIN = 'no-premise@pinned-chain'
+PINNED_CHAIN_CHECKED = 'pinned-chain:checked'
 STATED_NOT_PROVED = 'premise-stated-not-proved'
 UNPROVED = 'unproved'
 # Every disposition, in report order. The approved named bases are separate.
 DISPOSITIONS = (PROVED, INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP,
-                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, LOCAL_INDUCTION,
-                SAMPLED_PROJECTION, HASH_FOLLOWUP, STATED_NOT_PROVED, UNPROVED)
+                RELAXED, OWNERSHIP, OWNERSHIP_TRUST, CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN,
+                LOCAL_INDUCTION, SAMPLED_PROJECTION, HASH_FOLLOWUP, STATED_NOT_PROVED, UNPROVED)
 # The named bases: reported under their own names; they do not block completion.
 # The two B-tree bases are in this list under the owner's temporary non-blocking
 # exception of 2026-12-09 (they rely on a reviewed projection).
 NAMED_BASES = (INSTANTIATED, METHOD_KANI, INSTANTIATED_LOCAL, INSTANTIATED_TRUST, INSTANTIATED_GUARD, TRUSTED, PINNED_DROP, RELAXED, OWNERSHIP, OWNERSHIP_TRUST,
-               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, LOCAL_INDUCTION, SAMPLED_PROJECTION)
+               CREDIT, CREDIT_TRUST, HANDLE, HANDLE_TRUST, AUTO_TRAIT, PINNED_CHAIN, LOCAL_INDUCTION, SAMPLED_PROJECTION)
 # The follow-up bases (owner decision d2be10c): reported under their own names and
 # counts in a separate group; their rows block completion.
 FOLLOW_UP = (HASH_FOLLOWUP,)
@@ -1662,6 +1692,12 @@ def disposition(contract, verified, closure=None, site=None):
     if contract not in verified:
         return UNPROVED
     status = premise(contract)['status']
+    if status == PINNED_CHAIN:
+        import pinned_chain
+        # Refuses a row outside the four; stated until the chain is checked and the driver verified.
+        on_chain = site is not None and pinned_chain.row(contract, site)
+        return PINNED_CHAIN if on_chain and PINNED_CHAIN_CHECKED in verified and pinned_chain.TARGET in verified \
+            else STATED_NOT_PROVED
     basis = row_basis(contract, site, verified)
     if basis == 'direct-source':
         return PROVED

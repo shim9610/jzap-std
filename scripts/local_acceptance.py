@@ -363,6 +363,162 @@ DEQUE_KERNELS = {
         (DEQUE_EDIT, 'Repair', 'drop'): (1, 'deque_retain_caller'),
         (DEQUE_ITER, 'Finish', 'drop'): (2, 'deque_drain_finish_guard')}),
 }
+# Issue #16, group B (applied by precedent on 2026-12-10): the PeekMut and heap
+# Drain guards by the guard induction of the VecDeque Drain (instantiated-kani+guard,
+# confirmed 2026-12-08), each with its own Kani proof of the product guard.
+HEAP_ITER = 'src/collections/binary_heap/iter.rs'
+_PG = 'collections::binary_heap::proofs::peek_guard::peek_'
+_DG = 'collections::binary_heap::iter::drain_guard_proofs::drain_'
+HEAP_GUARDS = {
+    'PeekMut': dict(
+        file=HEAP, spec=('spec fn peek_guard(', 'specfnpeek_guard(len:usize,original:usize,cap:usize)->bool{'
+                         '0<len&&(original==0||(len==1&&1<original&&original<=cap))'),
+        constructor=('heap_peek_entry', 'out.is_some()==>peek_guard(len,out.unwrap(),cap)'),
+        # Writer set of the guard words in the hash-pinned binary_heap.rs (compacted text).
+        writers={'literal': (r'PeekMut\{', 1), 'original_len store': (r'\.original_len=[^=]', 1),
+                 'original_len uses': (r'\boriginal_len\b', 6), 'heap store': (r'\.heap=[^=]', 0),
+                 'lends of the heap field': (r'&mut(?:\w+\.)+heap\b', 4), 'original_len borrow': (r'&mut(?:\w+\.)+original_len\b', 0)},
+        methods=(r'\.original_len\.(\w+)\(', {'is_none': 1, 'take': 2}),
+        proof='src/collections/binary_heap/peek_guard_proofs.rs',
+        invariant=('fn closure_peek_invariant<', 'guard.heap.len()>0&&matchguard.original_len{None=>true,'
+                   'Some(n)=>guard.heap.len()==1&&n.get()>1&&n.get()<=guard.heap.capacity(),}'),
+        harnesses={
+            _PG + 'constructor_establishes_the_invariant': (
+                ['Some(guard)=>{assert!(closure_peek_invariant(&guard));'], ['guard-heap-peek-construct']),
+            _PG + 'steps_preserve_the_invariant': (
+                ['assert!(closure_peek_invariant(&guard));assert!(guard.heap.capacity()==cap);'], ['guard-heap-peek-hidden-length']),
+            _PG + 'end_restores_the_owner_invariant': (
+                ['drop(guard);assert!(heap.len()==restored);', 'assert!(heap.len()==restored-1);'], ['guard-heap-peek-restore-length']),
+        }),
+    'Drain': dict(
+        file=HEAP_ITER, spec=('spec fn heap_drain_guard(', 'specfnheap_drain_guard(len:usize,cap:usize,span:crate::span::Span)->bool{'
+                              'len==0&&span.wf()&&span@.back<=cap'),
+        constructor=('heap_drain_entry', 'heap_drain_guard(0,cap,out)'),
+        writers={'literal': (r'Self\{heap,span\}', 1), 'span store': (r'\.span=[^=]', 0), 'heap store': (r'\.heap=[^=]', 0),
+                 'span uses': (r'\bspan\b', 12), 'span borrow': (r'&mut(?:\w+\.)+span\b', 0)},
+        methods=(r'\.span\.(\w+)\(', {'front': 2, 'len': 4, 'next': 1, 'next_back': 1, 'clear': 1}),
+        proof='src/collections/binary_heap/drain_guard_proofs.rs',
+        invariant=('fn closure_drain_invariant<', 'drain.heap.len()==0&&drain.span.front()<=drain.span.back()'
+                   '&&drain.span.back()<=drain.heap.capacity()'),
+        harnesses={
+            _DG + 'constructor_establishes_the_invariant': (
+                ['letdrain=heap.drain();assert!(closure_drain_invariant(&drain));'], ['guard-heap-drain-span']),
+            _DG + 'steps_preserve_the_invariant': (
+                ['assert!(closure_drain_invariant(&drain));assert!(drain.heap.capacity()==cap);'], ['guard-heap-drain-next-from-back']),
+            _DG + 'drop_restores_the_owner_invariant': (
+                ['drop(drain);assert!(heap.len()==0&&heap.capacity()==cap);closure_exit(&heap,max);'], ['guard-heap-drain-drop-length']),
+        }),
+}
+# contract -> (guard, rows as (file, impl, function, call text or None), the guard conjunct,
+# the ensures text that a word-changing caller must have, or None).
+_PEEK_FACT = 'peek_guard(len,original,cap)'
+HEAP_GUARD_CALLERS = {
+    'heap_peek_deref_guard': ('PeekMut', [(HEAP, 'PeekMut', 'deref', None)], _PEEK_FACT, None),
+    'heap_peek_deref_mut_guard': ('PeekMut', [(HEAP, 'PeekMut', 'deref_mut', None)], _PEEK_FACT, 'peek_guard(out.0,out.1,cap)'),
+    'heap_peek_restore_guard': ('PeekMut', [(HEAP, 'PeekMut', 'drop', 'core::set_len('), (HEAP, 'PeekMut', 'pop', 'core::set_len(')],
+                                _PEEK_FACT, None),
+    'heap_drain_remaining_guard': ('Drain', [(HEAP_ITER, 'Drain', 'remaining', None)], 'heap_drain_guard(len,cap,span)', None),
+    'heap_drain_next_guard': ('Drain', [(HEAP_ITER, 'Drain', 'next', None)], 'heap_drain_guard(len,cap,*old(span))',
+                              'heap_drain_guard(len,cap,*final(span))'),
+    'heap_drain_next_back_guard': ('Drain', [(HEAP_ITER, 'Drain', 'next_back', None)], 'heap_drain_guard(len,cap,*old(span))',
+                                   'heap_drain_guard(len,cap,*final(span))'),
+    'heap_drain_drop_guard': ('Drain', [(HEAP_ITER, 'Drain', 'drop', None)], 'heap_drain_guard(len,cap,*old(span))',
+                              'heap_drain_guard(len,cap,*final(span))'),
+}
+# The set_len wrapper, discharged only by its callers: the pinned product call table
+# (file, impl, function) -> (calls, maintained caller). heap_drain_set_len_zero is a
+# requires-free caller (premise_status: no-premise).
+HEAP_SET_LEN = dict(pattern=r'\bset_len\(', calls={
+    (HEAP, 'PeekMut', 'deref_mut'): (1, 'heap_peek_deref_mut_guard'), (HEAP, 'PeekMut', 'drop'): (1, 'heap_peek_restore_guard'),
+    (HEAP, 'PeekMut', 'pop'): (1, 'heap_peek_restore_guard'), (CORE, '', 'pop_nonempty'): (1, 'heap_pop_caller'),
+    (HEAP_ITER, 'Drain', 'new'): (1, 'heap_drain_set_len_zero')})
+HEAP_NO_PREMISE = ('heap_drain_set_len_zero',)
+# Issue #16, group B (owner decision of 2026-12-10): the compaction transitions
+# keep_live and remove_live take the verified-caller discharge across two owners.
+# Every product call is one of the two pinned sites, each verified against the
+# function's requires: compact_one is direct-source (target vec-compaction), and
+# VecDeque::try_retain_mut has the accepted maintained caller deque_retain_caller.
+COMPACTION_FILE = 'src/compaction.rs'
+COMPACTION_MODEL = 'tools/direct-verus/state-adapters.rs'
+COMPACTION_FUNCTIONS = {'c_keep_live': 'keep_live', 'c_remove_live': 'remove_live'}
+COMPACTION_DIRECT = ('src/vec/compaction_driver.rs', 'fn compact_one<', 'letread=state.read();letwrite=state.written();letkeep=step(read,write)?;ifkeep{state.keep_live();}else{state.remove_live();}act(read,write,keep);Ok(keep)', 'direct:vec-compaction')
+COMPACTION_DEQUE = ('deque_retain_caller', ('deque/edit.rs', '', 'pub fn try_retain_mut<'))
+# (file, function) -> occurrences of each name in src/ outside cfg(kani) items, tests and comments.
+COMPACTION_SITES = {
+    (COMPACTION_FILE, 'keep_live'): {'keep_live': 1}, (COMPACTION_FILE, 'remove_live'): {'remove_live': 1},
+    ('src/vec/compaction_driver.rs', 'compact_one'): {'keep_live': 1, 'remove_live': 1},
+    ('src/deque/edit.rs', 'try_retain_mut'): {'keep_live': 1, 'remove_live': 1},
+}
+
+
+def strip_cfg_items(text, cfgs=('kani', 'test')):
+    """`text` without the items that carry `#[cfg(kani)]` or `#[cfg(test)]`."""
+    from owner_closure import block as item_block
+    for cfg in cfgs:
+        while True:
+            m = re.search(r'#\[cfg\(' + cfg + r'\)\]', text)
+            if not m:
+                break
+            rest = text[m.end():]
+            brace, semi = rest.find('{'), rest.find(';')
+            if semi != -1 and (brace == -1 or semi < brace):
+                end = m.end() + semi + 1
+            else:
+                end = m.end() + brace + 2 + len(item_block(text, m.end() + brace))
+            text = text[:m.start()] + text[end:]
+    return text
+
+
+def compaction_scan(root):
+    """(file, function) -> name -> count of keep_live/remove_live in src/, outside cfg(kani)
+    items (and the files only they include), tests and comments."""
+    from owner_closure import strip_comments
+    root = Path(root)
+    found = {}
+    for path in sorted((root / 'src').rglob('*.rs')):
+        rel = str(path.relative_to(root))
+        text = strip_comments(path.read_text())
+        if path.name.endswith('proofs.rs'):
+            continue
+        text = strip_cfg_items(text)
+        fns, _ = functions(text)
+        for m in re.finditer(r'\b(keep_live|remove_live)\b', text):
+            inside = [x for x in fns if x[3] <= m.start() < x[2]]
+            fn = max(inside, key=lambda x: x[3])[0] if inside else ''
+            found.setdefault((rel, fn), {})
+            found[(rel, fn)][m.group(1)] = found[(rel, fn)].get(m.group(1), 0) + 1
+    # A proof file is excluded only when every declaration of it is under cfg(kani).
+    for path in sorted((root / 'src').rglob('*proofs.rs')):
+        if not re.search(r'\b(keep_live|remove_live)\b', path.read_text()):
+            continue
+        decls = [p for p in (root / 'src').rglob('*.rs')
+                 if re.search(r'#\[path\s*=\s*"' + re.escape(path.name) + r'"\]', p.read_text())]
+        assert decls and all(re.search(r'#\[cfg\(kani\)\]\s*#\[path\s*=\s*"' + re.escape(path.name) + r'"\]', p.read_text())
+                             for p in decls), ('compaction proof file not only under cfg(kani)', str(path))
+    return found
+
+
+def check_compaction(root, name, verified):
+    """The verified-caller discharge of keep_live/remove_live across two owners."""
+    import deque_callers
+    from owner_closure import strip_comments
+    from verify_edit_loops import block
+    assert name in COMPACTION_FUNCTIONS, ('compaction discharge outside its two functions', name)
+    assert compaction_scan(root) == COMPACTION_SITES, ('compaction call sites changed', compaction_scan(root))
+    file, head, pinned, target = COMPACTION_DIRECT
+    source = strip_comments((Path(root) / file).read_text())
+    assert source.count(head) == 1 and compact(block(source, head)) == pinned, ('pinned compaction call site changed', file)
+    spec = compact(source[:source.index(head)].rsplit('#[inline', 1)[-1])
+    assert 'verus_spec(' in spec, ('direct-source caller lost its specification', file)
+    if verified is not None:
+        assert target in verified, ('direct-source caller of the compaction transition is not verified', target)
+    caller, key = COMPACTION_DEQUE
+    function = COMPACTION_FUNCTIONS[name]
+    assert ('guard.state.' + function + '();') in deque_callers.BODIES.get(key, ''), ('pinned compaction call site changed', key)
+    assert ('state.' + function + '()') in deque_callers.CALLERS.get(caller, []), ('maintained caller lost the call', caller)
+    return caller
+
+
 # contract -> entry. `owner_words`: the (i)/(ii) mapping, or None for a contract
 # discharged by its callers. `rows`: (file, impl, function, call text or None).
 CONTRACTS = {
@@ -422,7 +578,10 @@ CONTRACTS = {
            ('scratch_truncate_caller', 'old', 'cap', SLICE_STORAGE, ('truncate',)),
            ('scratch_resize_init_caller', 'len', 'cap', SLICE_STORAGE, ('try_resize_with_init',)),
            ('scratch_copy_caller', 'len', 'cap', SLICE_STORAGE + SOURCE_SLICE, ('copy_admitted', 'try_extend_copy')),
-           ('scratch_cloned_caller', 'start', 'cap', (), ('try_extend_cloned',)))},
+           ('scratch_cloned_caller', 'start', 'cap', (), ('try_extend_cloned',)),
+           # Issue #16, group B (applied by precedent, 2026-12-10): the is_empty guard of pop is
+           # modeled in the caller, as for the VecDeque entry callers; no local fact.
+           ('scratch_pop_caller', 'len', 'cap', SLICE_STORAGE, ('pop',)))},
     'scratch_buf_cloned_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
                                       owner_words=dict(WORDS, len='start'), storage=False, local={},
                                       rows=[(OWNED, 'ScratchBuf', 'try_extend_cloned', None)]),
@@ -442,6 +601,16 @@ CONTRACTS = {
     **{name: dict(area='deque', owner='VecDeque', wrapper=None, model=DEQUE_MODEL, product=None, kernel=True,
                   owner_words=None, local={}, rows=[(f, impl, fn, None) for f, impl, fn in row['rows']])
        for name, row in DEQUE_KERNELS.items()},
+    **{name: dict(area='heap-guard', owner='Vec', wrapper='BinaryHeap', product=None, guard=guard, heap_guard=True,
+                  owner_words=WORDS, local={fact: dict(kind='heap-guard', guard=guard, preserved=preserved)},
+                  rows=rows)
+       for name, (guard, rows, fact, preserved) in HEAP_GUARD_CALLERS.items()},
+    'heap_set_len_caller': dict(area='heap-guard', owner='Vec', wrapper='BinaryHeap', product=None, kernel=True,
+                                heap_kernel=True, owner_words=None, local={}, rows=[(CORE, '', 'set_len', None)]),
+    **{name: dict(area='compaction', owner='VecDeque', owners=('Vec', 'VecDeque'), wrapper=None, model=COMPACTION_MODEL,
+                  product=None, compaction=True, owner_words=None, local=CALLERS,
+                  rows=[(COMPACTION_FILE, 'Compaction', function, None)])
+       for name, function in COMPACTION_FUNCTIONS.items()},
     # Rule C: the source of the copy is the borrowed `&[T]` argument.
     'scratch_buf_copy_caller': dict(area='scratch', wrapper='ScratchBuf', model=SCRATCH_MODEL, product=None,
                                     owner_words=WORDS, local={}, trust=dict(SOURCE_SLICE),
@@ -449,13 +618,14 @@ CONTRACTS = {
 }
 # Maintained callers without rows, accepted only as callers: (i) and (ii).
 ENTRIES = {name: dict(owner_words=WORDS, local={}) for name in
-           ('heap_from_vec_caller', 'heap_append_caller', 'heap_retain_repair_caller', 'heap_extend_repair_caller')}
+           ('heap_from_vec_caller', 'heap_append_caller', 'heap_retain_repair_caller', 'heap_extend_repair_caller',
+            'heap_peek_entry', 'heap_drain_entry')}
 # Left stated, with the reason (checked to be the complement of CONTRACTS).
 LEFT = {
     'heap_restore_caller': 'Hole::drop runs as drop glue: there is no product call to a verified caller and no callee '
                            'to stub; its value storage is the stack slot of the hole',
-    'heap_peek_caller': 'the rows are in Deref::deref and DerefMut::deref_mut, entered from user code: the fact '
-                        '0 < len is the PeekMut guard invariant, not discharged by a caller or a stub of the rule',
+    'heap_peek_caller': 'no row since issue #16 group B: the Deref and DerefMut rows are bound to the PeekMut guard '
+                        'callers (HEAP_GUARDS); the contract stays as written, without rows',
 }
 
 
@@ -649,7 +819,23 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
         for owner in owners(row):
             assert closure.get(owner, {}).get('closed') is True, ('instantiated-kani+local owner is not closed', name, owner)
         local = split(root, name, row)
-        if row.get('kernel'):
+        if row.get('compaction'):
+            accept(check_compaction(root, name, verified), stack + (name,))
+        elif row.get('heap_kernel'):
+            table = deque_call_table(root, HEAP_SET_LEN['pattern'], (HEAP, CORE, HEAP_ITER))
+            pinned = {site: count for site, (count, _) in HEAP_SET_LEN['calls'].items()}
+            assert table == pinned, ('heap set_len call table changed', table)
+            for site, (_, caller) in HEAP_SET_LEN['calls'].items():
+                assert reaches(heap_callers.CALLERS, caller, name) and caller != name, \
+                    ('maintained caller does not reach the contract', caller, name)
+                if caller in HEAP_NO_PREMISE:
+                    check_no_premise(root, caller)
+                    continue
+                assert caller in CONTRACTS and any(site == r[:3] for r in CONTRACTS[caller]['rows']) \
+                    or caller == 'heap_pop_caller' and site == (CORE, '', 'pop_nonempty'), \
+                    ('heap set_len call outside the rows of its maintained caller', site, caller)
+                accept(caller, stack + (name,))
+        elif row.get('kernel'):
             import deque_callers
             table = deque_call_table(root, DEQUE_KERNELS[name]['pattern'])
             pinned = {site: count for site, (count, _) in DEQUE_KERNELS[name]['calls'].items()}
@@ -674,6 +860,10 @@ def check(root=ROOT, closure=None, rows=(), verified=None, groups=None):
         else:
             for fact in local:
                 discharge = row['local'][fact]
+                if discharge['kind'] == 'heap-guard':
+                    check_heap_guard(root, name, fact, discharge, closed, groups)
+                    accept(HEAP_GUARDS[discharge['guard']]['constructor'][0], stack + (name,))
+                    continue
                 if discharge['kind'] == 'reservation':
                     check_reservation(root, discharge, closed, groups)
                     continue
@@ -708,11 +898,67 @@ def basis(name):
     return TRUST_BASIS if row.get('trust') else BASIS
 
 
-def deque_call_table(root, pattern):
+def check_no_premise(root, name):
+    """A requires-free maintained caller of the heap model, recorded as no-premise."""
+    import premise_status
+    text = (Path(root) / MODEL).read_text()
+    rest = text[text.index('\nfn ' + name + '('):]
+    assert 'requires' not in rest[:rest.index('\n{')], ('no-premise heap caller has a requires clause', name)
+    assert premise_status.premise(name)['basis'] == 'no-premise', ('heap caller is not recorded as no-premise', name)
+
+
+def check_heap_guard(root, name, fact, discharge, closed, groups):
+    """Guard induction for one heap guard caller: the pinned guard predicate; the
+    constructor entry ensures it and a word-changing caller ensures it again; the
+    writer set of the guard words in the hash-pinned product file; and the Kani
+    proof of the product guard (harnesses run by the certificate, admissible, on a
+    closed owner, with pinned assertions and product-defect controls)."""
+    import verify_source
+    from owner_closure import admissible, strip_comments
+    root = Path(root)
+    guard = HEAP_GUARDS[discharge['guard']]
+    model = (root / MODEL).read_text()
+    head, pinned = guard['spec']
+    assert model.count(head) == 1, ('guard invariant definition missing or duplicated', head)
+    start = model.index(head)
+    assert compact(model[start:model.index('\n}\n', start)]) == pinned, ('guard invariant definition changed', head)
+
+    def header(caller):
+        rest = model[model.index('\nfn ' + caller + '('):]
+        return compact(rest[:rest.index('\n{')])
+    entry, ensured = guard['constructor']
+    assert ensured in header(entry).split('ensures', 1)[-1], ('guard constructor does not ensure the invariant', name)
+    if discharge['preserved']:
+        assert discharge['preserved'] in header(name).split('ensures', 1)[-1], ('guard caller does not preserve the invariant', name)
+    source = compact(strip_comments((root / guard['file']).read_text()))
+    for label, (pattern, count) in guard['writers'].items():
+        assert len(re.findall(pattern, source)) == count, ('guard writer set changed', label, len(re.findall(pattern, source)))
+    pattern, expected = guard['methods']
+    methods = {}
+    for method in re.findall(pattern, source):
+        methods[method] = methods.get(method, 0) + 1
+    assert methods == expected, ('guard word uses changed', methods)
+    proof = compact(strip_comments((root / guard['proof']).read_text()))
+    ihead, ipinned = guard['invariant']
+    assert proof.count(compact(ihead)) == 1 and ipinned in proof, ('Kani guard invariant changed', name)
+    controls = {row[0]: row[5] for row in verify_source.CONTROLS}
+    for harness, (assertions, defects) in guard['harnesses'].items():
+        assert harness in groups, ('guard harness not in a group the certificate runs', harness)
+        uses = set()
+        reason = admissible(root, harness, 'lend', {}, uses=uses)
+        assert reason is None, ('guard harness not admissible', harness, reason)
+        assert uses <= closed, ('guard harness assumes an owner that is not closed', harness, uses)
+        for text in assertions:
+            assert proof.count(text) == 1, ('guard harness assertion changed', harness, text)
+        for control in defects:
+            assert controls.get(control) == harness, ('guard harness without its product defect control', harness, control)
+
+
+def deque_call_table(root, pattern, files=None):
     """(file, impl, function) -> number of product calls matching `pattern` in the deque files."""
     from owner_closure import strip_comments
     table = {}
-    for f in (DEQUE, DEQUE_EDIT, DEQUE_ITER, DEQUE_TRAITS):
+    for f in files or (DEQUE, DEQUE_EDIT, DEQUE_ITER, DEQUE_TRAITS):
         text = strip_comments((Path(root) / f).read_text())
         fns, impls = functions(text)
         # Only impl items (at the start of a line), not `impl Trait` in argument position.
@@ -804,6 +1050,8 @@ def check_guard(root, name, fact):
 
 def owners(row):
     """The closure owners a contract rests on: its owner and its wrapper, if any."""
+    if row.get('owners'):
+        return tuple(row['owners'])
     owner = row.get('owner', 'Vec')
     wrapper = row.get('wrapper', 'BinaryHeap' if owner == 'Vec' else None)
     return (owner,) + ((wrapper,) if wrapper else ())
@@ -812,6 +1060,9 @@ def owners(row):
 def instantiations(row):
     if row.get('area') == 'vec':
         return [VEC_INSTANTIATIONS]
+    if row.get('compaction'):
+        return ['every word for the direct-source caller compact_one (target vec-compaction); T = () for '
+                'VecDeque::try_retain_mut through deque_retain_caller on the VecDeque owner closed jointly with Vec']
     if row.get('owner') == 'VecDeque':
         return ['T = () (zero-sized element, where head is 0 and the pointer is dangling) for every VecDeque '
                 'constructor and write, jointly with Vec (scripts/owner_closure.py); 15 head stores are not executed '

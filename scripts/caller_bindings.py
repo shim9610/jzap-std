@@ -370,7 +370,9 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         elif f=='src/init.rs' and fn in ('write','finish','mark_initialized','disarm_field'):
             expected='self.initialized='+('true' if fn in ('write','mark_initialized') else 'false')
             assert e==expected,('unbound initialization state',row)
-            contract='prefix_storage_connection'
+            # Issue #16, group A (applied by precedent on 2026-12-10): the two stores of the public
+            # unsafe fns are bound to their documented contracts (trust-boundary, public-unsafe-caller).
+            contract={'mark_initialized':'init_mark_initialized_caller','disarm_field':'init_disarm_field_caller'}.get(fn,'prefix_storage_connection')
         elif e=='*self=replacement':
             # A complete Rust owner/value is moved, not a raw numeric state.
             # New owners are covered by the constructor/transition closure.
@@ -560,7 +562,8 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
             assert set(actual)=={'count','element'} and actual['element']=='PhantomData',items
             expected='Checked::new(logical_capacity(mem::size_of::<T>(),0,limit))' if fn=='empty' else 'Checked::new(count)'
             assert actual['count']==expected,items
-            contract='empty_owner' if fn=='empty' else 'boxed_to_owner' if fn=='for_slice' else 'capacity_bytes'
+            # Issue #16, group A: the for_slice count is the bytes of a safe slice (core-semantics).
+            contract='empty_owner' if fn=='empty' else 'slice_capacity_caller' if fn=='for_slice' else 'capacity_bytes'
         elif ctor == 'Prefix':
             assert f=='src/init/prefix.rs' and fn=='initialize', items
             assert actual==dict(ptr='ptr',state='Checked::new(0)'), items
@@ -733,6 +736,16 @@ def check(root,generated,rows,unsafe_rows,kani_harnesses):
         if row['kind'] not in ('unsafe_block','macro_unsafe_block'):continue
         f,fn=row['file'],row['function'];group=row.get('group','')
         if (f,fn) in WRITES:contract=WRITES[(f,fn)][0]
+        # Issue #16, group A (applied by precedent on 2026-12-10): four unsafe blocks whose premise is
+        # one item of the trust boundary. try_copy_slice_from keeps its inventory group G05; only its
+        # contract changes. Each block must be the pinned one (premise_status.TRUST_TEXT pins the bodies).
+        elif (f,fn)==('src/clone.rs','try_copy_slice_from'):
+            assert group=='G05' and compact(row['context']).startswith('[T;N]'),('unbound array slice block',row)
+            contract='array_slice_trust_caller'
+        elif (f,fn)==('src/clone.rs','try_copy_slice'):contract='copy_slice_trust_caller'
+        elif (f,fn)==('src/clone.rs','array_from_fn') and 'prefix::initialize(' in compact(row['expression']):
+            contract='local_array_initialize_caller'
+        elif (f,fn)==('src/init.rs','from_raw'):contract='init_from_raw_caller'
         elif group in ('G10','G11','G12','G09','G05'):contract='transferred_credit'
         elif f=='src/vec/edit.rs' and fn=='fill':contract='splice_fill_loop'
         elif f=='src/vec/edit.rs':

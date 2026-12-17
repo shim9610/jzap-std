@@ -30,15 +30,20 @@ fn scratch_push_caller(s:RawStorage,len:usize,cap:usize)->(out:Option<(usize,usi
   None => None,
  }
 }
-// Scratch::pop
-fn scratch_pop_caller(s:RawStorage,len:usize,cap:usize)->(index:usize)
- requires raw_valid(s),s.cap==cap,0<len,len<=cap,
- ensures index<cap,index+1==len,
+// Scratch::pop, entered with the owner (issue #16, group B): the `is_empty`
+// guard of the product body is modeled here instead of being stated.
+fn scratch_pop_caller(s:RawStorage,len:usize,cap:usize)->(out:Option<usize>)
+ requires raw_valid(s),s.cap==cap,len<=cap,
+ ensures match out {Some(index) => index<cap && index+1==len,None => len==0},
 {
+ // `if self.is_empty() { return None; }`.
+ if len==0 {
+  return None;
+ }
  let index=crate::slice::geometry::retired_last(len);
  // `storage.get_unchecked(index)` on the slice of `cap` cells.
  let _slot=initialized_caller(s,index,cap);
- index
+ Some(index)
 }
 // Scratch::truncate: the dropped suffix lies inside the old prefix.
 fn scratch_truncate_caller(s:RawStorage,len:usize,old:usize,cap:usize)->(count:usize)
@@ -182,6 +187,41 @@ fn scratch_admitted_length_caller(new_len:usize,cap:usize)->(out:Option<usize>)
  ensures match out {Some(end) => end==new_len && end<=cap,None => new_len>cap},
 {
  crate::slice::geometry::admitted_end(0,new_len,cap)
+}
+// Issue #16, group B: requires-free callers (precedent: `empty_owner`, and
+// the rows that hold for every word).
+//
+// Scratch::new: the literal `len: Checked::new(0)` over any borrowed storage.
+fn scratch_empty_owner(cap:usize)->(len:usize)
+ ensures len==0,len<=cap,
+{
+ 0
+}
+// Rollback::drop of Scratch::try_extend and OwnedRollback::drop of
+// ScratchBuf::try_extend: the guard word `original` is only passed to the safe
+// `truncate`, which keeps the length when `original >= len` and shortens it
+// otherwise, for every word.
+fn scratch_rollback_original(original:usize,len:usize)->(out:usize)
+ ensures out<=len,original<len ==> out==original,original>=len ==> out==len,
+{
+ // `if len >= old { return; }` of truncate, then `self.len = Checked::new(len)`.
+ if original>=len {
+  len
+ } else {
+  original
+ }
+}
+// Scratch::from_bytes: `slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), bytes.len())`.
+// `s` is the storage of the safe `&mut [u8]` argument; its validity is the
+// trust-boundary item core-semantics (a safe slice, and `MaybeUninit<u8>` has
+// the layout of `u8`).
+spec fn safe_byte_slice(s:RawStorage)->bool {
+    raw_valid(s) && s.size==1 && s.align==1
+}
+fn scratch_bytes_storage_caller(s:RawStorage)->(address:usize)
+ requires safe_byte_slice(s),
+{
+ slice_caller(s,0,s.cap)
 }
 }
 fn main() {}

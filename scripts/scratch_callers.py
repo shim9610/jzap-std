@@ -34,12 +34,28 @@ BODIES={
   'geometry::admitted_end(0,new_len,self.capacity()).ok_or(Error::Capacity)?;ifmem::size_of::<T>()==0&&T::copy_witness().is_some(){returnunsafe{self.values.try_set_len(new_len)};}self.values.try_resize(new_len,value)',
  ('scratch/owned.rs', '', 'fn try_clone_from('):
   'geometry::admitted_end(0,source.len(),self.capacity()).ok_or(Error::Capacity)?;ifsource.is_empty(){self.clear();returnOk(());}ifT::copy_witness().is_some()&&!mem::needs_drop::<T>(){self.clear();returnunsafe{self.copy_admitted(source.as_slice(),source.len())};}letoriginal=self.len();self.try_extend_cloned(source.as_slice())?;drop(self.values.try_drain(..original)?);Ok(())',
+ ('scratch.rs', '', 'pub fn new('):
+  'Self{storage,len:Checked::new(0),}',
+ ('scratch.rs', "impl<T> Drop for Rollback<'_, '_, T> {", 'fn drop('):
+  'self.owner.truncate(self.original)',
+ ('scratch.rs', '', 'pub fn try_extend<E>('):
+  'letmutinput=input.try_into_iter().map_err(InitError::Initialize)?;letoriginal=self.len();letguard=Rollback{owner:self,original,};whileletSome(value)=input.try_next().map_err(InitError::Initialize)?{guard.owner.try_push(value).map_err(|r|InitError::Storage(r.error))?;}mem::forget(guard);Ok(())',
+ ('scratch.rs', '', 'pub fn from_bytes('):
+  'letstorage=unsafe{slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(),bytes.len())};Self::new(storage)',
+ ('scratch/owned.rs', 'Drop for OwnedRollback<', 'fn drop('):
+  'self.owner.truncate(self.original)',
+ ('scratch/owned.rs', '', 'pub fn try_extend<E>('):
+  'letmutinput=input.try_into_iter().map_err(InitError::Initialize)?;letoriginal=self.len();letguard=OwnedRollback{owner:self,original,};whileletSome(value)=input.try_next().map_err(InitError::Initialize)?{guard.owner.try_push(value).map_err(|r|InitError::Storage(r.error))?;}mem::forget(guard);Ok(())',
 }
 # Maintained caller -> product calls its text must contain.
 CALLERS={
  'scratch_prefix_caller':['slice_caller(s,0,len)'],
  'scratch_push_caller':['crate::slice::geometry::admitted_end(len,1,cap)', 'initialized_caller(s,len,cap)'],
- 'scratch_pop_caller':['crate::slice::geometry::retired_last(len)', 'initialized_caller(s,index,cap)'],
+ 'scratch_pop_caller':['iflen==0{returnNone;}', 'crate::slice::geometry::retired_last(len)', 'initialized_caller(s,index,cap)'],
+ # Issue #16, group B: requires-free callers and the trust row of from_bytes.
+ 'scratch_empty_owner':['0'],
+ 'scratch_rollback_original':['iforiginal>=len{len}else{original}'],
+ 'scratch_bytes_storage_caller':['slice_caller(s,0,s.cap)'],
  'scratch_truncate_caller':['crate::arithmetic::bounded::wrapping_sub(old,len)', 'offset_storage(s,len)', 'slice_caller(s,len,count)'],
  'scratch_copy_caller':['crate::slice::geometry::admitted_end(len,count,cap)', 'offset_storage(s,len)', 'distinct_nonoverlap_caller(source,s,0,len,count)'],
  'scratch_cloned_caller':['crate::slice::geometry::admitted_end(start,count,cap)', 'crate::arithmetic::bounded::wrapping_sub(index,start)'],
@@ -67,4 +83,8 @@ SITES={
  ('owned.rs', 'try_extend_cloned'):'scratch_buf_cloned_caller',
  ('owned.rs', 'try_resize'):'scratch_admitted_length_caller',
  ('owned.rs', 'try_clone_from'):'scratch_admitted_length_caller',
+ ('scratch.rs', 'new'):'scratch_empty_owner',
+ ('scratch.rs', 'try_extend'):'scratch_rollback_original',
+ ('owned.rs', 'try_extend'):'scratch_rollback_original',
+ ('scratch.rs', 'from_bytes'):'scratch_bytes_storage_caller',
 }

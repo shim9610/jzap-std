@@ -57,6 +57,16 @@ BODIES={
   'ifself.start<self.heap.len(){core::rebuild_tail(self.heap.data.as_mut_slice(),self.start);}',
  ('collections/binary_heap.rs', 'pub fn try_extend<I: TryIntoIterator<Item = T>>(', 'fn drop('):
   'core::rebuild_tail(self.heap.data.as_mut_slice(),self.start);',
+ ('collections/binary_heap.rs', '', 'pub fn peek_mut('):
+  'ifself.is_empty(){None}else{Some(PeekMut{heap:self,original_len:None,})}',
+ ('collections/binary_heap.rs', '', 'pub fn pop(mut this'):
+  'ifletSome(len)=this.original_len.take(){unsafe{core::set_len(&mutthis.heap.data,len.get())};}unsafe{core::pop_nonempty(&mutthis.heap.data)}',
+ ('collections/binary_heap.rs', '', 'pub fn drain('):
+  'Drain::new(self)',
+ ('collections/binary_heap/iter.rs', '', 'pub(super) fn new('):
+  'letspan=Span::full(heap.len());unsafe{super::core::set_len(&mutheap.data,0)};Self{heap,span}',
+ ('collections/binary_heap/core.rs', '', 'unsafe fn set_len<'):
+  'let_=unsafe{data.try_set_len(len)};',
 }
 # Maintained caller -> product calls its text must contain.
 CALLERS={
@@ -75,7 +85,7 @@ CALLERS={
  'heap_sift_bottom_caller':['heap_descend_caller(s,pos,end,zst,false,choices,stops)', 'heap_sift_up_caller(s,pos,hole,end,stops)'],
  'heap_rebuild_caller':['crate::arithmetic::bounded::wrapping_sub(pos,1)', 'heap_descend_caller(s,pos,end,zst,true,choices,stops)'],
  'heap_rebuild_tail_caller':['crate::arithmetic::bounded::wrapping_sub(len,start)', 'heap_rebuild_caller(s,len,zst,choices,stops)', 'heap_sift_up_caller(s,0,pos,len,stops)', 'crate::arithmetic::bounded::wrapping_add(pos,1)'],
- 'heap_pop_caller':['crate::arithmetic::bounded::wrapping_sub(len,1)', 'heap_sift_bottom_caller(s,0,last,zst,choices,stops)', 'heap_element_caller(s,last,len)', 'replace_caller(s,0)'],
+ 'heap_pop_caller':['heap_set_len_caller(last,cap)', 'crate::arithmetic::bounded::wrapping_sub(len,1)', 'heap_sift_bottom_caller(s,0,last,zst,choices,stops)', 'heap_element_caller(s,last,len)', 'replace_caller(s,0)'],
  'heap_push_caller':['crate::arithmetic::bounded::wrapping_sub(len,1)', 'heap_sift_up_caller(s,0,pos,len,replies)'],
  'heap_sorted_caller':['crate::arithmetic::bounded::wrapping_sub(end,1)', 'heap_descend_caller(s,0,end,zst,true,choices,stops)', 'heap_element_caller(s,0,len)', 'heap_element_caller(s,end,len)'],
  # Issue #16, unit 7 (rule A): callers of the product functions that enter the kernels with a Vec.
@@ -83,6 +93,18 @@ CALLERS={
  'heap_append_caller':['heap_rebuild_tail_caller(s,start,len,size==0,choices,stops)'],
  'heap_retain_repair_caller':['heap_rebuild_tail_caller(s,start,len,size==0,choices,stops)'],
  'heap_extend_repair_caller':['heap_rebuild_tail_caller(s,start,len,size==0,choices,stops)'],
+ # Issue #16, group B: the guards of the heap and the set_len wrapper.
+ 'heap_set_len_caller':['new_len'],
+ 'heap_drain_set_len_zero':['heap_set_len_caller(0,cap)'],
+ 'heap_peek_entry':['iflen==0{returnNone;}', 'Some(0)'],
+ 'heap_peek_deref_guard':['paired_raw(s,cap,size)', 'heap_element_caller(s,0,len)'],
+ 'heap_peek_deref_mut_guard':['paired_raw(s,cap,size)', 'heap_set_len_caller(1,cap)', 'iforiginal==0&&len>1{original=len;len=heap_set_len_caller(1,cap);}', 'heap_element_caller(s,0,len)'],
+ 'heap_peek_restore_guard':['heap_set_len_caller(original,cap)', 'iforiginal!=0{returnheap_set_len_caller(original,cap);}'],
+ 'heap_drain_entry':['crate::span::Span::full(len)', 'heap_drain_set_len_zero(cap)'],
+ 'heap_drain_remaining_guard':['paired_raw(s,cap,size)', 'span_remaining_caller(s,span)'],
+ 'heap_drain_next_guard':['paired_raw(s,cap,size)', 'span.next()', 'offset_storage(s,index)', 'slice_caller(s,index,1)'],
+ 'heap_drain_next_back_guard':['paired_raw(s,cap,size)', 'span.next_back()', 'offset_storage(s,index)', 'slice_caller(s,index,1)'],
+ 'heap_drain_drop_guard':['paired_raw(s,cap,size)', 'span.front()', 'span.len()', 'span.clear()', 'offset_storage(s,front)', 'slice_caller(s,front,count)'],
 }
 # Product body restated with `zst` for `size_of::<T>() == 0`; the maintained
 # suffix is fixed here and the product text is fixed in BODIES.
@@ -94,13 +116,16 @@ RESTATED_MAINTAINED='ifzst{ifpos>=end/2{end}else{crate::collections::binary_heap
 SITES={
  ('core.rs', 'new'):'heap_element_caller',
  ('core.rs', 'drop'):'heap_restore_caller',
- ('binary_heap.rs', 'deref'):'heap_peek_caller',
- ('binary_heap.rs', 'deref_mut'):'heap_peek_caller',
+ ('binary_heap.rs', 'deref'):'heap_peek_deref_guard',
+ ('binary_heap.rs', 'deref_mut'):'heap_peek_deref_mut_guard',
  ('binary_heap.rs', 'drop'):'heap_peek_drop_caller',
- ('iter.rs', 'remaining'):'span_remaining_caller',
- ('iter.rs', 'next'):'span_next_caller',
- ('iter.rs', 'next_back'):'span_next_back_caller',
- ('iter.rs', 'drop'):'span_clear_caller',
+ ('iter.rs', 'remaining'):'heap_drain_remaining_guard',
+ ('iter.rs', 'next'):'heap_drain_next_guard',
+ ('iter.rs', 'next_back'):'heap_drain_next_back_guard',
+ ('iter.rs', 'drop'):'heap_drain_drop_guard',
+ # Issue #16, group B: the set_len wrapper and the Drain constructor.
+ ('core.rs', 'set_len'):'heap_set_len_caller',
+ ('iter.rs', 'new'):'heap_drain_set_len_zero',
  ('core.rs', 'get'):'heap_element_caller',
  ('core.rs', 'move_to'):'heap_move_caller',
  ('core.rs', 'sift_up'):'heap_sift_up_caller',

@@ -215,6 +215,8 @@ fn heap_pop_caller(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,choic
  let last=crate::arithmetic::bounded::wrapping_sub(len,1);
  // `data.as_ptr().add(last).read()`.
  let _removed=heap_element_caller(s,last,len);
+ // `set_len(data, last)` (issue #16, group B: the set_len wrapper's premise).
+ let _shortened=heap_set_len_caller(last,cap);
  if last==0 {
   return last;
  }
@@ -289,6 +291,142 @@ fn heap_extend_repair_caller(s:RawStorage,start:usize,len:usize,cap:usize,limit:
 {
  proof { paired_raw(s,cap,size); }
  heap_rebuild_tail_caller(s,start,len,size==0,choices,stops);
+}
+// Issue #16, group B (applied by precedent on 2026-12-10): the two guards of
+// the heap, `PeekMut` and `Drain`, by the guard induction of the VecDeque
+// `Drain` (basis instantiated-kani+guard, confirmed by the owner on
+// 2026-12-08). Each guard caller requires the Vec invariant over the words of
+// the borrowed heap, the pairing and one pinned guard predicate; the rowless
+// constructor entry ensures the predicate and every caller that changes a
+// guard word ensures it again. The Kani proofs of the product guards are
+// src/collections/binary_heap/peek_guard_proofs.rs and drain_guard_proofs.rs.
+//
+// core::set_len: `let _ = unsafe { data.try_set_len(len) }`, accepted when the
+// length is at most the unchanged capacity.
+fn heap_set_len_caller(new_len:usize,cap:usize)->(out:usize)
+ requires new_len<=cap,
+ ensures out==new_len,
+{
+ new_len
+}
+// Drain::new: `set_len(&mut heap.data, 0)`; length 0 is admitted for every
+// capacity. No premise.
+fn heap_drain_set_len_zero(cap:usize)->(out:usize)
+ ensures out==0,
+{
+ heap_set_len_caller(0,cap)
+}
+// The PeekMut guard: the heap is nonempty, and once the tail is hidden
+// (`original_len` is `Some(original)`, 0 for `None`) it holds only the root and
+// `1 < original <= cap`.
+spec fn peek_guard(len:usize,original:usize,cap:usize)->bool {
+ 0<len && (original==0 || (len==1 && 1<original && original<=cap))
+}
+// BinaryHeap::peek_mut: `if self.is_empty() { None } else { Some(PeekMut { heap: self, original_len: None }) }`.
+fn heap_peek_entry(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize)->(out:Option<usize>)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),
+ ensures out.is_some()==(len>0),out.is_some() ==> peek_guard(len,out.unwrap(),cap),
+{
+ if len==0 {
+  return None;
+ }
+ Some(0)
+}
+// Deref for PeekMut: `&*self.heap.data.as_ptr()`, the root.
+fn heap_peek_deref_guard(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,original:usize)->(address:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),peek_guard(len,original,cap),
+{
+ proof { paired_raw(s,cap,size); }
+ heap_element_caller(s,0,len)
+}
+// DerefMut for PeekMut: the tail is hidden once (`set_len(.., 1)`), then the
+// root is returned.
+fn heap_peek_deref_mut_guard(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,original:usize)->(out:(usize,usize))
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),peek_guard(len,original,cap),
+ ensures peek_guard(out.0,out.1,cap),out.0<=cap,
+{
+ proof { paired_raw(s,cap,size); }
+ let mut len=len;
+ let mut original=original;
+ if original==0 && len>1 {
+  original=len;
+  len=heap_set_len_caller(1,cap);
+ }
+ let _root=heap_element_caller(s,0,len);
+ (len,original)
+}
+// Drop for PeekMut and PeekMut::pop: `if let Some(len) = self.original_len.take()
+// { set_len(&mut self.heap.data, len.get()) }`.
+fn heap_peek_restore_guard(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,original:usize)->(out:usize)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),peek_guard(len,original,cap),
+ ensures 0<out,out<=cap,
+{
+ if original!=0 {
+  return heap_set_len_caller(original,cap);
+ }
+ len
+}
+// The heap Drain guard: the heap's Vec has length 0 and the span lies inside
+// the capacity.
+spec fn heap_drain_guard(len:usize,cap:usize,span:crate::span::Span)->bool {
+ len==0 && span.wf() && span@.back<=cap
+}
+// BinaryHeap::drain and Drain::new: `Span::full(heap.len())`, then `set_len(.., 0)`.
+fn heap_drain_entry(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize)->(out:crate::span::Span)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),
+ ensures heap_drain_guard(0,cap,out),
+{
+ let span=crate::span::Span::full(len);
+ let _zero=heap_drain_set_len_zero(cap);
+ span
+}
+// Drain::remaining: `from_raw_parts(ptr.add(span.front()), span.len())`.
+fn heap_drain_remaining_guard(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,span:crate::span::Span)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),heap_drain_guard(len,cap,span),
+{
+ proof { paired_raw(s,cap,size); }
+ span_remaining_caller(s,span)
+}
+// Drain::next: `self.span.next().map(|index| ptr.add(index).read())`.
+fn heap_drain_next_guard(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,span:&mut crate::span::Span)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),heap_drain_guard(len,cap,*old(span)),
+ ensures heap_drain_guard(len,cap,*final(span)),
+{
+ proof { paired_raw(s,cap,size); }
+ match span.next() {
+  Some(index) => {
+   let _=offset_storage(s,index);
+   let _=slice_caller(s,index,1);
+  }
+  None => {}
+ }
+}
+// Drain::next_back: `self.span.next_back().map(|index| ptr.add(index).read())`.
+fn heap_drain_next_back_guard(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,span:&mut crate::span::Span)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),heap_drain_guard(len,cap,*old(span)),
+ ensures heap_drain_guard(len,cap,*final(span)),
+{
+ proof { paired_raw(s,cap,size); }
+ match span.next_back() {
+  Some(index) => {
+   let _=offset_storage(s,index);
+   let _=slice_caller(s,index,1);
+  }
+  None => {}
+ }
+}
+// Drop for Drain: front and length are read, the span is cleared, then
+// `drop_in_place(slice_from_raw_parts_mut(ptr.add(front), len))`.
+fn heap_drain_drop_guard(s:RawStorage,len:usize,cap:usize,limit:usize,size:usize,span:&mut crate::span::Span)
+ requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),heap_drain_guard(len,cap,*old(span)),
+ ensures heap_drain_guard(len,cap,*final(span)),
+{
+ proof { paired_raw(s,cap,size); }
+ let front=span.front();
+ let count=span.len();
+ span.clear();
+ let _=offset_storage(s,front);
+ let _=slice_caller(s,front,count);
 }
 }
 fn main() {}

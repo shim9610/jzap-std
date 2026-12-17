@@ -156,6 +156,7 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(disposition(old, {old}), STATED_NOT_PROVED)
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
             text = model.read_text()
@@ -230,6 +231,51 @@ class ReplayTests(unittest.TestCase):
         self.assertIn("('kani','shared::proofs::',20+len(credit_closure.HARNESSES)+len(allocation_closure.DEFAULT_HARNESSES)+len(handle_closure.HARNESSES))",
                       (ROOT / 'scripts/verify_shared.py').read_text())
 
+    def test_group_c_budget_kernels_hold_for_every_word(self):
+        # Issue #16 group C: question 4 of unit 6 applied by precedent to 9 budget bodies (2026-12-10).
+        import shutil
+        import premise_status as ps
+        import shared_bindings as sb
+        bindings = sb.check()
+        rows = [(b['site'], b['contract']) for b in bindings]
+        count = lambda name: sum(c == name for _, c in rows)
+        self.assertEqual({n: count(n) for n in ps.BUDGET_KERNEL_CONTRACTS},
+                         {'budget_same_domain_caller': 1, 'budget_is_metered_caller': 1, 'budget_field_caller': 4,
+                          'budget_copy_clone_caller': 1, 'budget_retain_caller': 2})
+        self.assertEqual(ps.check_budget_kernels(ROOT, rows), ps.BUDGET_KERNEL_CONTRACTS)
+        for name in ps.BUDGET_KERNEL_CONTRACTS:
+            self.assertEqual(ps.disposition(name, {name}), ps.PROVED)
+            self.assertEqual(ps.disposition(name, set()), ps.UNPROVED)
+        # Control: a row outside the named body.
+        kernel = next(s for s, c in rows if c == 'budget_field_caller')
+        for moved in (dict(kernel, function='used'), dict(kernel, file='src/budget/owned.rs'),
+                      dict(kernel, context='OwnedBudget'), dict(kernel, kind='unsafe_block')):
+            with self.assertRaisesRegex(AssertionError, 'budget kernel row outside its body'):
+                ps.check_budget_kernels(ROOT, [(moved, 'budget_field_caller')])
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
+            model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
+            text = model.read_text()
+            # Control: a requires added to a contract.
+            head = 'fn budget_retain_caller(used:usize)->(out:usize)\n'
+            self.assertEqual(text.count(head), 1)
+            model.write_text(text.replace(head, head + '    requires used<=1,\n'))
+            with self.assertRaisesRegex(AssertionError, 'budget kernel contract with a requires'):
+                ps.check_budget_kernels(tmp)
+            model.write_text(text)
+            ps.check_budget_kernels(tmp)
+        # Control: a changed product body is refused by the PHASES pin.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            source = Path(tmp) / 'src/budget/concurrent.rs'
+            original = source.read_text()
+            old = '    pub fn bytes(&self) -> usize {\n        self.bytes\n    }\n'
+            self.assertEqual(original.count(old), 2)
+            source.write_text(original.replace(old, '    pub fn bytes(&self) -> usize {\n        self.bytes - 1\n    }\n', 1))
+            with self.assertRaisesRegex(AssertionError, 'shared phase/actual-argument binding changed'):
+                sb.check(Path(tmp))
+
     def test_unit6_rows_applied_by_precedent_keep_their_pins(self):
         # Issue #16, unit 6: the owner's precedent rule of 2026-12-08 applied to questions 4 to 7.
         import shutil
@@ -273,6 +319,7 @@ class ReplayTests(unittest.TestCase):
         self.assertFalse([k for k in sb.NON_NULL_ROWS if 'from_raw' in k[2]])
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             model = Path(tmp) / 'tools/memory-proof/shared.verus.rs'
             text = model.read_text()
@@ -434,6 +481,7 @@ class ReplayTests(unittest.TestCase):
                 check_trusted(ROOT, [(other, 'string_raw_parts_caller')])
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             model = Path(tmp) / 'tools/memory-proof/string.verus.rs'
             text = model.read_text()
@@ -482,6 +530,7 @@ class ReplayTests(unittest.TestCase):
         # The NEON rows: the pinned reductions, their calls and the one-spec requires.
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             group = Path(tmp) / 'src/collections/hash_map/group.rs'
             source = group.read_text()
@@ -891,7 +940,11 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual([job['command'][i + 1] for i, a in enumerate(job['command']) if a == '--harness'],
                          verify_binary_heap.HARNESSES)
         closure = verify_source.CLOSURE['heap-closure']
-        self.assertTrue(closure and all(n.startswith('collections::binary_heap::proofs::closure::') for n in closure))
+        # Issue #16, group B: the guard harnesses of PeekMut and of the heap Drain.
+        self.assertTrue(closure and all(n.startswith(('collections::binary_heap::proofs::closure::',
+                                                      'collections::binary_heap::proofs::peek_guard::',
+                                                      'collections::binary_heap::iter::drain_guard_proofs::'))
+                                        for n in closure))
         self.assertFalse(set(closure) & set(verify_binary_heap.HARNESSES))
         source = (ROOT / 'scripts/verify_binary_heap.py').read_text()
         self.assertIn("'--exact',*[a for n in HARNESSES for a in ('--harness',n)]", source)
@@ -1322,8 +1375,14 @@ class PremiseTests(unittest.TestCase):
         from premise_status import PROVED, STATED_NOT_PROVED, UNPROVED, disposition
         verified = {'c_keep_next', 'c_keep_live', 'adopted_owner', 'direct:bplus-partial', 'lookup_path_read', 'unknown_contract'}
         self.assertEqual(disposition('c_keep_next', verified), PROVED)
-        # A second, unverified caller keeps a verified-caller premise stated.
-        self.assertEqual(disposition('c_keep_live', verified), STATED_NOT_PROVED)
+        # Issue #16, group B (owner decision of 2026-12-10): the second caller is accepted
+        # under rule A, so c_keep_live needs both owners closed.
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            disposition('c_keep_live', verified)
+        closed = {'Vec': dict(closed=True), 'VecDeque': dict(closed=True)}
+        self.assertEqual(disposition('c_keep_live', verified, closed), 'instantiated-kani+local')
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            disposition('c_keep_live', verified, {'Vec': dict(closed=True), 'VecDeque': dict(closed=False)})
         self.assertEqual(disposition('direct:bplus-partial', verified), PROVED)
         self.assertEqual(disposition('adopted_owner', verified), STATED_NOT_PROVED)
         # A projection-only backing is never reported as connected.
@@ -1339,7 +1398,8 @@ class PremiseTests(unittest.TestCase):
             for contract in contracts:
                 # instantiated-kani since issue #16 (Vec local premises): spare_view_before_slice. The modular
                 # ledger still reports such a call as stated (row_premise accepts established contracts only).
-                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved', 'pinned-drop-model', 'instantiated-kani'))
+                self.assertIn(premise(contract)['status'], ('established', 'stated-not-proved', 'pinned-drop-model', 'instantiated-kani',
+                                                            'instantiated-kani+local'))
 
     def test_modular_ledger_reports_each_call_premise(self):
         from verify_wrapping_memory import FAMILIES, coverage
@@ -1427,7 +1487,13 @@ class PremiseTests(unittest.TestCase):
                                           'hash_entropy_caller': 'entropy-source',
                                           'hash_neon_mask_octet': 'core-semantics', 'hash_neon_nibble_pair': 'core-semantics',
                                           'deque_raw_parts_caller': 'std-adoption',
-                                          'raw_parts_owner': 'public-unsafe-caller'})
+                                          'raw_parts_owner': 'public-unsafe-caller',
+                                          # Issue #16, group A (applied by precedent on 2026-12-10).
+                                          **{n: 'public-unsafe-caller' for n in ('init_from_raw_caller', 'init_mark_initialized_caller',
+                                                                                 'init_disarm_field_caller')},
+                                          **{n: 'core-semantics' for n in ('copy_slice_trust_caller', 'array_slice_trust_caller',
+                                                                           'local_array_initialize_caller', 'slice_capacity_caller')},
+                                          'scratch_bytes_storage_caller': 'core-semantics'})
         verified = set(INSTANTIATED_KANI) | {'buffer_span', 'reservation_before_bulk_write', 'adopted_owner'}
         for contract in INSTANTIATED_KANI:
             self.assertEqual(premise(contract)['status'], INSTANTIATED)
@@ -1446,8 +1512,10 @@ class PremiseTests(unittest.TestCase):
         # 30 instantiated-kani contracts, 11 instantiated-kani+local heap contracts,
         # the eight scratch contracts (rules A and C, issue #16 unit 8), the VecDeque callers
         # (issue #16 unit 4) and the two
-        # Vec capacity contracts of rule A.
-        self.assertEqual(len(check_instantiated(ROOT, closed)), 79)
+        # Vec capacity contracts of rule A, and the nine group B contracts (issue #16:
+        # scratch_pop_caller, seven heap guard callers and the set_len wrapper), and the two
+        # compaction contracts (owner decision of 2026-12-10).
+        self.assertEqual(len(check_instantiated(ROOT, closed)), 90)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             check_instantiated(ROOT, {'Buffer': dict(closed=False), 'Vec': dict(closed=True)})
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
@@ -1464,6 +1532,7 @@ class PremiseTests(unittest.TestCase):
                 check_instantiated(ROOT, closed, [(other, 'buffer_push')])
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             path = Path(tmp) / 'tools/memory-proof/operation-closure.verus.rs'
             text = path.read_text()
@@ -1493,7 +1562,8 @@ class PremiseTests(unittest.TestCase):
             dict(site=site, contract='buffer_span', role='state-lend')]))
         lookup = (ROOT / BPLUS_ANCESTOR['file']).read_text()
         import local_acceptance
-        verified |= set(local_acceptance.CONTRACTS) | set(local_acceptance.ENTRIES)
+        # The direct target of compact_one (issue #16, group B: the compaction discharge).
+        verified |= set(local_acceptance.CONTRACTS) | set(local_acceptance.ENTRIES) | {'direct:vec-compaction'}
         rows = obligations(owner, dict(bindings=[]), (), verified | {'lookup_path_read'}, lookup, closed)
         self.assertEqual(obligation_counts(rows)[INSTANTIATED], 1)
         self.assertEqual(obligation_counts(rows)[TRUSTED], 0)
@@ -1540,6 +1610,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
 
@@ -1621,6 +1692,7 @@ class PremiseTests(unittest.TestCase):
                          ('no-premise', 'solver-and-source-connected'))
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             path = Path(tmp) / la.DEQUE_MODEL
             text = path.read_text()
@@ -1651,6 +1723,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
         inv = 'len<=cap<=limit,byte_valid(cap,size),ring_head(head,cap,size),paired_storage(s,cap,size),'
@@ -1756,6 +1829,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
 
@@ -1906,6 +1980,7 @@ class PremiseTests(unittest.TestCase):
                                    'trust-boundary spec changed')]:
             with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
                 shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+                shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
                 shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
                 path = Path(tmp) / la.DEQUE_MODEL
                 text = path.read_text()
@@ -1916,6 +1991,7 @@ class PremiseTests(unittest.TestCase):
         # A changed product body (the std conversion replaced) is refused by its pin.
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             path = Path(tmp) / 'src/deque.rs'
             text = path.read_text()
@@ -1924,6 +2000,192 @@ class PremiseTests(unittest.TestCase):
             path.write_text(text.replace(old, '                cap,\n                cap,\n                policy,'))
             with self.assertRaisesRegex(AssertionError, 'body changed'):
                 check_trusted(Path(tmp))
+
+    def test_group_b_rows_refuse_each_unsound_case(self):
+        # Issue #16, group B (applied by precedent on 2026-12-10): the Scratch rows,
+        # the PeekMut and heap Drain guards and the set_len wrapper.
+        import heap_callers
+        import local_acceptance as la
+        import owner_closure
+        import verify_source
+        from premise_status import (INSTANTIATED_GUARD, INSTANTIATED_TRUST, TRUSTED, TRUST_BOUNDARY, TRUST_TEXT,
+                                    check_trusted, disposition, premise)
+        closed = {o: dict(closed=True) for o in ('Buffer', 'Vec', 'BinaryHeap', 'ScratchBuf', 'Scratch', 'VecDeque', 'IntoIter')}
+        accepted = la.check(ROOT, closed)
+        guards = set(la.HEAP_GUARD_CALLERS) | {'heap_set_len_caller'}
+        self.assertTrue(guards <= set(accepted))
+        for name in guards:
+            self.assertEqual(la.basis(name), INSTANTIATED_GUARD)
+            self.assertEqual(disposition(name, guards, closed), INSTANTIATED_GUARD)
+            for open_owner in ('Vec', 'BinaryHeap'):
+                with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+                    disposition(name, guards, {**closed, open_owner: dict(closed=False)})
+        self.assertEqual(la.basis('scratch_pop_caller'), INSTANTIATED_TRUST)
+        for name in ('scratch_empty_owner', 'scratch_rollback_original', 'heap_drain_set_len_zero'):
+            self.assertEqual(premise(name)['basis'], 'no-premise')
+        self.assertEqual((TRUST_BOUNDARY['scratch_bytes_storage_caller'], disposition('scratch_bytes_storage_caller',
+                          {'scratch_bytes_storage_caller'}, None)), ('core-semantics', TRUSTED))
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+
+        def edited(file, old, new, message, check=la.check):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / file).read_text()
+                self.assertEqual(text.count(old), 1, (file, old))
+                (root / file).write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    check(root, closed) if check is la.check else check(root)
+        # (1) Guard predicates, constructors and preservation.
+        edited(la.MODEL, ' 0<len && (original==0 || (len==1 && 1<original && original<=cap))', ' 0<len',
+               'guard invariant definition changed')
+        edited(la.MODEL, ' ensures heap_drain_guard(0,cap,out),', ' ensures true,', 'guard constructor does not ensure the invariant')
+        edited(la.MODEL, ' ensures peek_guard(out.0,out.1,cap),out.0<=cap,', ' ensures out.0<=cap,', 'guard caller does not preserve the invariant')
+        edited(la.MODEL, 'heap_drain_guard(len,cap,*old(span)),\n ensures heap_drain_guard(len,cap,*final(span)),\n{\n proof { paired_raw(s,cap,size); }\n match span.next_back() {',
+               'span.wf(),\n ensures heap_drain_guard(len,cap,*final(span)),\n{\n proof { paired_raw(s,cap,size); }\n match span.next_back() {',
+               'undischarged or missing local fact')
+        edited(la.MODEL, 'fn heap_drain_set_len_zero(cap:usize)->(out:usize)\n ensures out==0,',
+               'fn heap_drain_set_len_zero(cap:usize)->(out:usize)\n requires cap>0,\n ensures out==0,', 'no-premise heap caller has a requires clause')
+        # (2) The Kani proofs: out of the group, an assumption, a weaker invariant or
+        # assertion, a missing product defect control.
+        groups = owner_closure.harness_groups()
+        for guard in la.HEAP_GUARDS.values():
+            for harness in guard['harnesses']:
+                with self.subTest(harness=harness), self.assertRaisesRegex(AssertionError, 'guard harness not in a group'):
+                    la.check(ROOT, closed, groups={k: v for k, v in groups.items() if k != harness})
+        edited('src/collections/binary_heap/peek_guard_proofs.rs', '    let mut guard = closure_peek(&mut heap);\n',
+               '    let mut guard = closure_peek(&mut heap);\n    kani::assume(guard.original_len.is_none());\n', 'guard harness not admissible')
+        edited('src/collections/binary_heap/drain_guard_proofs.rs', '        && drain.span.back() <= drain.heap.capacity()\n', '\n',
+               'Kani guard invariant changed')
+        edited('src/collections/binary_heap/drain_guard_proofs.rs', '    assert!(heap.len() == 0 && heap.capacity() == cap);',
+               '    assert!(heap.capacity() == cap);', 'guard harness assertion changed')
+        without = [row for row in verify_source.CONTROLS if row[0] != 'guard-heap-peek-construct']
+        with patch.object(verify_source, 'CONTROLS', without):
+            with self.assertRaisesRegex(AssertionError, 'without its product defect control'):
+                la.check(ROOT, closed)
+        # (3) The writer sets and the set_len call table (hash pins lifted to reach the scan).
+        for file, old, new, message in [
+                ('src/collections/binary_heap.rs', '    pub fn peek_mut(&mut self) -> Option<PeekMut<\'_, T, P, L>> {',
+                 '    fn reset_peek(guard: &mut PeekMut<\'_, T, P, L>) {\n        guard.original_len = None;\n    }\n'
+                 '    pub fn peek_mut(&mut self) -> Option<PeekMut<\'_, T, P, L>> {', 'guard (writer set|word uses) changed'),
+                ('src/collections/binary_heap/iter.rs', '        self.span.clear();\n', '        self.span.clear();\n        self.span.clear();\n',
+                 'guard (writer set|word uses) changed'),
+                ('src/collections/binary_heap/iter.rs', '        unsafe { super::core::set_len(&mut heap.data, 0) };\n',
+                 '        unsafe { super::core::set_len(&mut heap.data, 0) };\n        unsafe { super::core::set_len(&mut heap.data, 0) };\n',
+                 'heap set_len call table changed')]:
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / file).read_text()
+                self.assertEqual(text.count(old), 1, old)
+                (root / file).write_text(text.replace(old, new))
+                with patch.object(la, 'check_scratch', lambda root: None), \
+                        patch('verify_binary_heap.REVIEWED', {f: __import__('hashlib').sha256((root / f).read_bytes()).hexdigest()
+                                                             for f in __import__('verify_binary_heap').FILES}), \
+                        patch('verify_binary_heap.correspondence', lambda root: None), \
+                        patch.object(la, 'call_table', lambda root: la.CALLS):
+                    with self.assertRaisesRegex(AssertionError, message):
+                        la.check(root, closed)
+                with self.assertRaisesRegex(AssertionError, 'heap files changed'):
+                    la.check(root, closed)
+        # (4) Rows: a guard caller refused for a row of another method or type.
+        site = dict(file='src/collections/binary_heap.rs', function='deref', context="PeekMut < '_ , T , P , L >", expression='x')
+        la.check(ROOT, closed, [(site, 'heap_peek_deref_guard')])
+        for other in (dict(site, function='deref_mut'), dict(site, context='BinaryHeap < T , P , L >'),
+                      dict(site, file='src/collections/binary_heap/iter.rs')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(other, 'heap_peek_deref_guard')])
+        # (5) A set_len caller that no longer reaches the wrapper.
+        weakened = dict(heap_callers.CALLERS, heap_peek_restore_guard=['iforiginal!=0{'])
+        with patch.object(heap_callers, 'CALLERS', weakened), patch('verify_binary_heap.CALLERS', weakened):
+            with self.assertRaisesRegex(AssertionError, 'does not reach the contract'):
+                la.check(ROOT, closed)
+        # (6) Scratch: the no-premise callers and the from_bytes trust row.
+        edited(la.SCRATCH_MODEL, ' requires safe_byte_slice(s),', ' requires safe_byte_slice(s),s.cap>0,', 'not exactly its item', check_trusted)
+        edited('src/scratch.rs', '            slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), bytes.len())',
+               '            slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), 1)', 'pinned product function changed', check_trusted)
+        site = dict(file='src/scratch.rs', function='from_bytes', context="Scratch < 'a , u8 >", expression='x')
+        for other in (dict(site, function='new'), dict(site, file='src/scratch/owned.rs')):
+            with self.assertRaisesRegex(AssertionError, 'trust-boundary row outside'):
+                check_trusted(ROOT, [(other, 'scratch_bytes_storage_caller')])
+        import verify_scratch_slice
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            path = root / la.SCRATCH_MODEL
+            old = ' if len==0 {\n  return None;\n }\n let index=crate::slice::geometry::retired_last(len);'
+            self.assertEqual(path.read_text().count(old), 1)
+            path.write_text(path.read_text().replace(old, ' let index=crate::slice::geometry::retired_last(len);'))
+            with patch.object(verify_scratch_slice, 'MODEL', path):
+                with self.assertRaisesRegex(AssertionError, 'lost a product call'):
+                    verify_scratch_slice.correspondence(root)
+
+    def test_compaction_discharge_across_two_owners_refuses_each_unsound_case(self):
+        # Issue #16, group B (owner decision of 2026-12-10): keep_live and remove_live take
+        # the verified-caller discharge across two owners; the four controls of the decision.
+        import deque_callers
+        import local_acceptance as la
+        closed = {o: dict(closed=True) for o in ('Buffer', 'Vec', 'BinaryHeap', 'ScratchBuf', 'Scratch', 'VecDeque', 'IntoIter')}
+        verified = set(la.CONTRACTS) | set(la.ENTRIES) | {'direct:vec-compaction'}
+        accepted = la.check(ROOT, closed, verified=verified)
+        self.assertTrue({'c_keep_live', 'c_remove_live'} <= set(accepted))
+
+        def copy(tmp):
+            shutil.copytree(ROOT / 'tools', Path(tmp) / 'tools')
+            shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+            return Path(tmp)
+
+        def refused(file, old, new, message, scan_only=False):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as tmp:
+                root = copy(tmp)
+                text = (root / file).read_text()
+                self.assertEqual(text.count(old), 1, (file, old))
+                (root / file).write_text(text.replace(old, new))
+                with self.assertRaisesRegex(AssertionError, message):
+                    la.check_compaction(root, 'c_keep_live', verified)
+        # (1) A new call in another product function, also in a test-free, kani-free item.
+        refused('src/vec/compaction_driver.rs', 'fn compact_one<',
+                'fn extra(state: &mut Compaction) {\n    state.keep_live();\n}\nfn compact_one<', 'compaction call sites changed')
+        # A call inside a cfg(kani) item or a test is not a product call.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = copy(tmp)
+            path = root / 'src/vec/compaction_driver.rs'
+            path.write_text(path.read_text() + '\n#[cfg(kani)]\nfn probe(state: &mut Compaction) {\n    state.keep_live();\n}\n'
+                            '#[cfg(test)]\nmod t {\n    fn probe(state: &mut super::Compaction) {\n        state.remove_live();\n    }\n}\n')
+            self.assertEqual(la.compaction_scan(root), la.COMPACTION_SITES)
+        # (2) A changed pinned call site: the direct caller, or the deque body.
+        refused('src/vec/compaction_driver.rs', '        state.keep_live();\n    } else {\n        state.remove_live();',
+                '        state.remove_live();\n    } else {\n        state.keep_live();', 'pinned compaction call site changed')
+        key = la.COMPACTION_DEQUE[1]
+        with patch.dict(deque_callers.BODIES, {key: deque_callers.BODIES[key].replace('guard.state.keep_live();', 'guard.state.keep();')}):
+            with self.assertRaisesRegex(AssertionError, 'pinned compaction call site changed'):
+                la.check_compaction(ROOT, 'c_keep_live', verified)
+        # (3) A caller whose basis is removed: the direct target, the maintained caller, the owner.
+        with self.assertRaisesRegex(AssertionError, 'not verified'):
+            la.check(ROOT, closed, verified=verified - {'direct:vec-compaction'})
+        with self.assertRaisesRegex(AssertionError, 'not verified'):
+            la.check(ROOT, closed, verified=verified - {'deque_retain_caller'})
+        with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
+            la.check(ROOT, {**closed, 'VecDeque': dict(closed=False)})
+        weakened = dict(deque_callers.CALLERS, deque_retain_caller=[c for c in deque_callers.CALLERS['deque_retain_caller']
+                                                                    if c != 'state.keep_live()'])
+        with patch.object(deque_callers, 'CALLERS', weakened), patch('verify_deque.CALLERS', weakened):
+            with self.assertRaisesRegex(AssertionError, 'lost'):
+                la.check(ROOT, closed)
+        # (4) The discharge applied to another function of src/compaction.rs.
+        with self.assertRaisesRegex(AssertionError, 'outside its two functions'):
+            la.check_compaction(ROOT, 'c_keep_next', verified)
+        row = dict(la.CONTRACTS['c_keep_live'])
+        with patch.dict(la.CONTRACTS, {'c_keep_next': row}):
+            with self.assertRaisesRegex(AssertionError, 'outside its two functions'):
+                la.check(ROOT, closed)
+        site = dict(file='src/compaction.rs', function='keep_live', context='Compaction', expression='x')
+        la.check(ROOT, closed, [(site, 'c_keep_live')])
+        for other in (dict(site, function='keep_next'), dict(site, function='remove_live')):
+            with self.assertRaisesRegex(AssertionError, 'outside its pinned functions'):
+                la.check(ROOT, closed, [(other, 'c_keep_live')])
 
     def test_trust_rule_refuses_each_unsound_case(self):
         # Rule C (approved 2026-11-29): the ScratchBuf copy caller lists the
@@ -1938,7 +2200,8 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(la.basis('scratch_buf_cloned_caller'), INSTANTIATED_LOCAL)
         self.assertEqual({n for n in la.CONTRACTS if la.basis(n) == INSTANTIATED_TRUST},
                          {'scratch_buf_copy_caller', 'scratch_prefix_caller', 'scratch_push_caller', 'scratch_truncate_caller',
-                          'scratch_resize_init_caller', 'scratch_copy_caller', 'deque_extend_copy_entry', 'deque_resize_entry'})
+                          'scratch_resize_init_caller', 'scratch_copy_caller', 'deque_extend_copy_entry', 'deque_resize_entry',
+                          'scratch_pop_caller'})
         closed['Scratch'] = dict(closed=True)
         names = {n for n in la.CONTRACTS if n.startswith('scratch_')} | {'scratch_pop_caller'}
         self.assertEqual(disposition('scratch_buf_copy_caller', names, closed), INSTANTIATED_TRUST)
@@ -1952,8 +2215,8 @@ class PremiseTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
                 disposition(name, names, {**closed, 'Scratch': dict(closed=False)})
         self.assertEqual(disposition('scratch_cloned_caller', names, closed), INSTANTIATED_LOCAL)
-        self.assertEqual(disposition('scratch_pop_caller', names, closed), STATED_NOT_PROVED)
-        self.assertNotIn('scratch_pop_caller', la.CONTRACTS)
+        # Issue #16, group B: pop models its is_empty guard (rule C, no local fact).
+        self.assertEqual(disposition('scratch_pop_caller', names, closed), INSTANTIATED_TRUST)
         with self.assertRaisesRegex(AssertionError, 'owner is not closed'):
             la.check(ROOT, {**closed, 'Scratch': dict(closed=False)})
         # A Scratch row outside its owner's pinned functions (another function, the u8 constructor).
@@ -1976,6 +2239,7 @@ class PremiseTests(unittest.TestCase):
 
         def copy(tmp):
             shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+            shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
             shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
             return Path(tmp)
         head = ' requires len<=cap<=limit,byte_valid(cap,size),paired_storage(s,cap,size),\n  raw_valid(source),source.cap==count,'
@@ -3140,6 +3404,7 @@ class VecLocalPremiseTests(unittest.TestCase):
 
     def copy(self, tmp):
         shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+        shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
         shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
         return Path(tmp)
 
@@ -3767,6 +4032,133 @@ class BTreeRowCheckTests(unittest.TestCase):
         site = next(b['site'] for b in bindings if b['contract'] == 'btree_actual_split')
         self.assertIsNone(rc.basis('btree_actual_split', site, verified - {rc.CONTROLS_CHECKED}))
         self.assertIsNone(rc.basis('btree_actual_split', dict(site, file='src/vec.rs'), verified))
+
+
+class GroupATrustRowTests(unittest.TestCase):
+    """Issue #16, group A of the unassigned rows (applied by precedent on 2026-12-10): the eight rows bound
+    to one item of the trust boundary, and a refusal for each pinned condition."""
+    PUBLIC = ('init_from_raw_caller', 'init_mark_initialized_caller', 'init_disarm_field_caller')
+    CORE = ('copy_slice_trust_caller', 'array_slice_trust_caller', 'local_array_initialize_caller', 'slice_capacity_caller')
+    MODEL = 'tools/memory-proof/raw-owner.verus.rs'
+
+    def copy(self, tmp):
+        shutil.copytree(ROOT / 'tools/memory-proof', Path(tmp) / 'tools/memory-proof')
+        shutil.copytree(ROOT / 'tools/direct-verus', Path(tmp) / 'tools/direct-verus')
+        shutil.copytree(ROOT / 'src', Path(tmp) / 'src')
+        return Path(tmp)
+
+    def edit(self, root, file, old, new):
+        path = root / file
+        text = path.read_text()
+        self.assertEqual(text.count(old), 1, (file, old))
+        path.write_text(text.replace(old, new))
+
+    def refused(self, file, old, new, message):
+        from premise_status import check_trusted
+        with self.subTest(file=file, new=new), tempfile.TemporaryDirectory() as tmp:
+            root = self.copy(tmp)
+            self.edit(root, file, old, new)
+            with self.assertRaisesRegex(AssertionError, message):
+                check_trusted(root)
+
+    def test_the_eight_rows_take_their_item_only_while_verified(self):
+        from premise_status import TRUSTED, UNPROVED, check_trusted, disposition
+        items = check_trusted(ROOT)
+        for name in self.PUBLIC:
+            self.assertEqual(items[name], 'public-unsafe-caller')
+        for name in self.CORE:
+            self.assertEqual(items[name], 'core-semantics')
+        for name in self.PUBLIC + self.CORE:
+            self.assertEqual(disposition(name, {name}), TRUSTED)
+            self.assertEqual(disposition(name, set()), UNPROVED)
+
+    def test_rows_only_in_the_pinned_function_and_block(self):
+        from premise_status import check_trusted
+        good = [(dict(file='src/init.rs', function='from_raw', context='InitSlot < T >', expression='unsafe { InitSlot :: new (ptr) }'), 'init_from_raw_caller'),
+                (dict(file='src/init.rs', function='mark_initialized', context='InitSlot < T >', expression='self.initialized = true'), 'init_mark_initialized_caller'),
+                (dict(file='src/init.rs', function='disarm_field', context='InitSlot < T >', expression='self.initialized = false'), 'init_disarm_field_caller'),
+                (dict(file='src/clone.rs', function='try_copy_slice', context='', expression='unsafe { core :: ptr :: copy_nonoverlapping (a, b, n) ; }'), 'copy_slice_trust_caller'),
+                (dict(file='src/clone.rs', function='try_copy_slice_from', context='[T ; N]', expression='unsafe { (core :: slice :: from_raw_parts (a, len), x) }'), 'array_slice_trust_caller'),
+                (dict(file='src/clone.rs', function='array_from_fn', context='', expression='unsafe { crate :: init :: prefix :: initialize (ptr, N, & mut initialize) }'), 'local_array_initialize_caller'),
+                (dict(file='src/capacity.rs', function='for_slice', context='Capacity < T >', expression='count'), 'slice_capacity_caller')]
+        check_trusted(ROOT, good)
+        (iit, _), (mark, _), _, (copy, _), (array, _), (local, _), (capacity, _) = good
+        for site, contract in (
+                (dict(iit, function='new'), 'init_from_raw_caller'),
+                (dict(mark, function='write'), 'init_mark_initialized_caller'),
+                (dict(mark, context='Box < T , P >'), 'init_mark_initialized_caller'),
+                (dict(copy, function='try_copy_slice_from', context='[T ; N]'), 'copy_slice_trust_caller'),
+                (dict(array, context=''), 'array_slice_trust_caller'),
+                (dict(capacity, function='try_new'), 'slice_capacity_caller'),
+                (dict(capacity, file='src/vec/ownership.rs'), 'slice_capacity_caller')):
+            with self.assertRaisesRegex(AssertionError, 'outside its public unsafe fn'):
+                check_trusted(ROOT, [(site, contract)])
+        # The other unsafe block of array_from_fn (assume_init) is not the pinned block.
+        with self.assertRaisesRegex(AssertionError, 'not the pinned block'):
+            check_trusted(ROOT, [(dict(local, expression='unsafe { storage . assume_init () }'), 'local_array_initialize_caller')])
+
+    def test_public_unsafe_contracts_are_exactly_the_documented_clause(self):
+        # The one conjunct, its spec, the signature and the # Safety clause.
+        self.refused(self.MODEL, '    requires init_slot_raw_contract(a),\n', '    requires init_slot_raw_contract(a),a.cap>0,\n',
+                     'not exactly its item')
+        self.refused(self.MODEL, '    requires init_slot_written_contract(written),\n', '    requires written,\n', 'not exactly its item')
+        self.refused(self.MODEL, '    raw_valid(a) && a.cap==1\n}', '    raw_valid(a)\n}', 'spec changed')
+        self.refused('src/init.rs', '    pub unsafe fn from_raw<', '    pub(crate) unsafe fn from_raw<', 'not the public unsafe fn')
+        self.refused('src/init.rs', '    pub unsafe fn mark_initialized(', '    pub fn mark_initialized(', 'not the public unsafe fn')
+        self.refused('src/init.rs', '    /// The pointer must be aligned, writable storage for T, initially uninitialized.\n',
+                     '    /// The pointer must be aligned.\n', 'does not state the trusted requirement')
+        self.refused('src/init.rs', "    /// The value's cleanup ownership must have been transferred to its parent.\n",
+                     '    /// The value is dropped elsewhere.\n', 'does not state the trusted requirement')
+        self.refused('src/init.rs', '    /// All bytes/fields required by T must now be initialized and valid. Ownership\n',
+                     '    /// Ownership\n', 'does not state the trusted requirement')
+
+    def test_core_semantics_contracts_pin_the_whole_function(self):
+        # A changed product function (the length guard removed, the kernel replaced, the count
+        # changed, the local array changed) is refused; so is a changed spec or an added conjunct.
+        self.refused('src/clone.rs', '    if source.len() != destination.len() {\n        return Err(Error::Bounds);\n    }\n    // SAFETY: references',
+                     '    // SAFETY: references', 'pinned product function changed')
+        self.refused('src/clone.rs', 'let len = match geometry::flatten_count(source.len(), destination.len(), N) {',
+                     'let len = match geometry::flatten_count(source.len(), source.len(), N) {', 'pinned product function changed')
+        self.refused('src/clone.rs', 'let mut storage = core::mem::MaybeUninit::<[T; N]>::uninit();',
+                     'let mut storage = core::mem::MaybeUninit::<[T; 1]>::uninit();', 'pinned product function changed')
+        self.refused('src/capacity.rs', 'let count = logical_capacity(mem::size_of::<T>(), values.len(), limit);',
+                     'let count = logical_capacity(mem::size_of::<T>(), values.len() + 1, limit);', 'pinned product function changed')
+        self.refused(self.MODEL, '    requires safe_slice_pair(a,b,la,lb),\n', '    requires safe_slice_pair(a,b,la,lb),la==lb,\n',
+                     'not exactly its item')
+        self.refused(self.MODEL, '    len as int*size as int<=isize::MAX as int\n}', '    true\n}', 'spec changed')
+        # The guard is modelled in the maintained function, not assumed: the solver controls
+        # copy_slice_without_length_guard and slice_capacity_without_extent of
+        # verify_owner_protocol.py --mutations refuse the model without it.
+        text = (ROOT / 'scripts/verify_owner_protocol.py').read_text()
+        self.assertEqual(text.count("('copy_slice_without_length_guard',"), 1)
+        self.assertEqual(text.count("('slice_capacity_without_extent',"), 1)
+
+    def test_body_pinned_contracts_need_core_semantics_and_a_safe_fn(self):
+        import premise_status
+        from premise_status import check_trusted
+        with patch.dict(premise_status.TRUST_BOUNDARY, {'copy_slice_trust_caller': 'public-unsafe-caller'}):
+            with self.assertRaisesRegex(AssertionError, 'body-pinned trust contract of another item'):
+                check_trusted(ROOT)
+        row = premise_status.TRUST_TEXT['copy_slice_trust_caller']
+        unsafe_body = row['body'].replace('pubfntry_copy_slice<', 'pubunsafefntry_copy_slice<')
+        with patch.dict(premise_status.TRUST_TEXT, {'copy_slice_trust_caller': {**row, 'body': unsafe_body}}):
+            with self.assertRaisesRegex(AssertionError, 'pinned product function changed|of an unsafe fn'):
+                check_trusted(ROOT)
+
+    def test_binding_routes_the_eight_rows(self):
+        text = (ROOT / 'scripts/caller_bindings.py').read_text()
+        for line in ("contract={'mark_initialized':'init_mark_initialized_caller','disarm_field':'init_disarm_field_caller'}.get(fn,'prefix_storage_connection')",
+                     "contract='empty_owner' if fn=='empty' else 'slice_capacity_caller' if fn=='for_slice' else 'capacity_bytes'",
+                     "assert group=='G05' and compact(row['context']).startswith('[T;N]'),('unbound array slice block',row)",
+                     "elif (f,fn)==('src/clone.rs','try_copy_slice'):contract='copy_slice_trust_caller'",
+                     "elif (f,fn)==('src/clone.rs','array_from_fn') and 'prefix::initialize(' in compact(row['expression']):",
+                     "elif (f,fn)==('src/init.rs','from_raw'):contract='init_from_raw_caller'"):
+            self.assertEqual(text.count(line), 1, line)
+        # The routing comes before the group branch, so try_copy_slice_from keeps its inventory group G05.
+        self.assertLess(text.index("elif (f,fn)==('src/clone.rs','try_copy_slice_from'):"),
+                        text.index("elif group in ('G10','G11','G12','G09','G05'):contract='transferred_credit'"))
+        import check_unsafe_inventory
+        self.assertEqual(check_unsafe_inventory.EXPECTED['G05'], 31)
 
 
 if __name__=='__main__':unittest.main()

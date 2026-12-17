@@ -132,6 +132,17 @@ def main():
             row,log=verify('mutation-'+name,mutated)
             assert row['exit_code'] and row['verification'] and any(int(n) for _,n in row['verification']) and 'error[E' not in log,log[-5000:]
             row['detected']=True
+        # Issue #16, group A (applied by precedent on 2026-12-10): the guard of
+        # try_copy_slice is modelled, not assumed, and the for_slice count needs
+        # the slice extent. Each control is refused by Verus on the composition.
+        for name,old,new in [
+            ('copy_slice_without_length_guard','    if la!=lb {return false;}\n    whole_copy_caller(a,b,la);','    whole_copy_caller(a,b,la);'),
+            ('slice_capacity_without_extent','    requires safe_slice_extent(len,size),\n    ensures count as int*size as int','    ensures count as int*size as int'),
+        ]:
+            assert text.count(old)==1,('model control anchor',name)
+            row,log=verify('mutation-'+name,text.replace(old,new))
+            assert row['exit_code'] and row['verification'] and any(int(n) for _,n in row['verification']) and 'error[E' not in log,log[-5000:]
+            row['detected']=True
         # Owner-invariant callers are bound by whole-block text. A changed
         # block is refused before any proof text is composed.
         for name,file,old,new in [

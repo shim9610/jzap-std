@@ -15595,3 +15595,27 @@ after `pinned_chain.check` passes, and `direct:init-prefix`, which was not
 rerun here). Not run: `scripts/source_certificate.py`, the direct Verus
 target `init-prefix` (no source change), Kani, `cargo test` and clippy (no
 Rust file changed), Miri.
+
+#### Coordinator verification of the pinned-chain rows (merge `508e609`, 2026-12-17)
+
+The coordinator merged `bbece3e` as `508e609` and reran the checks one at a
+time on the merged tree. No file under `src/` changed in the merge, so the
+machine-code comparison was not run.
+
+| Check | Result |
+| --- | --- |
+| `python3 scripts/verify_owner_protocol.py --mutations` | exit 0 |
+| `python3 scripts/test_verify.py` | 144 tests OK |
+| `python3 scripts/check_unsafe_inventory.py` | pass |
+| `bash scripts/verify.sh` (quick) | PASS |
+| Recount with `pinned_chain.check` | `premise-stated-not-proved` 451 to 447, `no-premise@pinned-chain` 4, `unproved` 0, 1197 rows |
+
+Two coordinator probes, each on a scratch copy of the tree, were refused by
+`pinned_chain.check`: the driver bound changed from `<` to `<=`, and a row's
+index expression changed.
+
+The session reported that two of its own checks overlapped for about 5
+minutes; the runs above did not overlap. `no-premise@pinned-chain` stays in
+`NAMED_BASES` and is not a blocking group (reported to the owner after the
+fact). Not run: `scripts/source_certificate.py`, the direct Verus target
+`init-prefix`, Kani, Miri, Loom and the link profiles.

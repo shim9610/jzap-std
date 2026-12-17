@@ -15619,3 +15619,84 @@ minutes; the runs above did not overlap. `no-premise@pinned-chain` stays in
 `NAMED_BASES` and is not a blocking group (reported to the owner after the
 fact). Not run: `scripts/source_certificate.py`, the direct Verus target
 `init-prefix`, Kani, Miri, Loom and the link profiles.
+### Group A: `Capacity` closed as an owner (2026-12-17)
+
+Applies "Owner decision: `core-semantics` at the `for_slice` site of a
+`Capacity` closure (2026-12-17)" (`80f2d12`) to `capacity.rs:63`, `:64`,
+`:83`, `:84`, `:97` (`capacity_bytes`). The only `src/` change is in
+`src/vec/growth_proofs.rs`, a `#[cfg(kani)]` module (`src/vec.rs:29`), so the
+product build is unchanged and no machine-code comparison was needed.
+
+**Owner** (`scripts/owner_closure.py`, `OWNERS['Capacity']`). The struct
+`Capacity` (`src/capacity.rs`), word `count`. The invariant is
+`crate::layout::array::<T>(owner.get()).is_ok()`. The fixture helper is
+`closure_capacity` (`src/vec/growth_proofs.rs`), whose one assumption is that
+invariant. The scanner now also lists every call of
+`Capacity::from_validated_raw` as a site (`unsafe_constructor_calls`). It
+finds six sites:
+
+| Site | Disposition |
+| --- | --- |
+| literal of `Capacity::empty` (`capacity.rs:54`) | harness `capacity_closure::closure_capacity_constructors_establish_the_invariant` |
+| literal of `Capacity::try_new` (`:63`) | the same harness |
+| literal of `Capacity::from_validated_raw` (`:83`) | the same harness, from the count of a fixture `Capacity<T>` |
+| literal of `Capacity::for_slice` (`:74`) | `core-semantics`, the one site in `CORE_SEMANTICS_SITES`, with its body pinned |
+| call in `VecDeque::from_vec` (`deque.rs:516`) | harness `sized::closure_capacity_from_vec_establishes_the_invariant` (owner from the Vec fixture, `storage::deallocate` stubbed) |
+| call in `Vec::from_raw_parts` (`vec/ownership.rs:38`) | `trust-boundary`, `public-unsafe-caller` (the public unsafe fn's `# Safety` contract) |
+
+The constructor harness runs at `T = ()`, `u8`, `u64`, `[u64; 200]` and a
+64-aligned 64-byte type. The `from_vec` harness runs at the sized types of
+`every_type!` and at `T = ()`. Both are registered in the group
+`vec-layout-growth` (the `from_vec` harness among its `EXTRA` stubbing runs).
+`owner_closure.py` reports `Capacity: closed=true`.
+
+**Point to confirm.** The `trust-boundary` disposition was accepted only at a
+constructor literal. It is now also accepted at a `call` site. The call must
+still sit inside a public unsafe fn and carry a fixed item. Without this the
+`Vec::from_raw_parts` call has no admitted disposition. The same contract is
+already the basis of `raw_parts_owner` for the literal of that function.
+
+**Rows** (`scripts/premise_status.py`).
+- `OWNER_INVARIANT['Capacity']` states the maintained requires
+  `cap as int * size as int <= isize::MAX as int`, which the harness invariant
+  implies.
+- `INSTANTIATED_KANI['capacity_bytes']` points at
+  `tools/direct-verus/layout-adapters.rs`. Its compacted requires equals that
+  text exactly.
+- `capacity_bytes` left `STATED`.
+- The row check accepts the context `Capacity<T>`, since the element is its
+  one type parameter. `Capacity<u8>` and another file are refused (unit
+  test).
+
+**Controls.**
+- The three decision controls (`owner_closure.controls`) are each refused:
+  - `core-semantics` at the `try_new` literal of `Capacity`;
+  - `core-semantics` at the `Buffer::new` literal;
+  - `for_slice` with its count changed.
+- Two Kani controls in `vec-layout-growth` are each detected by a solver
+  counterexample:
+  - the `from_validated_raw` literal storing `count + 1`;
+  - `VecDeque::from_vec` passing `usize::MAX`.
+
+  `FOUNDATION_CONTROLS` is 207.
+
+**Run.** All in this session, one job at a time. The coordinator reruns
+before counting.
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `python3 scripts/owner_closure.py --controls` | pass, `Capacity` closed; 38 controls detected (3 new) | 3 min 35 s |
+| `python3 scripts/verify_source.py --group vec-layout-growth --mutations` | pass: 21 Kani harnesses verified (11 + 7 + 2 + 1, the two new ones included); 25 controls detected (2 new); source unchanged | 50 min 35 s |
+| `python3 scripts/verify_owner_protocol.py --mutations` | pass, `source_closure_complete`, no reused prerequisite; bindings 481 (91, 10, 132, 180), unchanged | 22 min 44 s |
+| `python3 -m unittest test_verify` | 144 tests OK | 6 min 52 s |
+| `python3 scripts/check_unsafe_inventory.py` | pass | under 1 min |
+| `bash scripts/verify.sh --check docs --check format` | PASS | under 1 min |
+
+Dispositions were computed with `premise_status.disposition` from the
+owner-protocol bindings and the owner-closure report. The five rows come
+out `instantiated-kani`.
+
+Not run:
+- `scripts/source_certificate.py`;
+- `cargo test` and clippy (only a `cfg(kani)` module changed);
+- Miri.

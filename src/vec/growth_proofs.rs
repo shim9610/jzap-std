@@ -161,6 +161,55 @@ fn closure_shrink_preserves_the_invariant_of_a_unit_owner() {
     closure_shrink_case(Unlimited);
 }
 
+// Issue #16, group A (owner decision of 2026-12-17): `Capacity<T>` closed as an
+// owner in the instantiated-kani form, at `T = ()` and the sized pointer-free
+// instantiations. Its one word is the count; its invariant is the byte bound of
+// the array layout. The `for_slice` literal is the one `core-semantics` site
+// (scripts/owner_closure.py); the call in `Vec::from_raw_parts` is the public
+// unsafe caller's promise; every other site runs here.
+pub(super) mod capacity_closure {
+    use super::*;
+    use crate::capacity::Capacity;
+
+    /// The invariant of a `Capacity<T>`: its count has a valid array layout for `T`.
+    pub(in super::super) fn closure_invariant<T>(owner: &Capacity<T>) -> bool {
+        crate::layout::array::<T>(owner.get()).is_ok()
+    }
+    /// An arbitrary `Capacity<T>` under `closure_invariant`, and nothing else.
+    pub(in super::super) fn closure_capacity<T>() -> Capacity<T> {
+        // SAFETY: only the counts the assumption admits are kept.
+        let owner = unsafe { Capacity::<T>::from_validated_raw(kani::any()) };
+        kani::assume(closure_invariant(&owner));
+        owner
+    }
+
+    #[repr(align(64))]
+    struct Wide([u8; 64]);
+
+    fn constructors_case<T>() {
+        let empty = Capacity::<T>::empty(kani::any());
+        assert!(closure_invariant(&empty));
+        if let Ok((capacity, layout)) = Capacity::<T>::try_new(kani::any()) {
+            assert!(closure_invariant(&capacity));
+            assert!(capacity.layout() == layout);
+        }
+        // The literal of the unsafe constructor, given the count of a Capacity<T>.
+        let source = closure_capacity::<T>();
+        // SAFETY: the count of a Capacity<T> has a valid array layout for T.
+        let copy = unsafe { Capacity::<T>::from_validated_raw(source.get()) };
+        assert!(closure_invariant(&copy) && copy.get() == source.get());
+        kani::cover!(source.get() > 1);
+    }
+    #[kani::proof]
+    fn closure_capacity_constructors_establish_the_invariant() {
+        constructors_case::<()>();
+        constructors_case::<u8>();
+        constructors_case::<u64>();
+        constructors_case::<[u64; 200]>();
+        constructors_case::<Wide>();
+    }
+}
+
 // Second instantiation (issue #16, unit 1 step 6): the same capacity paths at
 // sized elements. No storage exists: `-Z stubbing` replaces the three storage
 // functions, so the owner's words range over every admitted value and the
@@ -483,6 +532,29 @@ mod sized {
         constructors::<u64>();
         constructors::<[u64; 200]>();
         constructors::<Aligned>();
+    }
+
+    // Issue #16, group A (owner decision of 2026-12-17): the call of the unsafe
+    // Capacity constructor in `VecDeque::from_vec` re-wraps the count of the
+    // consumed Vec. The words move without a dereference; the result is forgotten.
+    fn capacity_from_vec_case<T, L: LengthPolicy>(owner: Vec<T, Unmetered, L>) {
+        let cap = owner.capacity();
+        let deque = crate::deque::VecDeque::from_vec(owner);
+        assert!(deque.capacity() == cap);
+        assert!(crate::layout::array::<T>(deque.capacity()).is_ok());
+        core::mem::forget(deque);
+    }
+    fn capacity_from_vec_sized<T, L: LengthPolicy>(limit: L) {
+        capacity_from_vec_case(closure_sized_owner::<T, _>(limit));
+    }
+    #[kani::proof]
+    #[kani::stub(crate::storage::deallocate, deallocate)]
+    fn closure_capacity_from_vec_establishes_the_invariant() {
+        every_type!(capacity_from_vec_sized);
+        capacity_from_vec_case(super::super::query_proofs::closure_owner::<(), _, _>(
+            Unmetered,
+            LengthLimit::new(kani::any()),
+        ));
     }
 
     // Rule A (issue #16, Vec and Box local premises; approved by the owner on

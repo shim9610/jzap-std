@@ -4301,4 +4301,87 @@ class FreshAllocationTests(unittest.TestCase):
             with self.subTest(item=item), self.assertRaisesRegex(AssertionError, 'trust item outside the fixed list'):
                 f.check(ROOT, self.receipt(), item_name=item)
 
+class SlotOwnerTests(unittest.TestCase):
+    """Owner decision 8ade2a6 (scripts/slot_owners.py): InitSlot and Prefix over a caller-supplied
+    pointer. The four controls of the decision, each refused."""
+
+    def rows(self, stated=()):
+        import slot_owners as s
+        rows = []
+        for key in s.CALL_SITES:
+            owner, file, context, function = key
+            disposition = 'premise-stated-not-proved' if key in stated else 'instantiated-kani'
+            rows.append(dict(site=dict(file=file, function=function, context=context + ('<T>' if context else ''),
+                                       kind='unsafe_block', expression='unsafe { ' + s.CALLEES[owner] + ' (ptr) }', line=1),
+                             contract='c', disposition=disposition))
+        return rows
+
+    def refused(self, file, old, new, message):
+        import slot_owners
+        with self.subTest(file=file, new=new), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / 'src', root / 'src')
+            path = root / file
+            text = path.read_text()
+            self.assertEqual(text.count(old), 1, (file, old))
+            path.write_text(text.replace(old, new))
+            with self.assertRaisesRegex(AssertionError, message):
+                slot_owners.check(root, root / 'out')
+
+    def test_source_matches_the_pins_and_both_owners_stay_open(self):
+        import slot_owners as s
+        self.assertEqual(s.check(ROOT, ROOT / 'target/verification/test-slot-owners'), dict(calls=16, bodies=15, body_sites=9))
+        result = s.resolve(self.rows())
+        self.assertFalse(result['InitSlot']['closed'] or result['Prefix']['closed'])
+        self.assertEqual(len(result['InitSlot']['uncovered']), 6)
+        self.assertEqual(len(result['Prefix']['uncovered']), 3)
+
+    def test_a_new_or_missing_constructor_call_is_refused(self):
+        self.refused('src/init/driver.rs', '#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;',
+                     '#[cfg(verus_keep_ghost)]\nuse vstd::prelude::*;\npub(crate) fn extra<T>(p: core::ptr::NonNull<T>) {\n'
+                     '    let _slot = unsafe { super::InitSlot::new(p) };\n}', 'unpinned site')
+        self.refused('src/clone.rs', 'unsafe { crate::init::prefix::initialize(ptr, N, &mut initialize) }',
+                     'unsafe { crate::init::prefix::initialize(ptr, N, &mut initialize) }.and(unsafe { '
+                     'crate::init::prefix::initialize(ptr, N, &mut initialize) })', 'call site changed or missing')
+
+    def test_a_stated_caller_row_keeps_the_owner_open(self):
+        import slot_owners as s
+        covered = {k: None for k in s.BODY_SITES}
+        self.assertTrue(s.resolve(self.rows(), covered)['InitSlot']['closed'])
+        for key in (('InitSlot', 'src/scratch.rs', 'Scratch', 'try_resize_with_init'),
+                    ('Prefix', 'src/boxed/slice.rs', 'Box', 'try_init_slice_in')):
+            result = s.resolve(self.rows(stated={key}), covered)
+            self.assertFalse(result[key[0]]['closed'])
+            self.assertEqual([(e['file'], e['function']) for e in result[key[0]]['blocking_callers']], [(key[1], key[3])])
+        # A caller row missing from the certificate keeps the owner open too.
+        missing = [r for r in self.rows() if r['site']['function'] != 'clone_node']
+        self.assertFalse(s.resolve(missing, covered)['InitSlot']['closed'])
+        # A report that says closed with a stated caller row is refused.
+        forged = s.resolve(self.rows(stated={('InitSlot', 'src/scratch.rs', 'Scratch', 'try_resize_with_init')}), covered)
+        forged['InitSlot']['closed'] = True
+        with self.assertRaisesRegex(AssertionError, 'closed while a caller row is stated'):
+            s.consistent(forged)
+
+    def test_a_changed_pinned_body_is_refused(self):
+        for file, old, new in (
+                ('src/init.rs', '            Some(unsafe { self.ptr.as_ref() })', '            Some(unsafe { &*self.ptr.as_ptr() })'),
+                ('src/init/prefix.rs', '    if !core::mem::needs_drop::<T>() {', '    if !core::mem::needs_drop::<T>() || false {')):
+            self.refused(file, old, new, 'slot owner body changed')
+        # A new write of a word, in a body that had none.
+        self.refused('src/init.rs', '        Ok(self.ptr)\n', '        self.initialized = false;\n        Ok(self.ptr)\n', 'body sites changed')
+
+    def test_the_form_applied_to_another_type_is_refused(self):
+        import slot_owners as s
+        original = s.OWNERS
+        try:
+            s.OWNERS = original + ('Capacity',)
+            with self.assertRaisesRegex(AssertionError, 'applied to another type'):
+                s.resolve(self.rows())
+        finally:
+            s.OWNERS = original
+        result = s.resolve(self.rows())
+        result['Capacity'] = dict(closed=True, callers=[], uncovered=[])
+        with self.assertRaisesRegex(AssertionError, 'applied to another type'):
+            s.consistent(result)
+
 if __name__=='__main__':unittest.main()

@@ -16017,3 +16017,125 @@ Not run:
 - `scripts/source_certificate.py`, including the full foundation run;
 - `cargo test`, clippy and Miri. Only a `cfg(kani)` file under `src/`
   changed.
+
+### `InitSlot` and `Prefix`: the owner mechanism, both owners open (2026-12-17)
+
+Applies the mechanism part of "Owner decision: `InitSlot` and `Prefix` closed
+as owners over a caller-supplied pointer (2026-12-17)" (`8ade2a6`), on
+`771e689`. It assumes the two Box rows count under
+`instantiated-kani+trust@fresh-allocation`, as the coordinator asked. No
+product file changed, and no row moved.
+
+**Mechanism** (`scripts/slot_owners.py`). `check` runs in
+`source_certificate.py`. It refuses each of these:
+- A constructor call outside the pinned list. `CALL_SITES` holds 16
+  call-site keys (owner, file, impl context, function) and their call counts
+  (17 calls), reviewed on `771e689`:
+  - `InitSlot::new` (12 calls): `boxed.rs` `try_init_in`, B-tree `clone_node`
+    (2), `init.rs` `from_raw`, `init/prefix.rs` `initialize_one`,
+    `scratch.rs` `try_resize_with_init`, `shared.rs` `try_init_in` and
+    `try_init_cyclic_in`, `shared/value.rs` `clone_into` for `T`, `vec.rs`
+    `try_resize_with_init`, `vec/convenience.rs` `try_extend_from_within`
+    and `try_resize_owned`;
+  - `prefix::initialize` (5 calls): `boxed/slice.rs` `try_init_slice_in`,
+    `clone.rs` `array_from_fn`, `init.rs` `try_init_array`, `shared/value.rs`
+    `clone_into` for `[T]` and `try_init_slice_in`.
+
+  The calls come from the unsafe-operation scanner over every file under
+  `src/` except the `cfg(kani)` proof files. `tests/` is not scanned. A
+  construction outside an unsafe block cannot compile, because both
+  constructors are `unsafe`.
+- A missing pinned call.
+- A struct literal, word write or word lend of the two types that is not in
+  `BODY_SITES`, or a listed one that is gone.
+- A changed owner body. `PINS` holds the sha256 of 15 items: both structs,
+  every `InitSlot` method, `Drop` of both types, `initialize_one` and
+  `initialize`.
+
+`resolve` takes every certificate row with its disposition. Those are the
+owner-protocol, String, shared, B-tree, HashMap, BinaryHeap, VecDeque and
+scratch rows that the certificate already computes. For each pinned call it
+lists the rows of the unsafe block of that function that hold the call, with
+their dispositions. An owner is `closed` only when:
+- no body site is uncovered; and
+- every pinned call has at least one row, and none is
+  `premise-stated-not-proved` or `unproved`.
+
+`consistent` refuses a report that says otherwise. The certificate records the
+result as `slot_owners`. It does not change any row's disposition.
+
+**Controls** (`SlotOwnerTests`, each refused):
+- A new constructor call, `super::InitSlot::new` in `init/driver.rs`.
+- A missing or changed call count: a second `prefix::initialize` in
+  `array_from_fn`.
+- A stated caller row with the owner reported closed: a stated `scratch.rs`
+  row, a stated `boxed/slice.rs` row, a missing B-tree row, and a forged
+  `closed = true`.
+- A changed pinned body (`InitSlot::get`, `Prefix::drop`) and a new word write
+  (in `as_uninit_ptr`).
+- The form applied to another type (`Capacity` added to the owners or to the
+  report).
+
+**Result: both owners are open.** Two reasons, each needing a decision before
+the closure can be finished. Neither was decided here.
+
+1. *The body sites are not covered* (`BODY_SITES`, 9 sites, each `uncovered`
+   with its reason):
+   - The literal of `InitSlot::new` and the writes of `write`, `finish` and
+     `try_init_array`: no closure harness is written. The decision says "the
+     closure proves the bodies under that invariant". The owner closure of
+     `scripts/owner_closure.py` takes the invariant as a computable
+     `closure_invariant` with one assumption in a fixture helper, but
+     pointer validity (aligned, writable, exclusive storage) is not a
+     computable predicate. The form that would fit is a fixture over real
+     local storage, with Kani's pointer checks proving the bodies, but that is
+     a new fixture form.
+   - The writes of `mark_initialized` and `disarm_field`: these are public
+     unsafe fns. The step rests on their `# Safety` contract
+     (`public-unsafe-caller`, already the basis of their own rows). The owner
+     closure admits that item only at a constructor literal or (coordinator
+     acceptance of 2026-12-17) a call, never at a write.
+   - `Prefix`: its invariant (`ptr` valid for `length` elements, the first
+     `state` initialized) names `length`, which is not a field. The literal,
+     the write `prefix.state = Checked::new(0)` and the lend of `prefix.state`
+     to the driver are not covered.
+2. *Two caller rows are the owners' own rows.* `init.rs:85` (`try_init_array`
+   calls `prefix::initialize`) and `init/prefix.rs:35` (`initialize_one`
+   calls `InitSlot::new`) are bound to `prefix_storage_connection`, which is
+   stated. They can only move when the owners close. So under the rule as
+   written ("discharged only by that caller's own row"), neither owner can
+   ever close. A joint closure, as Vec with VecDeque, would need to be
+   stated.
+
+The 17 owner rows and `clone.rs:229` stay `premise-stated-not-proved`. They
+are still bound to `prefix_storage_connection`. Rebinding them to an
+instantiated contract would also need the row-context rule widened: rows
+in the free functions `initialize_one` and `initialize`, in `Drop for
+Prefix<T>`, and in `impl InitSlot<'_, [T; N]>`.
+
+**Caller rows known in this session.** These are read from the owner-protocol
+bindings of `9f151e0` and the recorded premise status. The certificate reads
+the real dispositions.
+
+| Call site | Contract | Status |
+| --- | --- | --- |
+| `boxed.rs:81`, `boxed/slice.rs:58` | `fresh_allocation_*` | `instantiated-kani+trust@fresh-allocation` (pending coordinator verification) |
+| `clone.rs:225` | `local_array_initialize_caller` | `trust-boundary` |
+| `init.rs:120` | `init_from_raw_caller` | `trust-boundary` |
+| `vec.rs:538`, `vec/convenience.rs:127`, `:208` | `initialized_operation`, `clone_within_owner`, `owned_resize_in_owner` | `instantiated-kani` |
+| `init.rs:85`, `init/prefix.rs:35` | `prefix_storage_connection` | stated (the owners' own rows, reason 2) |
+| `scratch.rs:190`; `shared.rs:224`, `:301`; `shared/value.rs:64`, `:78`, `:222`; `btree_map/operations.rs:449`, `:450` | other certificates | not available in this session; `resolve` reads them in the certificate run |
+
+**Run.** In this session:
+
+| Check | Result | Time |
+| --- | --- | ---: |
+| `slot_owners.check` on the source | pass (16 call keys, 15 pinned bodies, 9 body sites) | under 1 min |
+| `python3 -m unittest test_verify` | 154 tests OK (5 new in `SlotOwnerTests`) | 6 min 16 s |
+| `bash scripts/verify.sh --check docs --check format` | PASS | under 1 min |
+
+Not run:
+- `scripts/source_certificate.py`, where `resolve` reads the real caller
+  dispositions;
+- the owner protocol (no binding changed);
+- Kani, Verus, `cargo test`, clippy and Miri (no Rust or Verus file changed).

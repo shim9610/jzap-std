@@ -684,6 +684,12 @@ def main():
     verified|={REFINEMENT_CHECKED}
     source_obligations=obligations(owner,string,(shared,btree,hash_map,binary_heap,deque,scratch),verified,(ROOT/BPLUS_ANCESTOR['file']).read_text(),closure)
     counts=obligation_counts(source_obligations)
+    # Owner decision 8ade2a6 (scripts/slot_owners.py): InitSlot and Prefix are closed only when every
+    # pinned constructor call has a non-blocking caller row (read here, from every area's rows) and
+    # no body site is uncovered. No row is moved by this report.
+    import slot_owners
+    slot_owners.check(ROOT,out/'slot-owners')
+    slot_owner_report=slot_owners.resolve(source_obligations)
     auto_trait['dispositions']={f'{row["site"]["file"]}:{row["site"]["line"]}':row['disposition'] for row in source_obligations
                                 if auto_trait_basis.row(row['site']) is not None}
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.
@@ -706,7 +712,7 @@ def main():
     complete=not args.reuse_models and full_profiles and not open_source and not unproved_edges and owner['source_closure_complete'] and all(
         row['disposition']=='guard-unreachable-under-verified-source-contracts' for row in branches)
     report=dict(complete=complete,status='pass' if complete else 'development-only',
-        source_sha256=before,source_unchanged=True,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
+        source_sha256=before,source_unchanged=True,slot_owners=slot_owner_report,models=owner,budget_native=budget_native,direct_foundation=foundation,direct_verus=direct_verus,string=string,shared=shared,btree=btree,btree_set=btree_set,hash_map=hash_map,hash_set=hash_set,binary_heap=binary_heap,deque=deque,scratch=scratch,link=link,
         branches=branches+forward,unproved_link_edges=unproved_edges,open_source_obligations=open_source,
         source_obligation_counts=counts,owner_closure=closure,charge_closure=charge,ledger_refinement=refinement,instantiations=instantiations,row_bases=row_bases,auto_trait=auto_trait,follow_up=follow_up,hash_trust_row=hash_trust,
         completion_rule='complete requires zero premise-stated-not-proved and zero unproved source obligations '

@@ -15856,3 +15856,70 @@ The samples receipt was not rerun, because no sampled contract would move.
   `btree_pillar_caller`. They wait for checkpoint 3.
 - **Other models and primitives:** the iterator, range, view, destruction,
   traversal and credit models, and the 11 primitive contracts.
+
+#### B-tree checkpoint 3: the bulk group (2026-12-17), unverified draft
+
+The coordinator accepted these points on checkpoint 2:
+
+- The `link` local step: the same proof form as the two local steps item (b)
+  names, with no new trust. It stays labelled as a third step.
+- Moving `remove_at` to a later removal checkpoint.
+- The clone label, kept exactly as written.
+
+**Projections.** Two new pinned projected bodies:
+`try_from_sorted_source` and `try_append`. Each starts the packed
+construction from an empty map with `leaf = None`, and only `bulk_push`
+writes the map or `leaf` between pushes. `bulk_push` and `pillar_from_pool`
+were already projected.
+
+The `push` model follows the right spine (`kids[count]`). `leaf` corresponds
+to its last leaf, and that correspondence rests on review. This checkpoint
+adds no new model theorem.
+
+The theorems used are:
+
+- `push_keeps_loose` and `push_keeps_packed`;
+- `push_root_keeps_loose` and `push_root_keeps_packed`;
+- `pillar_is_loose` and `pillar_is_packed`;
+- `first_pair_is_packed`;
+- the map-word theorems `first_pair_words`, `push_root_words`,
+  `push_root_height_below`, `pillar_words` and `empty_map_words`.
+
+**Controls.**
+
+| Control | Kind | Result |
+| --- | --- | --- |
+| `projected-bulk-start-changed` (`leaf` starts at the root) | text | refused |
+| `projected-append-start-changed` (`leaf` starts at the root) | text | refused |
+| `first-push-into-a-full-leaf` | Verus | detected |
+
+**Rule F.** No product source changed since `171d22b`; only scripts and
+docs changed.
+
+**Receipts.** The jobs ran one at a time on Rust 1.95.0.
+
+| Job | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete. Local steps 9/9. Verus 134. Solver controls 35/35 detected. Text controls 16/16 refused. |
+| `btree_rowcheck.py --controls` | 9/9 controls detected. The map-word closure is closed. |
+| `test_verify.py` | 141 tests, OK. |
+
+The samples receipt was not rerun, and the campaign was not run.
+
+**Would move: 39 rows,** all on `local-induction@projection`. That is
+checkpoint 2's 32 rows plus these three contracts:
+
+| Contract | Rows |
+| --- | ---: |
+| `btree_actual_insert` | 2 |
+| `btree_bulk_push_caller` | 4 |
+| `btree_pillar_caller` | 1 |
+
+**Stay: 182 rows.**
+
+- **Removal group:** the merge and steal kernels, `remove_leaf`, rebalance,
+  `shrink_root`, `fix_border`, and the packed border.
+  - `fix_packed_border` has no model yet.
+  - `steal_left` is also called by `remove_at`.
+- **Other models and primitives:** the iterator, range, view, destruction,
+  traversal and credit models, and the 11 primitive contracts.

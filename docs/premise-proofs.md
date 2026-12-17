@@ -16194,3 +16194,39 @@ The next checkpoint is the iterator group (`BorrowState`, `IntoIter`,
 models, then the primitive contracts.
 
 The receipts of this checkpoint are recorded in the next section, once run.
+
+### B-tree removal checkpoint: receipts (not counted)
+
+Run at source `098e14c` (product source of the B-tree unchanged since
+`171d22b`; the only `src` change since then is `src/vec/growth_proofs.rs`,
+which came in with the merge of another unit). Pinned toolchain 1.95.0,
+Verus 0.2026.11.02 with `--no-cheating`. No row moved;
+`premise_status.py` is unchanged. The coordinator counts nothing until it
+reruns these checks. The 3,388-case campaign was not run.
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete; Kani local steps 9/9 (12 s to 236 s each); Verus 157 verified, 0 errors; solver controls 38/38 detected; text controls 19/19 refused |
+| `btree_local.py --samples` | pass; 8/8 samples (edges contract and 7 internal-children samples, 404 s to 1,366 s each, peak 11.2 GB); the samples-only receipt is not marked complete by design |
+| `btree_rowcheck.py --controls` | 11/11 controls detected, including `writer-without-a-validity-theorem` and `map-word-store-outside-every-writer`; map-word closure closed (49 model-theorem sites, 5 not-owner-word sites) |
+| `test_verify.py` | 146 tests OK |
+
+Rows that would move, by contract (45 rows: 39 on
+`local-induction@projection`, 6 on `model-projection@sampled-kani`):
+
+| Contract | Rows |
+| --- | --- |
+| `btree_actual_insert` | 2 |
+| `btree_actual_split` | 2 |
+| `btree_actual_move_suffix` | 2 |
+| `btree_plan_caller` | 1 |
+| `btree_commit_split_caller` | 4 |
+| `btree_split_off_caller` | 7 |
+| `btree_pillar_caller` | 1 |
+| `btree_bulk_push_caller` | 4 |
+| `btree_commit_fit_caller` | 8 |
+| `btree_clone_caller` | 8 |
+| `btree_fix_border_caller` | 2 |
+| `btree_packed_border_caller` | 4 |
+
+The other 176 B-tree rows stay: blocked on a model (146) or on callers (30).

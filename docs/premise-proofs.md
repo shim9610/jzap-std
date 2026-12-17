@@ -15461,3 +15461,27 @@ constructor's caller:
 - No product behaviour change; a `cfg(kani)`-only product edit needs the
   machine-code identity check. Rows are not counted until the checks pass
   and the coordinator reruns them.
+
+#### Owner decision: the `storage.rs` direct-source proof is deferred (2026-12-17)
+
+The Rc/Arc session's feasibility probe of decision `42b8675` stopped (code
+reading only; nothing implemented, no checks run):
+
+- `allocate_impl` and `reallocate` call `Accounting::reserve` and
+  `AccountingReservation::commit`. Their specs need cfg-only ghost arguments
+  at all 16 call sites, 12 of them pinned by the VecDeque, Box, Vec and
+  B-tree units.
+- The ghost state cannot be created inside the storage functions, so
+  `allocate`, `allocate_zeroed` and `reallocate` would need cfg-only ghost
+  parameters too, changing about 24 further call sites across Box, Vec,
+  VecDeque, Hash, B-tree and Rc/Arc (counted by grep; pin owners not
+  confirmed per site).
+- Whether the seven approved std entries suffice was not probed
+  (`Option::ok_or` and `NonZeroUsize` as a type may be needed).
+
+The owner chose to leave the 12 storage rows stated for now. The
+direct-source route of `42b8675` is not withdrawn: it is deferred until the
+other units' work has stopped, to be done in one step together with the two
+`reserve`/`commit` rows (re-pin of every affected call site, rule F on all
+binaries, and a rerun of the affected units' checks). It needs a new owner
+go-ahead at that time.

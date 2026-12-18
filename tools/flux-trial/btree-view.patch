@@ -1,0 +1,65 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -46,3 +46,6 @@
+ [[example]]
+ name = "abort_failure"
+ required-features = ["alloc"]
++
++[package.metadata.flux]
++enabled = true
+diff -ruN a/src/collections/btree_map/view/bplus/fixed.rs b/src/collections/btree_map/view/bplus/fixed.rs
+--- a/src/collections/btree_map/view/bplus/fixed.rs
++++ b/src/collections/btree_map/view/bplus/fixed.rs
+@@ -21,10 +21,15 @@
+ /// The ordering of the borrowed keys must stay stable while the view is in use.
+ /// The view borrows both pools, so values can be returned without copying them.
+ #[cfg_attr(verus_keep_ghost, verus_verify)]
++#[cfg_attr(flux, flux::refined_by(nl: int, nb: int))]
++#[cfg_attr(flux, flux::invariant(N > 0))]
+ pub struct FixedTree<'a, K, V, const N: usize> {
++    #[cfg_attr(flux, flux::field(&[([K; N], [V; N])][nl]))]
+     leaves: &'a [([K; N], [V; N])],
++    #[cfg_attr(flux, flux::field(&[([K; N], [usize{c: c < nl + nb}; N])][nb]))]
+     branches: &'a [([K; N], [usize; N])],
+     height: usize,
++    #[cfg_attr(flux, flux::field(Option<usize{r: r < nl + nb}>))]
+     root: Option<usize>,
+ }
+ 
+@@ -440,6 +445,7 @@
+     ensures slot < N,
+ ))]
+ #[inline(always)]
++#[cfg_attr(flux, flux::spec(fn(keys: &[K; N], admits: &L) -> usize{v: v < N} requires N > 0))]
+ fn floor_slot<K, L: Fn(&K) -> bool, const N: usize>(keys: &[K; N], admits: &L) -> usize {
+     let mut base = 0usize;
+     let mut remaining = N;
+@@ -473,6 +479,7 @@
+     ensures slot matches Some(i) ==> i < N,
+ ))]
+ #[inline(always)]
++#[cfg_attr(flux, flux::spec(fn(keys: &[K; N], greater: &X, equal: &E) -> Option<usize{v: v < N}>))]
+ fn leaf_slot<K, X: Fn(&K) -> bool, E: Fn(&K) -> bool, const N: usize>(
+     keys: &[K; N],
+     greater: &X,
+@@ -518,6 +525,7 @@
+     ensures slot matches Some(i) ==> i < N,
+ ))]
+ #[inline(always)]
++#[cfg_attr(flux, flux::spec(fn(keys: &[K; N], less: &Y, equal: &E) -> Option<usize{v: v < N}>))]
+ fn leaf_rank<K, Y: Fn(&K) -> bool, E: Fn(&K) -> bool, const N: usize>(
+     keys: &[K; N],
+     less: &Y,
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,8 @@
+     all(kani, jzap_loop_contracts),
+     feature(stmt_expr_attributes, proc_macro_hygiene)
+ )]
++#[cfg(flux)]
++extern crate flux_core;
+ #[cfg(feature = "alloc")]
+ extern crate alloc;
+ // Verus specifications of core functions that vstd does not cover; only

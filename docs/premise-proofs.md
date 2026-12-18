@@ -17266,6 +17266,115 @@ feasibility trial only.
   needs a change outside the limits above, or if the trial exceeds one working
   day of effort.
 
+### Flux feasibility trial: `Capacity` and the Vec growth path (2026-12-18)
+
+Applies "Owner decision: a feasibility trial of Flux (2026-12-18)" (`5f1b3e1`).
+It is a trial only:
+- no row moved, and `premise_status.py` and the certificate are unchanged;
+- no file under `src/` changed (`git diff 5f1b3e1 -- src` is empty), so the
+  machine-code check was not needed;
+- no product dependency was added.
+
+The annotations are applied to a copy of `HEAD` under the ignored
+`target/flux/`, as `tools/flux-trial/annotations.patch`. The run is
+`tools/flux-trial/run.sh`, which clones and builds Flux under `target/flux/`.
+Flux proves spatial properties only (bounds, size, alignment). Nothing below
+covers initialization, aliasing or lifetime.
+
+**Versions and install.**
+- Flux `94a22733fc198adc88b5f84855c2846dea4874d6` (`cargo-flux 94a2273
+  (2026-12-17)`), cloned from `github.com/flux-rs/flux`.
+- Its toolchain `nightly-2026-11-23` (`rust-toolchain.toml`), installed with
+  rustup.
+- `cargo xtask install --bundle-solvers`, which downloaded liquid-fixpoint
+  `0.9.6.3.9` and Z3 `4.15.3` into `~/.flux/sysroot`. The build took 1 min
+  54 s. No host was blocked.
+- These differ from the pins of arXiv 2612.20917 (`nightly-2026-10-22`, Z3
+  4.15.8): the trial used the commit's own pins.
+
+**(1) Does `cargo flux` build and run on this crate?** Yes, with three
+conditions found in the trial:
+- *Enabling.* Flux checks a package only with `[package.metadata.flux]
+  enabled = true` in `Cargo.toml`, and the patch adds it to the copy. Cargo
+  ignores that table.
+- *Core specs.* The specs of `core` (`Layout`, `checked_mul`, raw pointers)
+  are in `flux_core`, which is normally reached through a `flux-rs`
+  dependency. Without a dependency, `#[cfg(flux)] extern crate flux_core;` in
+  `lib.rs`, plus `RUSTFLAGS="--extern flux_core=<sysroot>/libflux_core.rmeta"`,
+  loads them. The `.rlib` is refused as a metadata stub. Without them,
+  `Layout` has no refinement fields.
+- *Scope.* On the whole crate, Flux stops with an internal compiler error
+  ("projections.rs:402: impossible case reached") at `src/boxed.rs:62`,
+  outside the scope. With `-Finclude` limited to the scope it runs; the
+  unannotated scope checks 97 functions without error.
+- *`cfg(flux)`.* The attribute raises an `unexpected_cfgs` warning in the
+  normal build. Annotating `src/` would need `check-cfg` for `cfg(flux)` in
+  `Cargo.toml`, the metadata table, the `extern crate` line and the
+  machine-code check. None of that was done.
+
+**(2) Can the contracts be written for every `T`?** Mostly yes. Flux has
+`T::size_of()` and `T::align_of()` for a generic `T`, and specs for `Layout`
+and the integer methods. The specs written (`#[cfg_attr(flux,
+flux::spec(...))]` in the copy) restate the existing Verus contracts:
+
+| Function | Flux spec | Result |
+| --- | --- | --- |
+| `layout::numeric::array_bytes` | `Ok(v)`: `v == count * size && v <= isize::MAX` | verified, using `array_ceiling`'s spec |
+| `layout::array<T>` | `Ok(l)`: `l.size == count * T::size_of() && l.size <= isize::MAX` | verified |
+| `capacity::logical_capacity` | `if size == 0 { limit } else { stored }` | verified |
+| `Checked<T>` (refined by its value, generic `v: T`), `new`, `get` | `new(v) -> Checked[v]`, `get(Checked[v]) -> T[v]` | verified |
+| `Capacity<T>` (refined by `count`, invariant `count * T::size_of() <= isize::MAX`): `empty`, `try_new`, `from_validated_raw` (requires the bound), `get` | the invariant on every constructor | verified |
+| `vec::growth_capacity` | requires `needed <= ceiling`; returns `needed <= v <= ceiling` | verified |
+| `vec::geometry::growth_for_layout` | requires `current < needed <= limit`; `Ok(v)`: `needed <= v <= limit`, `exact => v == needed`, `size > 0 => v <= isize::MAX / size` | verified |
+| `Vec::try_reserve`, `try_reserve_exact`, `grow`, `reserve_length`, `resize_storage`, `layout` | no spec of their own (the Vec invariant is not written); their calls must meet the callees' specs | no error; included by source location, and that each of these was checked was not confirmed one by one |
+
+**(3) Trusted: 6 functions**, each with `#[cfg_attr(flux, flux::trusted)]` in
+the copy:
+
+| Function | Why |
+| --- | --- |
+| `layout::numeric::array_ceiling` | The postcondition (`size == 0 => usize::MAX`, else `isize::MAX / size`) is not proved: the `unwrap_or` spec of `flux_core` returns `T` without linking it to which branch was taken. Tool limit. |
+| `vec::required_len` | The `Checked` operator `+` (a macro-generated trait impl) has no Flux spec, so `v == len + additional` is not proved. Would need specs on the arithmetic module (outside the scope). |
+| `arithmetic::bounded::wrapping_mul` | Its spec `requires left * right <= usize::MAX` and `-> usize[left * right]` is not proved from `flux_core`'s `wrapping_mul` spec (nonlinear). Outside the scope, needed by `Capacity::layout`. |
+| `Capacity::for_slice` | The invariant needs `values.len() * size_of::<T>() <= isize::MAX` for a safe slice, which `flux_core` does not state. This is the `core-semantics` fact of the certificate. |
+| `Capacity::layout` | `Layout::from_size_align_unchecked` requires `size + align - 1 <= isize::MAX && pow2(align)`. From `count * size <= isize::MAX` this needs the compiler fact that `size_of::<T>()` is a multiple of `align_of::<T>()`, which Flux does not know. Strengthening the invariant to `count * size + align - 1 <= isize::MAX` was tried: `empty` and `try_new` then failed and `layout` still failed, so it was dropped. |
+| `Vec::grow_to` | Its call of `growth_for_layout` needs `cap < needed <= max_len`, which follows only from the Vec invariant (`len <= cap <= limit`) and the callers. Refining `Vec` (five fields, two policies) was not attempted in the trial. |
+
+No `assume` and no ignored item. Two deliberate defects were refused by Flux,
+each on the copy:
+- `growth_capacity` without `.min(ceiling)`: "a postcondition cannot be
+  proved";
+- `from_validated_raw` storing `count + 1`: the postcondition and precondition
+  were refused.
+
+**Run.** Each run took about 2 s. The final run reported "2596 functions
+processed: 40 checked; 2556 trusted; 0 ignored. 16 constraints solved.
+Finished in 2.06s". The 2556 are every item outside `-Finclude`, which Flux
+counts as trusted, plus the 6 above. `tools/flux-trial/run.sh` reproduced it
+from a fresh copy of `HEAD` with the patch: same summary, 2.08 s. The trial
+took about 1.5 hours of work, within the one-day limit.
+
+`bash scripts/verify.sh` (quick) was run on the final tree:
+- With the rustup default toolchain (stable 1.97.0) in the shell,
+  `clippy-all` failed on two `question_mark` lints in
+  `src/collections/btree_map/view/bplus/fixed.rs`, a file this trial does not
+  touch. That is the newer clippy, not this change.
+- With `RUSTUP_TOOLCHAIN=1.95.0`, the pinned product toolchain used for every
+  other check of this work, it passed: runner, format, tests, `clippy-all`
+  and `clippy-core`, in 6 min 46 s.
+
+**Assessment, for the owner's later decision.**
+- The pure numeric layout and growth contracts and the `Capacity` invariant
+  are expressible for every `T` and verify in seconds.
+- What is still out of reach:
+  - the arithmetic wrapper's operator specs;
+  - the size/alignment compiler fact;
+  - slice extents;
+  - the Vec invariant, so the Vec methods themselves have no contracts here;
+  - the whole-crate run, which stops on a Flux internal error outside the
+    scope.
+- Flux is not a recognised basis, and no row is counted from this trial.
+
 ### Owner decision: Flux is a recognised basis (2026-12-18)
 
 After the feasibility trial (branch `claude/i16-vec-box-local`, `22e4955`),
@@ -17338,3 +17447,94 @@ The owner approved a second, small feasibility trial instead.
   changes none of its scripts, models or pins.
 - **Stop and report** at half a working day, or on any need outside the
   limits.
+
+### Flux trial 2: the B-tree slice view (2026-12-18)
+
+Applies "Owner decision: a small Flux trial on the B-tree slice view
+(2026-12-18)" (`a672be0`). It is a trial only:
+- no row moved, and `premise_status.py` and the certificate are unchanged;
+- `git diff a672be0 -- src` is empty;
+- no B-tree script, model or pin was touched.
+
+The annotations are on a copy of `HEAD` under the ignored `target/flux/`,
+committed as `tools/flux-trial/btree-view.patch`. The run is
+`tools/flux-trial/run-btree-view.sh`. It uses the Flux installed by
+`tools/flux-trial/run.sh`: commit `94a2273`, `nightly-2026-11-23`,
+liquid-fixpoint `0.9.6.3.9`, Z3 `4.15.3`. Flux checks spatial properties
+only.
+
+Enabling Flux in the copy needed the same three settings as the first trial:
+- the `[package.metadata.flux]` table;
+- `#[cfg(flux)] extern crate flux_core;` with the `.rmeta` passed by
+  `RUSTFLAGS`;
+- `-Finclude` limited to `src/collections/btree_map/view/bplus/fixed.rs`.
+
+**(1) Stated view rows.** `btree_bindings.check()` (no solver; run here)
+gives 225 B-tree rows. Six are in the view. All six are in
+`src/collections/btree_map/view.rs`, all on `premise-stated-not-proved`
+contracts:
+
+| Line | Function | Contract | Premise |
+| --- | --- | --- | --- |
+| 22 | `unsafe impl Send for NodeView` | `btree_layout_slot` | thread safety of the node pointer |
+| 24 | `unsafe impl Sync for NodeView` | `btree_layout_slot` | the same |
+| 31 | `keys` | `btree_view_index` | `slice::from_raw_parts` over the node's key array: the node pointer valid, its count of initialized keys |
+| 35 | `values` | `btree_view_index` | the same for values |
+| 46 | `child` | `btree_view_child_caller` | `node::len` through the node pointer |
+| 52 | `child` | `btree_view_child_caller` | `node::child(self.node, index)`: the index below the node's count, the pointer valid |
+
+`NodeView` is the view over the pointer-based node tree, which is outside
+this trial's scope. `view/bplus/fixed.rs` and the other `view/bplus` files
+have no certificate rows. Their unchecked accesses are covered by the
+directly verified Verus type invariant (`shape`) and by the
+`fixed-bplus-kani` and `fixed-bplus-miri` checks of `source_certificate.py`,
+not by bound rows.
+
+**(2) Spatial only?** No, for all six:
+- Lines 22 and 24 are thread-safety (auto-trait) premises.
+- Lines 31, 35, 46 and 52 need the validity of the node pointer and the
+  count of initialized slots behind it, a value behind a pointer.
+
+None of the six could move under `solver-refinement@flux` even if verified.
+
+**(3) and (4): the Flux trial on `fixed.rs`.** No row is involved, so the
+results describe functions.
+
+| Function | Flux contract written | Result |
+| --- | --- | --- |
+| `floor_slot` | `requires N > 0`; returns `usize{v: v < N}` | verified, loop included; for every `K`, no trusted, assume or extern spec of our own |
+| `leaf_slot` | returns `Option<usize{v: v < N}>` | verified, the same |
+| `leaf_rank` | returns `Option<usize{v: v < N}>` | verified, the same |
+| `FixedTree` (refined by `nl`, `nb`, the two pool lengths) | invariant `N > 0`; field `branches: &[([K; N], [usize{c: c < nl + nb}; N])][nb]`, so every stored child index is below the record count; `root: Option<usize{r: r < nl + nb}>` | accepted by Flux as a refined struct |
+| `FixedTree::find` (the lookup) | none of its own (only the struct invariant) | 3 errors. The `floor_slot` precondition and `children.get_unchecked(slot)` now pass. The branch reads at lines 351 and 382 and the leaf read at line 401 fail: they need "height 0 means a leaf, otherwise a branch", the recursive height measure that the Verus `shape` invariant states. The element bound `c < nl + nb` does not give it. |
+| `FixedTree::assemble` | none | 4 errors at the two `Ok(Self { .. })` literals: the element invariant cannot be established. The runtime validation in `summarize` checks each child index against the records before it, but Flux cannot refine an already-borrowed slice's element type from a check done after the borrow. |
+| `summarize` | none | 4 errors on `get_unchecked` at lines 623, 666, 679 and 693. They depend on `slots.len()` and the loop counters, and no contract was written for it in the trial. |
+
+The element invariant "every stored child index is inside the slice it
+indexes" is expressible in Flux as written above. As stated, it is the bound
+`c < nl + nb` over all records, which is weaker than Verus `shaped` (each
+child below its own parent, one level lower). It is used by `find` but not
+established by `assemble`. The position-dependent form (`c < nl + j` for the
+branch at `j`) was not expressed: a field refinement cannot name the element's
+own index.
+
+Three deliberate defects were each refused by Flux, one per verified
+function:
+- `floor_slot` returning `N`;
+- `leaf_slot` returning `Some(N)`;
+- `leaf_rank` returning `Some(N)`.
+
+Nothing is marked `trusted` in this trial. No contract was weakened to make a
+function pass; the failing functions are reported failing.
+
+**Run.** Each run took about 2 to 16 s; the first, with its compile, took
+15.6 s. The final reproduction by `run-btree-view.sh` from a fresh copy
+reported the same 11 errors (4 `assemble`, 3 `find`, 4 `summarize`) in 2.7 s.
+The trial took about 1 hour, within the half-day limit.
+
+**Assessment.**
+- None of the stated view rows is a spatial-only row in scope.
+- For `fixed.rs`, Flux proves the slot-search bounds for every `K`.
+- The lookup's pool reads need the recursive height/shape invariant and a
+  refinement established by runtime validation of a borrowed slice; neither
+  was reached in this trial. Verus already proves that invariant directly.

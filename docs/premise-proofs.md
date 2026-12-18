@@ -17639,3 +17639,15 @@ Against the previous checkpoint (68 rows), the 14 rows of
 `local-induction@projection` 49 → 63 (computed from the checker and the
 certificate's own disposition, not yet from a full `source_certificate.py`
 run). `src/` is unchanged.
+
+### Owner decision: the Flux work stops here (2026-12-18)
+
+The owner decided to stop the Flux work. Both trials are recorded above;
+neither moved a certificate row. The state after this decision:
+
+| Item | State |
+|---|---|
+| `solver-refinement@flux` | Stays a recognised basis name with the conditions recorded above. No row uses it. |
+| Further Flux scopes | None. A new Flux trial needs a new owner decision. |
+| `tools/flux-trial/` | Kept as the record of the two trials. It is not part of `scripts/verify.sh`. |
+| Product source | No Flux attribute is in `src/`. |

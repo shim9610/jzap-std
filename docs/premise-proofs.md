@@ -17538,3 +17538,44 @@ The trial took about 1 hour, within the half-day limit.
 - The lookup's pool reads need the recursive height/shape invariant and a
   refinement established by runtime validation of a borrowed slice; neither
   was reached in this trial. Verus already proves that invariant directly.
+
+### Coordinator verification of B-tree iterator parts 2 and 3 (merge `10a0a40`)
+
+The coordinator merged `claude/i16-btree` at `b20c7a5` (merge `c83bf06`) and
+reran the checks. Every check passed, but the recount moved **seven** rows
+(361 → 354) where six were expected: the row the coordinator had ordered held
+back (`iter.rs:973`, the `drop_pair` on a possibly deferred node) moved in the
+certificate. The hold existed only in the row checker's report; the
+certificate disposed of every row of a contract from one per-contract token.
+Nothing was counted from that merge. The session fixed it at `3afa9ec`
+(merge `10a0a40`): `btree_rowcheck.basis()` refuses a held row, and both
+`btree_rowcheck.run()` and `source_certificate.py` refuse a difference
+between the checker's row total and the rows the certificate moves.
+
+| Check | Tree | Result |
+| --- | --- | --- |
+| `btree_local.py --kani --verus --controls` | `c83bf06` | exit 0; 51 solver controls detected, 0 missed |
+| `btree_local.py --samples` | `c83bf06` | exit 0 |
+| `btree_rowcheck.py --controls` | `3d7324b` | exit 0 |
+| `test_verify.py` | `3d7324b` | 160 tests OK |
+| `check_unsafe_inventory.py` | `3d7324b` | pass |
+| `bash scripts/verify.sh` (quick) | `3d7324b` | PASS |
+| Recount | `3d7324b` | `premise-stated-not-proved` 361 → 355; `local-induction@projection` 43 → 49; `unproved` 0; total 1197 |
+
+`src/`, the Verus model and the pins are identical between `c83bf06` and
+`3d7324b` (the later commits change scripts, docs and `tools/flux-trial`
+only), so the local and samples receipts were not rerun. Product source is
+unchanged against `252948f`; no machine-code identity run was needed.
+
+Six rows moved to `local-induction@projection` (the temporary B-tree
+exception): `btree_actual_leaf_edge` 4 rows and `btree_actual_drop_skip` 2
+rows. `iter.rs:973` stays `premise-stated-not-proved`. 153 B-tree rows stay
+stated. The reviewed parent-link reading of part 1 applies here as well.
+
+The 62 rows counted at `bdfc87e` are not affected: no per-row exclusion
+existed then, and the checker total and the certificate count were both 62.
+
+Not run on the merged tree: the full `source_certificate.py` (so its new
+consistency assertion was not exercised by the coordinator), Miri, Loom, link
+profiles. The coordinator ran no probe of its own; that the new test fails
+without the hold is the session's report.

@@ -126,7 +126,9 @@ MAP = {
     'btree_actual_leaf_edge': row('candidate', [], RANK, callers=['BorrowState'], map_words=True,
                                   labels=[RANK_LABEL]),
     'btree_actual_drop_skip': row('candidate', [], RANK, callers=['IntoIter::drop_next'], map_words=True,
-                                  labels=[RANK_LABEL]),
+                                  labels=[RANK_LABEL, 'held back (coordinator, 2026-12-18): the needs_drop block '
+                                          'of drop_next; drop_pair on a possibly deferred node is not modelled '
+                                          '(btree_rowcheck.UNMODELLED)']),
     # node.rs primitives: every caller must be covered (condition 6)
     **{name: row('needs-callers', callers=['the node kernels and every function that calls the primitive'],
                  projection=['every product caller of the primitive that is not projected (remove_at, '

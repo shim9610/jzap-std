@@ -17111,13 +17111,22 @@ with the label "rank model: …" (see `RANK_LABEL`):
 
 `btree_rowmap.py` now gives candidate 69, needs-model 122, needs-callers 30.
 
-For the coordinator's decision: the third `drop_next` row is the unsafe block
-of the `needs_drop` branch. There the model gives the contract's premise
+**Held back: the third `drop_next` row.** This row is the unsafe block of the
+`needs_drop` branch (`iter.rs` 973). The model gives the contract's premise
 (the front is a pair, `remaining > 0`) and the liveness of every node
-`advance_owned` reads. It does not cover the `drop_pair` that follows on a
-node `advance_owned` may already have handed to the deferred spare list.
-That row moves only if the contract's premise is taken as the row's whole
-premise.
+`advance_owned` reads. It does not cover the `drop_pair` that follows, on a
+node `advance_owned` may already have handed to the deferred spare list:
+drop_pair on a possibly deferred node is not modelled. By the coordinator's
+decision of 2026-12-18 a row counts only when the model covers every memory
+access of its block, so this row stays `premise-stated-not-proved`.
+`btree_rowcheck.py` enforces this through `UNMODELLED`. Any row whose
+expression calls `node :: drop_pair` is held back, whatever its contract's
+mapping says. Two controls check the rule:
+`unmodelled-access-row-is-held` (the row stays held) and
+`unmodelled-access-added-to-a-moving-row` (the call, added to a row of a
+moving contract, is held). Covering this access is left to the destruction
+model. The checkpoint's new rows are therefore 6: `leaf_edge` 4 and
+`drop_skip` 2.
 
 **Checker observation and fix.** Before this checkpoint, a contract without
 kernels (both of these, and `btree_plan_caller`) was reported as "would move"
@@ -17147,6 +17156,7 @@ the commit after `cee27e4`. Product `src/` is unchanged against `252948f`. Toolc
 | `btree_rowcheck.py --controls` (after the fix) | exit 0; would move 69 rows in 20 contracts (50 `local-induction@projection`, 19 `model-projection@sampled-kani`); 152 stay; 13/13 controls detected |
 | `test_verify.py` | 159 tests OK (before and after the fix) |
 | `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy-all, clippy-core) |
+| `btree_rowcheck.py --controls` (with the hold) | exit 0; would move 68 rows in 20 contracts (49 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 row held (`drop_next`, `iter.rs` 973); 153 stay, the held row included; 15/15 controls detected |
 
 The local and samples steps ran in one chain; a container restart after the
 local step stopped the samples step, which was then rerun from the start

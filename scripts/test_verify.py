@@ -3891,7 +3891,7 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-extract-if-body-changed', 'projected-range-state-body-changed',
                           'projected-borrow-take-body-changed', 'projected-advance-owned-body-changed',
                           'projected-borrow-remaining-body-changed',
-                          'projected-new-in-body-changed',
+                          'projected-new-in-body-changed', 'projected-root-view-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4063,6 +4063,50 @@ class BTreeRowCheckTests(unittest.TestCase):
         site = next(b['site'] for b in bindings if b['contract'] == 'btree_actual_split')
         self.assertIsNone(rc.basis('btree_actual_split', site, verified - {rc.CONTROLS_CHECKED}))
         self.assertIsNone(rc.basis('btree_actual_split', dict(site, file='src/vec.rs'), verified))
+
+    def test_the_node_view_builders_are_pinned(self):
+        # View model (part H): root_view and NodeView::child are the only builders of a
+        # NodeView, and no code writes a field of one. A new builder or field write fails here.
+        import re
+        root = Path(__file__).resolve().parents[1]
+        files = {str(f.relative_to(root)): f.read_text() for f in (root / 'src').rglob('*.rs')}
+        named = sorted(name for name, text in files.items() if 'NodeView' in text)
+        self.assertEqual(named, ['src/collections/btree_map.rs', 'src/collections/btree_map/view.rs'])
+        self.assertEqual(sum(len(re.findall(r'\broot_view\s*\(', t)) for t in files.values()), 1)
+        lib = files['src/collections/btree_map.rs']
+        self.assertEqual(lib.count('NodeView'), 2)
+        self.assertEqual(lib.count('view::NodeView {'), 1)
+        view = files['src/collections/btree_map/view.rs']
+        head = "impl<'a, K, V> NodeView<'a, K, V> {"
+        self.assertEqual(view.count(head), 1)
+        body = view[view.index(head):view.index('\n}\n', view.index(head))]
+        self.assertEqual(body.count('Self {'), 1)
+        self.assertNotIn('&mut self', body)
+        self.assertIsNone(re.search(r'\.(node|height|marker)\s*=[^=]', body))
+        outside = view.replace(body, '')
+        self.assertIsNone(re.search(r'NodeView\s*\{\s*node', outside))
+        self.assertEqual(view.count('NodeView'), 6)
+
+    def test_the_node_view_builder_closure_is_enforced_by_the_checker(self):
+        # Coordinator decision of 2026-12-18: the "only builders" claim of the view rows comes from
+        # the scanner inventory inside the checker run, not from the text test above alone.
+        import btree_rowcheck
+        import btree_rowmap
+        import owner_closure
+        flagged = sorted(c for c, r in btree_rowmap.MAP.items() if r.get('view_builders'))
+        self.assertEqual(flagged, ['btree_view_child_caller', 'btree_view_index'])
+        out = ROOT / 'target/verification/test-view-builders'
+        words = owner_closure.map_word_report(ROOT, out / 'map-words')
+        report = owner_closure.view_builder_report(ROOT, out, words)
+        self.assertTrue(report['closed'], report['reasons'])
+        self.assertEqual(set(map(tuple, report['builders'])), owner_closure.VIEW_BUILDERS)
+        self.assertFalse(owner_closure.view_builder_report(ROOT, out, None)['closed'])
+        for got in (None, dict(closed=False, reasons=['x'])):
+            result = btree_rowcheck.evaluate(local_receipt=None, samples_receipt=None, map_words=words,
+                                             view_builders=got)
+            for contract in flagged:
+                reasons = result['contracts'][contract]['reasons']
+                self.assertTrue(any('NodeView builder' in r for r in reasons), reasons)
 
     def test_the_cursor_state_split_is_pinned(self):
         # Coordinator acceptance of 2026-12-18: the 32 rows of the old btree_cursor_state split by

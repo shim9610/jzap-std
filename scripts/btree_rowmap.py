@@ -83,6 +83,13 @@ LITERALS = ('cur_words, ends_ok, own_start, bounds_ok, range_start, extract_star
 LITERAL_LABEL = ('literal model: each stored cursor names a pair of the valid tree (index below the node '
                  'count, height at most the tree height); the height word itself is bounded by the map-word '
                  'closure')
+INTERVAL = 'range_start, bounds_ok, ends_ok, linked_inj, interval_words, bor_interval'
+INTERVAL_LABEL = ('range model: each endpoint of range_state names a pair of the valid tree (index below a count '
+                  'of at most 11); interval reads the child next to an internal pair, which exists')
+VIEW = 'root_view_ok, view_count_ok, view_child_ok'
+VIEW_LABEL = ('view model: root_view and NodeView::child are the only builders of a NodeView; each names a node of '
+              'the borrowed valid tree at the height left below it; the map height word is bounded by the '
+              'map-word closure')
 RANK_LABEL = ('rank model: iterator edges stand at in-order ranks of the tree; the exact remaining count is the '
               'rank distance, and every node a take or advance reads meets the remaining ranks (as_iter of a '
               'partially consumed IntoIter included); node addresses and parent links by the reviewed projection '
@@ -92,12 +99,13 @@ ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the pro
 
 
 def row(status, kernels=(), theorem=None, callers=(), projection=(), local_step=(), model=(), map_words=False,
-        caller=None, pins_needed=(), labels=()):
+        caller=None, pins_needed=(), labels=(), view_builders=False):
     """One contract. `projection`: new reviewed projections (each a new trust item, owner);
     `local_step`: Kani local steps not built; `model`: models or theorem uses that do not exist."""
     blockers = dict(projection=list(projection), local_step=list(local_step), model=list(model))
     return dict(status=status, kernels=list(kernels), caller=caller, theorem=theorem, callers=list(callers),
                 pins_needed=list(pins_needed), blockers=blockers, map_words=map_words, labels=list(labels),
+                view_builders=view_builders,
                 missing=[f'{kind}: {item}' for kind, items in (('new projection', projection),
                                                                ('local step', local_step), ('model', model))
                          for item in items])
@@ -186,9 +194,10 @@ MAP = {
                                                                     'range_state', 'try_retain', 'ExtractIf::fmt',
                                                                     'new_in', 'into_iter'],
                                  map_words=True, labels=[LITERAL_LABEL]),
-    'btree_borrow_interval_caller': row('needs-model', caller='btree_borrow_interval_caller',
+    # Range and view model (part H): interval of a range state; views of the borrowed tree.
+    'btree_borrow_interval_caller': row('candidate', [], INTERVAL, caller='btree_borrow_interval_caller',
                                         callers=['BorrowState::interval', 'try_range', 'try_range_mut'],
-                                        model=['range model']),
+                                        labels=[INTERVAL_LABEL]),
     'btree_shrink_caller': row('candidate', [], 'shrink_root_words, rem_props, border_props, ' + REMOVAL_PATHS
                                + ', split_off_valid, ' + ITER, caller='btree_shrink_caller', callers=['shrink_root'],
                                map_words=True, labels=[ITER_LABEL]),
@@ -211,10 +220,11 @@ MAP = {
                                            'covers the map words only)']),
     'btree_bytes_caller': row('needs-model', caller='btree_bytes_caller', callers=['allocated_bytes'],
                               model=['traversal model']),
-    'btree_view_index': row('needs-model', callers=['NodeView::keys', 'NodeView::values'],
-                            model=['view model (a NodeView is a node of a valid tree)']),
-    'btree_view_child_caller': row('needs-model', caller='btree_view_child_caller', callers=['NodeView::child'],
-                                   model=['view model']),
+    'btree_view_index': row('candidate', [], VIEW, callers=['root_view', 'NodeView::keys', 'NodeView::values'],
+                            map_words=True, view_builders=True, labels=[VIEW_LABEL]),
+    'btree_view_child_caller': row('candidate', [], VIEW, caller='btree_view_child_caller',
+                                   callers=['root_view', 'NodeView::child'], map_words=True, view_builders=True,
+                                   labels=[VIEW_LABEL]),
 }
 MODEL_FILE = ROOT / 'tools/direct-verus/btree-tree-model.rs'
 

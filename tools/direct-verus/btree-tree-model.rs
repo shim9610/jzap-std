@@ -4947,3 +4947,68 @@ pub proof fn forgotten_map_words(h: nat)
 
 }
 }
+
+// Part H: the range and view words. `BorrowState::interval` (from `try_range`
+// and `try_range_mut`) reads the child next to an internal endpoint pair; a
+// `NodeView` (from `root_view`, then `NodeView::child`) names a node of the
+// borrowed map's valid tree at the height that remains below it.
+pub mod view_model {
+use vstd::prelude::*;
+use super::*;
+use super::iter_model::*;
+verus! {
+
+/// An endpoint of a range state names a pair of a node with at most 11
+/// pairs; the node is internal exactly when the cursor height is positive,
+/// and then the child next to the pair on either side exists.
+pub proof fn interval_words(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires valid(t, h, true), names(t, h, ids, c, q),
+    ensures c.idx < at(t, q).count, at(t, q).count <= 11, (c.ht > 0) == (q.len() < h),
+        c.ht > 0 ==> npath(t, h, q.push(c.idx)) && npath(t, h, q.push(c.idx + 1)),
+{
+    valid_is_loose(t, h, true);
+    at_loose(t, h, q);
+    if c.ht > 0 {
+        push_step(t, h, q, c.idx);
+        push_step(t, h, q, c.idx + 1);
+    }
+}
+
+/// A view: the node at path `q` with `ht` levels below it.
+pub open spec fn view_at(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, id: int, ht: nat, q: Seq<nat>) -> bool {
+    npath(t, h, q) && ids(q) == id && ht + q.len() == h
+}
+
+/// `root_view`: the root at the map height.
+pub proof fn root_view_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int)
+    requires valid(t, h, true),
+    ensures view_at(t, h, ids, ids(Seq::<nat>::empty()), h, Seq::<nat>::empty()),
+{
+}
+
+/// `NodeView::keys`, `values` and the count read of `child`: a viewed node
+/// has at most 11 pairs.
+pub proof fn view_count_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, id: int, ht: nat, q: Seq<nat>)
+    requires valid(t, h, true), view_at(t, h, ids, id, ht, q),
+    ensures at(t, q).count <= 11,
+{
+    valid_is_loose(t, h, true);
+    at_loose(t, h, q);
+}
+
+/// `NodeView::child` with a positive height and `index <= count`: the node is
+/// internal, edge `index` exists, and the child view names that child one
+/// level lower.
+pub proof fn view_child_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, id: int, ht: nat, q: Seq<nat>,
+    index: nat)
+    requires valid(t, h, true), view_at(t, h, ids, id, ht, q), ht > 0, index <= at(t, q).count,
+    ensures q.len() < h, index < at(t, q).kids.len(),
+        view_at(t, h, ids, ids(q.push(index)), (ht - 1) as nat, q.push(index)),
+{
+    valid_is_loose(t, h, true);
+    at_loose(t, h, q);
+    push_step(t, h, q, index);
+}
+
+}
+}

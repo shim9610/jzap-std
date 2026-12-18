@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: 'b07ccfed690b57b0d1376ce302ace32e30fb66347862331174f8665b35bb8d47',
+    MODEL: 'cdbd73d13645a96a5fd9f77b0aaef1235c0eec3d42b14b9fe54d8a4721fd9858',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -202,6 +202,7 @@ CURSOR = 'impl<K, V> Cursor<K, V> {'
 STATE = 'pub(super) struct State<K, V> {'
 EXTRACT = 'TryIterator\n    for ExtractIf<'
 BORROW = 'impl<K, V> BorrowState<K, V> {'
+VIEW = "impl<'a, K, V> NodeView<'a, K, V> {"
 BCLONE = 'impl<K, V> Clone for BorrowState<K, V> {'
 SCLONE = 'impl<K, V> Clone for State<K, V> {'
 INTO = 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {'
@@ -258,7 +259,10 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('operations.rs', '', 'pub fn try_range<'), ('operations.rs', '', 'pub fn try_range_mut<'),
              ('operations.rs', DEBUG, 'fn fmt('),
              # Cursor literals (coordinator acceptance of 2026-12-18): the empty map of new_in.
-             ('btree_map.rs', '', 'pub const fn new_in(')]
+             ('btree_map.rs', '', 'pub const fn new_in('),
+             # Range and view model (part H): every function that builds a NodeView, and its reads.
+             ('btree_map.rs', '', 'pub fn root_view('), ('view.rs', VIEW, 'pub fn keys('),
+             ('view.rs', VIEW, 'pub fn values('), ('view.rs', '', 'pub fn child(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -279,14 +283,16 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             'own_skip', 'own_last', 'own_inv_step', 'bor_new', 'bor_from_owned', 'bor_step', 'bor_inv_step',
             'bor_any_step', 'bor_interval', 'bor_empty', 'enames_unique',
             # Literal model (part G): the cursor literals.
-            'cur_words', 'state_empty_ok', 'state_copy_ok', 'peek_ok', 'forgotten_map_words']
+            'cur_words', 'state_empty_ok', 'state_copy_ok', 'peek_ok', 'forgotten_map_words',
+            # Range and view model (part H).
+            'interval_words', 'root_view_ok', 'view_count_ok', 'view_child_ok']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 254
+MINIMUM_VERIFIED = 258
 
 
 def strip(text):
@@ -584,6 +590,12 @@ def text_controls(root=ROOT):
              '            len: Checked::new(1),\n            policy,\n            marker: PhantomData,')
         return PINS, STATEMENTS
     refused('projected-new-in-body-changed', new_in_changed)
+
+    def root_view_changed(work):
+        edit(work / 'src/collections/btree_map.rs', '            height: self.height.get(),\n            marker: PhantomData,\n        })',
+             '            height: self.height.get() + 1,\n            marker: PhantomData,\n        })')
+        return PINS, STATEMENTS
+    refused('projected-root-view-body-changed', root_view_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -782,6 +794,20 @@ VERUS_CONTROLS = [
     ('peek-back-at-the-state-back', MODEL,
      "    ensures state_ok(t, h, ids, Ends { front: st.front, back: st.front }),",
      "    ensures state_ok(t, h, ids, Ends { front: st.front, back: st.front }), st.front == st.back,"),
+    ('interval-child-two-past-the-pair', MODEL,
+     "        c.ht > 0 ==> npath(t, h, q.push(c.idx)) && npath(t, h, q.push(c.idx + 1)),",
+     "        c.ht > 0 ==> npath(t, h, q.push(c.idx)) && npath(t, h, q.push(c.idx + 2)),"),
+    ('interval-count-below-eleven', MODEL,
+     "    ensures c.idx < at(t, q).count, at(t, q).count <= 11, (c.ht > 0) == (q.len() < h),",
+     "    ensures c.idx < at(t, q).count, at(t, q).count <= 10, (c.ht > 0) == (q.len() < h),"),
+    ('view-child-past-the-count', MODEL,
+     "    requires valid(t, h, true), view_at(t, h, ids, id, ht, q), ht > 0, index <= at(t, q).count,",
+     "    requires valid(t, h, true), view_at(t, h, ids, id, ht, q), ht > 0, index <= at(t, q).count + 1,"),
+    ('view-child-keeps-the-height', MODEL,
+     "        view_at(t, h, ids, ids(q.push(index)), (ht - 1) as nat, q.push(index)),",
+     "        view_at(t, h, ids, ids(q.push(index)), ht, q.push(index)),"),
+    ('view-count-below-eleven', MODEL, "    ensures at(t, q).count <= 11,\n{\n    valid_is_loose(t, h, true);\n    at_loose(t, h, q);\n}\n\n/// `NodeView::child`",
+     "    ensures at(t, q).count <= 10,\n{\n    valid_is_loose(t, h, true);\n    at_loose(t, h, q);\n}\n\n/// `NodeView::child`"),
     ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
     ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
      "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),

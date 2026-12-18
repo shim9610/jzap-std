@@ -184,7 +184,7 @@ def writer_reasons(theorems, projected, map_words, writers=None):
 
 
 def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None, mapping=None, rows=None,
-             writers=None):
+             writers=None, view_builders=None):
     import btree_local
     import btree_rowmap
     mapping = btree_rowmap.MAP if mapping is None else mapping
@@ -266,6 +266,14 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         uses_map_words = row.get('map_words') or row.get('status') == 'needs-map-word'
         if uses_map_words and not (map_words or {}).get('closed'):
             reasons.append('the map-word closure of BTreeMap is not closed')
+        # Coordinator decision of 2026-12-18: a row that reads `view_at` for every NodeView
+        # needs the builder closure from the scanner inventory (owner_closure.view_builder_report).
+        if row.get('view_builders'):
+            if view_builders is None:
+                reasons.append('the NodeView builder closure was not run')
+            elif not view_builders.get('closed'):
+                reasons += ['NodeView builders: ' + r for r in view_builders.get('reasons', [])[:3]] or \
+                    ['the NodeView builder closure is not closed']
         basis = SAMPLED if sampled else LOCAL
         labels = [EXCEPTION, 'instantiation: ' + INSTANTIATION]
         if sampled:
@@ -294,12 +302,13 @@ def load(path):
     return json.loads(Path(path).read_text()) if path and Path(path).exists() else None
 
 
-def controls(local_receipt, samples_receipt, map_words):
+def controls(local_receipt, samples_receipt, map_words, view_builders=None):
     """Defects the checker must refuse; each control's contract must not move."""
     import copy
     import btree_rowmap
     results = []
-    base = evaluate(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words)
+    base = evaluate(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words,
+                    view_builders=view_builders)
     if not base['would_move']['contracts']:
         # A control is meaningful only against a row that moves at baseline.
         return [dict(name='all', detected=False, status='not run: no row would move at baseline')]
@@ -313,7 +322,8 @@ def controls(local_receipt, samples_receipt, map_words):
 
     def refused(name, on=None, **kw):
         t = on or target
-        r = evaluate(**{**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words), **kw})
+        r = evaluate(**{**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words,
+                     view_builders=view_builders), **kw})
         results.append(dict(name=name, target=t, detected=not r['contracts'][t]['would_move'],
                             reasons=r['contracts'][t]['reasons'][:3]))
     stale = copy.deepcopy(local_receipt) or {}
@@ -358,7 +368,8 @@ def controls(local_receipt, samples_receipt, map_words):
                                        dict(b['site'], expression=b['site'].get('expression', '')
                                             + ' ; node :: drop_pair (n , i)') if b['contract'] == target
                                        else b['site']) for b in bindings])):
-        r = evaluate(**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words),
+        r = evaluate(**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words,
+                     view_builders=view_builders),
                      **({} if rows_ is None else dict(rows=rows_)))
         row = r['contracts'].get(contract, {})
         before = base['contracts'].get(contract, {})
@@ -397,6 +408,41 @@ def controls(local_receipt, samples_receipt, map_words):
         refused('unprojected-caller-of-the-kernel', root=work)
     finally:
         shutil.rmtree(work)
+    # NodeView builder closure (coordinator decision of 2026-12-18): a new builder and a field
+    # write, each found by the scanner inventory of a defective copy, refuse every view contract.
+    import owner_closure
+    views = [c for c in moving if btree_rowmap.MAP[c].get('view_builders')]
+    view_defects = [
+        ('view-builder-closure-not-run', None, None, None),
+        ('new-node-view-builder', 'src/collections/btree_map.rs',
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n',
+         '    pub fn other_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n'
+         '        self.root.map(|node| view::NodeView { node, height: 0, marker: PhantomData })\n    }\n'
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n'),
+        ('node-view-field-write', 'src/collections/btree_map/view.rs',
+         '    pub fn height(self) -> usize {\n        self.height\n',
+         '    pub fn height(self) -> usize {\n        let mut other = self;\n        other.node = self.node;\n'
+         '        self.height\n'),
+    ]
+    for name, file, old, new in view_defects:
+        if not views:
+            results.append(dict(name=name, detected=False, status='not run: no view row would move at baseline'))
+            continue
+        if file is None:
+            report = None
+        else:
+            work = Path(tempfile.mkdtemp(prefix='btree-rowcheck-', dir=ROOT / 'target/verification'))
+            shutil.copytree(ROOT / 'src', work / 'src')
+            path = work / file
+            text = path.read_text()
+            assert text.count(old) == 1, ('control anchor', name)
+            path.write_text(text.replace(old, new))
+            try:
+                report = owner_closure.view_builder_report(work, work / 'view-builders', map_words)
+            finally:
+                shutil.rmtree(work)
+        for contract in views:
+            refused(name, on=contract, view_builders=report)
     return results
 
 
@@ -418,9 +464,13 @@ def run(root=ROOT, out=None, local=None, samples=None):
     local = load(local or RECEIPTS['local'])
     samples = load(samples or RECEIPTS['samples'])
     map_words = owner_closure.map_word_report(root, out / 'map-words', verus=True)
-    result = evaluate(root, local_receipt=local, samples_receipt=samples, map_words=map_words)
+    view_builders = owner_closure.view_builder_report(root, out / 'view-builders', map_words)
+    result = evaluate(root, local_receipt=local, samples_receipt=samples, map_words=map_words,
+                      view_builders=view_builders)
     result['map_words'] = dict(closed=map_words['closed'], counts=map_words['counts'])
-    result['controls'] = controls(local, samples, map_words)
+    result['view_builders'] = dict(closed=view_builders['closed'], builders=view_builders['builders'],
+                                   reasons=view_builders['reasons'])
+    result['controls'] = controls(local, samples, map_words, view_builders)
     tokens = set()
     if result['controls'] and all(c['detected'] for c in result['controls']):
         tokens.add(CONTROLS_CHECKED)
@@ -507,11 +557,15 @@ def main():
     import owner_closure
     map_words = owner_closure.map_word_report(ROOT, ROOT / 'target/verification/btree-rowcheck/map-words', verus=True)
     local, samples = load(args.local), load(args.samples)
-    result = evaluate(local_receipt=local, samples_receipt=samples, map_words=map_words)
+    view_builders = owner_closure.view_builder_report(ROOT, ROOT / 'target/verification/btree-rowcheck/view-builders',
+                                                      map_words)
+    result = evaluate(local_receipt=local, samples_receipt=samples, map_words=map_words, view_builders=view_builders)
     result['map_words'] = dict(closed=map_words['closed'], counts=map_words['counts'])
+    result['view_builders'] = dict(closed=view_builders['closed'], builders=view_builders['builders'],
+                                   reasons=view_builders['reasons'])
     result['receipts'] = dict(local=args.local if local else None, samples=args.samples if samples else None)
     if args.controls:
-        result['controls'] = controls(local, samples, map_words)
+        result['controls'] = controls(local, samples, map_words, view_builders)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Path(args.output).write_text(json.dumps(result, indent=1) + '\n')
     print(json.dumps(dict(moved=result['moved'], would_move=result['would_move'], stays=result['stays'],

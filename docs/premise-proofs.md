@@ -17169,10 +17169,29 @@ decision of 2026-12-18 a row counts only when the model covers every memory
 access of its block, so this row stays `premise-stated-not-proved`.
 `btree_rowcheck.py` enforces this through `UNMODELLED`. Any row whose
 expression calls `node :: drop_pair` is held back, whatever its contract's
-mapping says. Two controls check the rule:
-`unmodelled-access-row-is-held` (the row stays held) and
-`unmodelled-access-added-to-a-moving-row` (the call, added to a row of a
-moving contract, is held). Covering this access is left to the destruction
+mapping says. The hold applies in two places: in the checker's report and in
+`btree_rowcheck.basis`, which `premise_status.disposition` uses to dispose of
+each certificate row.
+
+The first version (`b20c7a5`) held the row only in the report. Because the
+grant token is per contract, the certificate still moved the row: on the
+coordinator's merge `c83bf06` it moved 7 rows where the checker reported 6.
+Three checks now close that gap:
+
+- `run()` refuses every token when the rows `disposition` moves to the two
+  B-tree bases differ from the checker's would-move total.
+- `source_certificate.py` repeats that comparison with its own verified set
+  and final dispositions, and refuses on a mismatch.
+- `test_verify.py` (`test_a_held_row_keeps_its_disposition`) computes the
+  real disposition of the held row, and of a synthetic `drop_pair` row in a
+  granted contract. With the hold removed from `basis`, this test fails.
+
+Two controls check the rule:
+
+- `unmodelled-access-row-is-held`: the row stays held in the report, and
+  `basis` refuses it under a full grant.
+- `unmodelled-access-added-to-a-moving-row`: the `drop_pair` call, added to a
+  row of a moving contract, is held. Covering this access is left to the destruction
 model. The checkpoint's new rows are therefore 6: `leaf_edge` 4 and
 `drop_skip` 2.
 
@@ -17205,6 +17224,7 @@ the commit after `cee27e4`. Product `src/` is unchanged against `252948f`. Toolc
 | `test_verify.py` | 159 tests OK (before and after the fix) |
 | `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy-all, clippy-core) |
 | `btree_rowcheck.py --controls` (with the hold) | exit 0; would move 68 rows in 20 contracts (49 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 row held (`drop_next`, `iter.rs` 973); 153 stay, the held row included; 15/15 controls detected |
+| `btree_rowcheck.run()` (hold in `basis`) | rows `disposition` moves to the B-tree bases: 68 (49 local, 19 sampled), equal to the would-move total; 21 tokens issued |
 
 The local and samples steps ran in one chain; a container restart after the
 local step stopped the samples step, which was then rerun from the start

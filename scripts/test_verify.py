@@ -4064,6 +4064,29 @@ class BTreeRowCheckTests(unittest.TestCase):
         self.assertIsNone(rc.basis('btree_actual_split', site, verified - {rc.CONTROLS_CHECKED}))
         self.assertIsNone(rc.basis('btree_actual_split', dict(site, file='src/vec.rs'), verified))
 
+    def test_the_node_view_builders_are_pinned(self):
+        # View model (part H): root_view and NodeView::child are the only builders of a
+        # NodeView, and no code writes a field of one. A new builder or field write fails here.
+        import re
+        root = Path(__file__).resolve().parents[1]
+        files = {str(f.relative_to(root)): f.read_text() for f in (root / 'src').rglob('*.rs')}
+        named = sorted(name for name, text in files.items() if 'NodeView' in text)
+        self.assertEqual(named, ['src/collections/btree_map.rs', 'src/collections/btree_map/view.rs'])
+        self.assertEqual(sum(len(re.findall(r'\broot_view\s*\(', t)) for t in files.values()), 1)
+        lib = files['src/collections/btree_map.rs']
+        self.assertEqual(lib.count('NodeView'), 2)
+        self.assertEqual(lib.count('view::NodeView {'), 1)
+        view = files['src/collections/btree_map/view.rs']
+        head = "impl<'a, K, V> NodeView<'a, K, V> {"
+        self.assertEqual(view.count(head), 1)
+        body = view[view.index(head):view.index('\n}\n', view.index(head))]
+        self.assertEqual(body.count('Self {'), 1)
+        self.assertNotIn('&mut self', body)
+        self.assertIsNone(re.search(r'\.(node|height|marker)\s*=[^=]', body))
+        outside = view.replace(body, '')
+        self.assertIsNone(re.search(r'NodeView\s*\{\s*node', outside))
+        self.assertEqual(view.count('NodeView'), 6)
+
     def test_the_cursor_state_split_is_pinned(self):
         # Coordinator acceptance of 2026-12-18: the 32 rows of the old btree_cursor_state split by
         # the premise their rows need; every row keeps a contract and the premise text is unchanged.

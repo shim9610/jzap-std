@@ -17651,3 +17651,45 @@ neither moved a certificate row. The state after this decision:
 | Further Flux scopes | None. A new Flux trial needs a new owner decision. |
 | `tools/flux-trial/` | Kept as the record of the two trials. It is not part of `scripts/verify.sh`. |
 | Product source | No Flux attribute is in `src/`. |
+
+### Coordinator verification of the `btree_cursor_state` split and the cursor-literal model (merge `10bba48`)
+
+The coordinator merged the B-tree checkpoint `9c42ed7` as `10bba48` and
+reran the checks itself on the merged tree, one at a time. `src/` is
+unchanged against `a57a2f2` (`git diff -- src` is empty), so rule F was not
+rerun. A docs-only commit (`68d3e0a`, the Flux stop decision) was added
+between the two batches.
+
+| Check | Result |
+|---|---|
+| `btree_local.py --kani --verus --controls` | exit 0; receipt `status: pass`, `complete: true` |
+| `btree_local.py --samples` | exit 0 |
+| `verify_btree.py` (default options) | exit 0; six Verus groups PASS (original Rust); the script prints `complete= False` because `--kani` and `--mutations` were not passed. Partial run. |
+| `btree_rowcheck.py --controls` | exit 0; 21 contracts, 82 rows would move; 15 of 15 controls detected |
+| `test_verify.py` | 161 tests OK, including `test_the_cursor_state_split_is_pinned` |
+| `check_unsafe_inventory.py` | exit 0 |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261218-100823`) |
+| Recount (`count.py bt7`) | `premise-stated-not-proved` 341; `local-induction@projection` 63; `model-projection@sampled-kani` 19; `unproved` 0 |
+
+Counted: `premise-stated-not-proved` 355 → 341. The 14 rows of
+`btree_cursor_literals` move under `local-induction@projection`. The split
+is 14 / 14 / 2 / 2 as pinned by the test above:
+
+| Contract | Rows | Disposition |
+|---|---|---|
+| `btree_auto_trait_owner` | 14 | `premise-stated-not-proved` (the 14 rows are listed so in the recount log) |
+| `btree_cursor_literals` | 14 | `local-induction@projection` |
+| `btree_cursor_state` (`node::parent`) | 2 | `premise-stated-not-proved` |
+| `btree_into_iter_handoff` | 2 | `premise-stated-not-proved` |
+
+The row checker reports 139 B-tree rows still stated.
+
+Limits of the 14 moved rows: they rest on the reviewed projection under the
+temporary non-blocking exception (owner, 2026-12-09), with `K = V = ()` and
+free height; the literal model says each stored cursor names a pair of the
+valid tree, and the height word is bounded by the map-word closure; the
+campaign is not run.
+
+Not run on this merged tree: `verify_btree.py --kani --mutations`, the full
+`source_certificate.py`, Miri, Loom, the link profiles, and any coordinator
+probe.

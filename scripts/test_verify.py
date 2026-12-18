@@ -4087,6 +4087,27 @@ class BTreeRowCheckTests(unittest.TestCase):
         self.assertIsNone(re.search(r'NodeView\s*\{\s*node', outside))
         self.assertEqual(view.count('NodeView'), 6)
 
+    def test_the_node_view_builder_closure_is_enforced_by_the_checker(self):
+        # Coordinator decision of 2026-12-18: the "only builders" claim of the view rows comes from
+        # the scanner inventory inside the checker run, not from the text test above alone.
+        import btree_rowcheck
+        import btree_rowmap
+        import owner_closure
+        flagged = sorted(c for c, r in btree_rowmap.MAP.items() if r.get('view_builders'))
+        self.assertEqual(flagged, ['btree_view_child_caller', 'btree_view_index'])
+        out = ROOT / 'target/verification/test-view-builders'
+        words = owner_closure.map_word_report(ROOT, out / 'map-words')
+        report = owner_closure.view_builder_report(ROOT, out, words)
+        self.assertTrue(report['closed'], report['reasons'])
+        self.assertEqual(set(map(tuple, report['builders'])), owner_closure.VIEW_BUILDERS)
+        self.assertFalse(owner_closure.view_builder_report(ROOT, out, None)['closed'])
+        for got in (None, dict(closed=False, reasons=['x'])):
+            result = btree_rowcheck.evaluate(local_receipt=None, samples_receipt=None, map_words=words,
+                                             view_builders=got)
+            for contract in flagged:
+                reasons = result['contracts'][contract]['reasons']
+                self.assertTrue(any('NodeView builder' in r for r in reasons), reasons)
+
     def test_the_cursor_state_split_is_pinned(self):
         # Coordinator acceptance of 2026-12-18: the 32 rows of the old btree_cursor_state split by
         # the premise their rows need; every row keeps a contract and the premise text is unchanged.

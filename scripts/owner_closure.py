@@ -2148,3 +2148,98 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+# ---------------------------------------------------------------------------
+# NodeView builders (coordinator decision of 2026-12-18): the view rows read
+# `view_at` of the tree model for every NodeView, which holds only if the
+# views are built by `root_view` and `NodeView::child` alone and no field of a
+# view is written. This closure reads the same scanner inventory as the map
+# words (struct literals, field writes, field borrows and patterns) plus the
+# same text scan for mutating method calls on a field, in the files that can
+# reach the `pub(super)` fields (`btree_map.rs`, `btree_map/**`); a literal of
+# NodeView anywhere else is refused too. A write to a field named like a view
+# field is allowed only as a store to a map word already disposed of by the
+# map-word closure (`model-theorem`), or as `self.f` in an impl whose own
+# struct, defined once in the impl's file, has the field `f` and is not
+# NodeView. The two builder bodies are pinned projected bodies
+# (btree_local.PROJECTED, btree_callers.BODIES). Grants nothing by itself.
+# ---------------------------------------------------------------------------
+VIEW_STRUCT = ('src/collections/btree_map/view.rs', 'NodeView')
+VIEW_FIELDS = ('node', 'height', 'marker')
+VIEW_BUILDERS = {('src/collections/btree_map.rs', 'BTreeMap', 'root_view'),
+                 ('src/collections/btree_map/view.rs', 'NodeView', 'child')}
+VIEW_READ_METHODS = BTREE_READ_METHODS | {'as_ptr', 'cast'}
+
+
+def view_builder_report(root=ROOT, out=None, map_words=None):
+    """Reasons the NodeView builder closure does not hold (closed when there are none)."""
+    from caller_bindings import inventory
+    root = Path(root)
+    out = Path(out or ROOT / 'target/verification/view-builders')
+    out.mkdir(parents=True, exist_ok=True)
+    reasons = []
+    text = strip_comments((root / VIEW_STRUCT[0]).read_text())
+    found = list(re.finditer(r'\bstruct\s+NodeView\b[^{;(]*\{', text))
+    defs = [re.findall(r'(\w+)\s*:(?!:)', block(text, m.end() - 1)) for m in found]
+    if len(defs) != 1 or sorted(defs[0]) != sorted(VIEW_FIELDS):
+        reasons.append(f'NodeView fields changed: {defs}')
+    rows = inventory(root, out / 'inventory')
+    bodies = btree_bodies(rows)
+    word_sites = {(s['file'], s['line']) for s in (map_words or {}).get('sites', [])
+                  if s.get('disposition') == 'model-theorem'}
+    if map_words is None or not map_words.get('closed'):
+        reasons.append('the map-word closure is not available or not closed')
+    builders, writes = set(), []
+    for r in rows:
+        context = compact(r['context']).split('<')[0]
+        if r['kind'] == 'field':
+            c = compact(r['detail']['constructor'])
+            if c.split('::')[-1] == 'NodeView' or (c == 'Self' and context == 'NodeView'):
+                if not btree_file(r['file']):
+                    reasons.append(f"NodeView built outside its module: {r['file']}:{r['line']}")
+                builders.add((r['file'], context, r['function']))
+            continue
+        if not btree_file(r['file']):
+            continue
+        if r['kind'] in ('write', 'compound_write'):
+            target = compact(r['detail'].get('target', r['expression'].split('=')[0]))
+            parts = target.lstrip('*').split('.')
+            if parts[-1] not in VIEW_FIELDS or not (len(parts) > 1 or target.startswith('*')):
+                continue
+            site = dict(file=r['file'], line=r['line'], context=context, function=r['function'], target=target)
+            if (r['file'], r['line']) in word_sites:
+                site['allowed'] = 'map-word store (model-theorem)'
+            elif target == 'self.' + parts[-1] and context != 'NodeView':
+                own = btree_struct_fields(root, r['file'], context)
+                if len(own) == 1 and parts[-1] in own[0]:
+                    site['allowed'] = f'field of {context}, defined in {r["file"]}'
+            if 'allowed' not in site:
+                reasons.append(f"write to a view field name outside the allowed stores: {r['file']}:{r['line']} {target}")
+            writes.append(site)
+        if r['kind'] in ('field_borrow', 'field_pattern'):
+            members = r['detail'].get('members', [r['detail'].get('member')])
+            if set(members) & set(VIEW_FIELDS):
+                reasons.append(f"borrow or pattern of a view field name: {r['file']}:{r['line']}")
+    for key in sorted(builders - VIEW_BUILDERS):
+        reasons.append(f'NodeView builder outside the pinned builders: {key}')
+    for key in sorted(VIEW_BUILDERS - builders):
+        reasons.append(f'pinned NodeView builder not found: {key}')
+    # Mutating method calls on a field: the text scan of the map words, placed by the body rows.
+    by_file = {}
+    for (file, context, function), (span, _) in bodies.items():
+        by_file.setdefault(file, []).append((span, context, function))
+    for file in sorted({r['file'] for r in rows if btree_file(r['file'])}):
+        text = strip_comments((root / file).read_text())
+        skip = btree_kani_regions(text)
+        for m in re.finditer(r'([A-Za-z_][\w.]*)\.(node|height|marker)\.(\w+)\s*\(', text):
+            if m.group(3) in VIEW_READ_METHODS:
+                continue
+            line = text.count('\n', 0, m.start()) + 1
+            if any(a <= line <= b for a, b in skip):
+                continue
+            reasons.append(f'mutating method call on a view field name: {file}:{line} {compact(m.group(0))})')
+    result = dict(owner='NodeView', fields=list(VIEW_FIELDS), closed=not reasons, reasons=reasons,
+                  builders=sorted(builders), writes=writes, grants='nothing by itself')
+    (out / 'view-builders.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result

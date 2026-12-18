@@ -17728,13 +17728,9 @@ model digest and the minimum verified count (258) are updated.
 
 **Writer set of `NodeView` (text pin).** `view_at` holds for every view only
 if `root_view` and `child` are the only builders and nothing writes a field.
-`test_the_node_view_builders_are_pinned` fixes this by text: `NodeView`
-occurs only in `btree_map.rs` (2, one literal) and `view.rs` (6); there is
-one `root_view(` in `src/`; the impl has exactly one `Self {`, no `&mut self`
-and no field write; no other literal exists. A probe that added a field write
-to `src/` made the test fail; the probe was reverted and `src/` is unchanged.
-This pin is a text test, not the writer-scanner inventory used for the
-earlier rows.
+`test_the_node_view_builders_are_pinned` fixes this by text. The coordinator
+did not accept the text test alone (see the follow-up below); the closure is
+now enforced by the scanner inventory inside the checker run.
 
 **New controls.**
 
@@ -17762,3 +17758,61 @@ the certificate counts this checkpoint, `premise-stated-not-proved` would go
 341 → 331 and `local-induction@projection` 63 → 73 (computed from the checker
 and the certificate's own disposition, not from a full
 `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+### Follow-up: the `NodeView` builder closure in the checker run (2026-12-18), unverified draft
+
+**Coordinator decision.** A text test in `test_verify.py` is not the approved
+form for an "only writers" claim; the approved form is the writer-scanner
+inventory checked inside the row-check run. The six
+`btree_borrow_interval_caller` rows were accepted to proceed as reported.
+
+**Closure (`owner_closure.view_builder_report`).** It reads the same scanner
+inventory (`caller_bindings.inventory`) as the map-word closure: struct
+literals, field writes, field borrows and patterns, and the same text scan for
+mutating method calls on a field. In `btree_map.rs` and `btree_map/**` (the
+files that reach the `pub(super)` fields), it requires:
+
+- `NodeView` has exactly the fields `node`, `height`, `marker`;
+- the literals of `NodeView` (including `Self { .. }` in its impl) are exactly
+  in `BTreeMap::root_view` and `NodeView::child`, both pinned projected
+  bodies; a literal outside the B-tree module is refused;
+- a write to a field named `node`, `height` or `marker` is either a map-word
+  store already disposed of as `model-theorem` by the map-word closure, or
+  `self.f` in an impl whose own struct (defined once in the impl's file, not
+  `NodeView`) has the field `f`;
+- no borrow or pattern of those field names and no mutating method call on
+  them.
+
+On the current source it is closed: 2 builders, 14 writes to like-named
+fields (11 map-word stores, 3 `self.height` of `Lookup` / `PartialLookup`).
+
+**Enforcement.** `btree_rowmap` flags `btree_view_index` and
+`btree_view_child_caller` with `view_builders=True`. `btree_rowcheck.evaluate`
+refuses a flagged contract when the closure was not run or is not closed.
+`run()` (which `source_certificate.py` calls) and the CLI compute the closure
+from the scanner and pass it in, so a new builder or field write refuses the
+grant token itself. New checker controls, each against both view contracts:
+
+| Control | Defect | Detected |
+| --- | --- | --- |
+| `view-builder-closure-not-run` | no closure passed | 2/2 |
+| `new-node-view-builder` | a copy of `src/` with a second builder `other_view` in `btree_map.rs` | 2/2 |
+| `node-view-field-write` | a copy of `src/` with `other.node = self.node` in `NodeView::height` | 2/2 |
+
+`test_the_node_view_builder_closure_is_enforced_by_the_checker` checks the
+flags, the closed report on the current source and the refusal without it.
+The earlier text test is kept as an additional check.
+
+**Receipts (scripts only; the chain-19 Kani/Verus/sample receipts are reused
+because the receipt pins are unchanged, which the checker verifies).**
+
+| Check | Result |
+| --- | --- |
+| `btree_rowcheck.run()` with the chain-19 receipts | certificate rows 92 = checker rows 92 (73 local, 19 sampled); 25 tokens; 21/21 controls detected |
+| `btree_rowcheck.py --controls` (same receipts) | exit 0; 92 would move; 1 held; 129 stay; closure closed; 21/21 controls detected |
+| `test_verify.py` | 163 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261218-124507`) |
+
+The computed count is unchanged from the section above: if the certificate
+counts this checkpoint, `premise-stated-not-proved` would go 341 → 331 and
+`local-induction@projection` 63 → 73. `src/` is unchanged against `a57a2f2`.

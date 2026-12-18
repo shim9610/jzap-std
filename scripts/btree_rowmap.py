@@ -99,12 +99,13 @@ ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the pro
 
 
 def row(status, kernels=(), theorem=None, callers=(), projection=(), local_step=(), model=(), map_words=False,
-        caller=None, pins_needed=(), labels=()):
+        caller=None, pins_needed=(), labels=(), view_builders=False):
     """One contract. `projection`: new reviewed projections (each a new trust item, owner);
     `local_step`: Kani local steps not built; `model`: models or theorem uses that do not exist."""
     blockers = dict(projection=list(projection), local_step=list(local_step), model=list(model))
     return dict(status=status, kernels=list(kernels), caller=caller, theorem=theorem, callers=list(callers),
                 pins_needed=list(pins_needed), blockers=blockers, map_words=map_words, labels=list(labels),
+                view_builders=view_builders,
                 missing=[f'{kind}: {item}' for kind, items in (('new projection', projection),
                                                                ('local step', local_step), ('model', model))
                          for item in items])
@@ -220,9 +221,10 @@ MAP = {
     'btree_bytes_caller': row('needs-model', caller='btree_bytes_caller', callers=['allocated_bytes'],
                               model=['traversal model']),
     'btree_view_index': row('candidate', [], VIEW, callers=['root_view', 'NodeView::keys', 'NodeView::values'],
-                            map_words=True, labels=[VIEW_LABEL]),
+                            map_words=True, view_builders=True, labels=[VIEW_LABEL]),
     'btree_view_child_caller': row('candidate', [], VIEW, caller='btree_view_child_caller',
-                                   callers=['root_view', 'NodeView::child'], map_words=True, labels=[VIEW_LABEL]),
+                                   callers=['root_view', 'NodeView::child'], map_words=True, view_builders=True,
+                                   labels=[VIEW_LABEL]),
 }
 MODEL_FILE = ROOT / 'tools/direct-verus/btree-tree-model.rs'
 

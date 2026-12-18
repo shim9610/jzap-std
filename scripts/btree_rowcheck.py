@@ -228,7 +228,9 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             for file, context, function in sorted(callers.get(name, ())):
                 if (file, function) not in projected and (file, function) not in kernel_functions:
                     reasons.append(f'caller {function} of {name} is not a projected body ({file})')
-        if row.get('kernels') and local_reasons:
+        if local_reasons:
+            # Every row rests on the counting receipt: its kernels' local steps and the
+            # verified model file that holds its theorems.
             reasons += local_reasons
         if sampled and sample_reasons:
             reasons += ['samples: ' + r for r in sample_reasons]
@@ -280,12 +282,19 @@ def controls(local_receipt, samples_receipt, map_words):
     if not base['would_move']['contracts']:
         # A control is meaningful only against a row that moves at baseline.
         return [dict(name='all', detected=False, status='not run: no row would move at baseline')]
-    target = base['would_move']['contracts'][0]
+    moving = base['would_move']['contracts']
+    with_kernels = [c for c in moving if btree_rowmap.MAP[c].get('kernels')]
+    if not with_kernels:
+        return [dict(name='all', detected=False, status='not run: no row with a kernel would move at baseline')]
+    # The kernel controls need a row with a local step; rows without one are checked
+    # against the receipt controls below.
+    target = with_kernels[0]
 
-    def refused(name, **kw):
+    def refused(name, on=None, **kw):
+        t = on or target
         r = evaluate(**{**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words), **kw})
-        results.append(dict(name=name, target=target, detected=not r['contracts'][target]['would_move'],
-                            reasons=r['contracts'][target]['reasons'][:3]))
+        results.append(dict(name=name, target=t, detected=not r['contracts'][t]['would_move'],
+                            reasons=r['contracts'][t]['reasons'][:3]))
     stale = copy.deepcopy(local_receipt) or {}
     stale.setdefault('connection', {})['pins'] = {k: '0' * 64 for k in (stale['connection'].get('pins') or {'x': 0})}
     refused('stale-receipt', local_receipt=stale)
@@ -300,6 +309,9 @@ def controls(local_receipt, samples_receipt, map_words):
         k['outcome'] = 'fail'
     refused('receipt-with-a-failed-step', local_receipt=failed)
     refused('no-receipt', local_receipt=None)
+    for other in [c for c in moving if not btree_rowmap.MAP[c].get('kernels')][:1]:
+        refused('stale-receipt-row-without-a-kernel', on=other, local_receipt=stale)
+        refused('no-receipt-row-without-a-kernel', on=other, local_receipt=None)
     mapping = copy.deepcopy(btree_rowmap.MAP)
     mapping[target]['theorem'] = 'a_theorem_not_in_the_model'
     refused('theorem-not-in-the-model', mapping=mapping)

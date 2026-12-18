@@ -17119,10 +17119,35 @@ node `advance_owned` may already have handed to the deferred spare list.
 That row moves only if the contract's premise is taken as the row's whole
 premise.
 
-**Checker observation.** A contract without kernels (both of these, and
-`btree_plan_caller`) is reported as "would move" even when the local receipt
-no longer carries the current pins. `evaluate` adds the receipt reasons only
-to rows with kernels. The rows of this checkpoint therefore count only on the
-fresh receipt recorded below, not on that report.
+**Checker observation and fix.** Before this checkpoint, a contract without
+kernels (both of these, and `btree_plan_caller`) was reported as "would move"
+even when the local receipt no longer carried the current pins: `evaluate`
+added the receipt reasons only to rows with kernels. `btree_rowcheck.py` now
+adds them to every row, since every row's theorems rest on the verified model
+file of the counting receipt. The controls also picked their target as the
+first moving contract by name; with `btree_actual_drop_skip` first, the
+unprojected-caller control had no kernel to call and the run stopped with an
+`IndexError`. The target is now the first moving contract with a kernel, and
+two more controls (`stale-receipt-row-without-a-kernel`,
+`no-receipt-row-without-a-kernel`) check the first moving contract without
+one. Both changes only add refusals.
 
-The receipts of this checkpoint are recorded in the next section, once run.
+### Receipts of the iterator checkpoint, parts 2 and 3 (not counted)
+
+Source: model and scripts at `23ee810`, docs at `cee27e4`, the checker fix in
+the commit after `cee27e4`. Product `src/` is unchanged against `252948f`. Toolchain
+1.95.0, Verus 0.2026.11.02 with `--no-cheating`.
+
+| Step | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | pass, complete; Kani 9/9 pass; Verus 249 verified, 0 errors; solver controls 51/51 detected; text controls 25/25 refused |
+| `btree_local.py --samples` | 8/8 pass (`complete` is false by design) |
+| `btree_rowmap.py` | exit 0; candidate 69, needs-model 122, needs-callers 30 |
+| `btree_rowcheck.py --controls` (before the fix) | exit 1: `IndexError` in the control target selection (see above) |
+| `btree_rowcheck.py --controls` (after the fix) | exit 0; would move 69 rows in 20 contracts (50 `local-induction@projection`, 19 `model-projection@sampled-kani`); 152 stay; 13/13 controls detected |
+| `test_verify.py` | 159 tests OK (before and after the fix) |
+| `bash scripts/verify.sh` (quick) | PASS (runner, format, tests, clippy-all, clippy-core) |
+
+The local and samples steps ran in one chain; a container restart after the
+local step stopped the samples step, which was then rerun from the start
+with the same sources. No row moves until the coordinator reruns these checks.

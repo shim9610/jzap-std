@@ -17579,3 +17579,63 @@ Not run on the merged tree: the full `source_certificate.py` (so its new
 consistency assertion was not exercised by the coordinator), Miri, Loom, link
 profiles. The coordinator ran no probe of its own; that the new test fails
 without the hold is the session's report.
+
+### B-tree checkpoint: the `btree_cursor_state` split and the cursor-literal model (2026-12-18), unverified draft
+
+**Coordinator decision (option 1, split).** The 32 rows of
+`btree_cursor_state` are split by binding (scripts only; no `src/` change)
+into four contracts. Each new contract's premise text is the exact text of
+`btree_cursor_state` (`index <= 11`, `height < usize::BITS` ⇒ both fit `u16`),
+not a weaker one. The total stays 1197 rows and every one of the 32 keeps a
+contract. `test_the_cursor_state_split_is_pinned` fixes the partition by file
+and line, the identical premise text, and the stated status of all four.
+
+| Part | Contract | Rows | Sites | Disposition |
+| --- | --- | --- | --- | --- |
+| A | `btree_auto_trait_owner` | 14 | `unsafe impl Send/Sync` in `btree_map.rs`, `iter.rs`, `entry.rs`, `operations.rs` | stays stated; an auto-trait basis for a B-tree domain is an owner decision, not requested |
+| B | `btree_cursor_literals` | 14 | cursor and empty-map literals in `btree_map.rs`, `iter.rs`, `operations.rs` | candidate under `local-induction@projection` (below) |
+| C | `btree_cursor_state` | 2 | `node.rs` 143/145 (`node::parent`) | stays stated |
+| D | `btree_into_iter_handoff` | 2 | `iter.rs` 864/870 (`into_iter` blocks) | stays stated; destruction and ownership are not modelled |
+
+The split was first reported as 13 rows for B; it is 14.
+
+**Part G of the tree model (`literal_model`).** Five lemmas, all on the same
+`valid`/`names`/`state_ok`/`own_inv` predicates as parts E and F:
+
+| Lemma | Statement |
+| --- | --- |
+| `cur_words` | a cursor naming a pair of a valid tree has `idx < 11` and `ht <= h` |
+| `state_empty_ok` | the empty state (no cursor, nothing remaining) keeps `state_ok` and `own_inv` |
+| `state_copy_ok` | a copy of a state with the same cursors and count keeps both |
+| `peek_ok` | the front cursor at both ends, one pair remaining when any remained, keeps both |
+| `forgotten_map_words` | without a root the map holds no pair at any height |
+
+The height word itself is bounded by the existing map-word closure. The
+projected body of `BTreeMap::new_in` is pinned (`btree_callers.BODIES`) and
+added to `PROJECTED`. New controls:
+
+- Verus (each run alone, each detected with 253 verified and 1 error):
+  cursor-index-below-ten, empty-state-with-a-pair-remaining,
+  peek-with-two-remaining, peek-back-at-the-state-back.
+- Text: projected-new-in-body-changed (`len: Checked::new(0)` changed to 1).
+
+**Receipts (chain 18, tree `431febc`, not counted).**
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 254 verified, 0 errors; 9/9 local Kani harnesses pass; 55/55 solver controls detected; 26/26 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass (longest 1150 s); sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; 82 rows would move (63 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 139 stay; 15/15 controls detected |
+| `btree_rowcheck.run()` | certificate rows 82 = checker rows 82; 22 tokens |
+| `test_verify.py` | 161 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261218-075427`) |
+| `bash scripts/verify.sh` (quick, without the pin) | FAILED `clippy-all`: the unpinned clippy 1.97 reports two `question_mark` lints in unchanged `src/`; not the pinned result |
+| `verify_btree.py` (the memory-proof file with the three new proof fns) | not run: it stops before Verus because this container has no `rust-src` for 1.95.0 (`core/src/hint.rs` missing); the three proof fns carry the premise text of `btree_cursor_state` unchanged |
+
+Against the previous checkpoint (68 rows), the 14 rows of
+`btree_cursor_literals` are added; A, C and D stay
+`premise-stated-not-proved`. If the certificate counts this checkpoint,
+`premise-stated-not-proved` would go 355 → 341 and
+`local-induction@projection` 49 → 63 (computed from the checker and the
+certificate's own disposition, not yet from a full `source_certificate.py`
+run). `src/` is unchanged.

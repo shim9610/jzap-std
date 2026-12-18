@@ -3891,6 +3891,7 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-extract-if-body-changed', 'projected-range-state-body-changed',
                           'projected-borrow-take-body-changed', 'projected-advance-owned-body-changed',
                           'projected-borrow-remaining-body-changed',
+                          'projected-new-in-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -3969,7 +3970,8 @@ class BTreeRowMapTests(unittest.TestCase):
         import btree_rowmap
         rows = [(name, 'stated-not-proved') for name in btree_rowmap.MAP] + [('btree_initial_state', 'established')]
         report = btree_rowmap.check(rows)
-        self.assertEqual(report['contracts'], 53)
+        # 53, plus the three contracts split from btree_cursor_state (coordinator acceptance of 2026-12-18).
+        self.assertEqual(report['contracts'], 56)
         with self.assertRaisesRegex(AssertionError, 'mapping does not cover'):
             btree_rowmap.check(rows + [('btree_unknown_caller', 'stated-not-proved')])
         with self.assertRaisesRegex(AssertionError, 'mapping does not cover'):
@@ -4061,6 +4063,41 @@ class BTreeRowCheckTests(unittest.TestCase):
         site = next(b['site'] for b in bindings if b['contract'] == 'btree_actual_split')
         self.assertIsNone(rc.basis('btree_actual_split', site, verified - {rc.CONTROLS_CHECKED}))
         self.assertIsNone(rc.basis('btree_actual_split', dict(site, file='src/vec.rs'), verified))
+
+    def test_the_cursor_state_split_is_pinned(self):
+        # Coordinator acceptance of 2026-12-18: the 32 rows of the old btree_cursor_state split by
+        # the premise their rows need; every row keeps a contract and the premise text is unchanged.
+        import collections
+        import btree_bindings
+        import premise_status as ps
+        _, bindings = btree_bindings.check()
+        split = ('btree_auto_trait_owner', 'btree_cursor_literals', 'btree_cursor_state', 'btree_into_iter_handoff')
+        got = collections.defaultdict(set)
+        for b in bindings:
+            if b['contract'] in split:
+                got[b['contract']].add((b['site']['file'].split('/')[-1], b['site']['line']))
+        self.assertEqual({k: sorted(v) for k, v in got.items()}, {
+            'btree_auto_trait_owner': sorted([('btree_map.rs', 41), ('btree_map.rs', 43), ('iter.rs', 612),
+                                              ('iter.rs', 614), ('iter.rs', 681), ('iter.rs', 683),
+                                              ('iter.rs', 1005), ('iter.rs', 1007), ('entry.rs', 21),
+                                              ('entry.rs', 23), ('entry.rs', 25), ('entry.rs', 27),
+                                              ('operations.rs', 364), ('operations.rs', 369)]),
+            'btree_cursor_literals': sorted([('btree_map.rs', 66), ('iter.rs', 140), ('iter.rs', 141),
+                                             ('iter.rs', 149), ('iter.rs', 150), ('iter.rs', 156), ('iter.rs', 157),
+                                             ('iter.rs', 859), ('operations.rs', 283), ('operations.rs', 284),
+                                             ('operations.rs', 341), ('operations.rs', 342), ('operations.rs', 379),
+                                             ('operations.rs', 380)]),
+            'btree_cursor_state': sorted([('node.rs', 143), ('node.rs', 145)]),
+            'btree_into_iter_handoff': sorted([('iter.rs', 864), ('iter.rs', 870)]),
+        })
+        self.assertEqual(sum(1 for b in bindings if b['contract'] in split), 32)
+        model = (ROOT / 'tools/memory-proof/btree.verus.rs').read_text()
+        premise = ('(index:usize,height:usize)\n    requires index<=11,height<usize::BITS,\n'
+                   '    ensures index<65536,height<65536,\n'
+                   '        (index as u16) as usize==index,(height as u16) as usize==height,\n{}')
+        for name in split:
+            self.assertEqual(model.count('proof fn ' + name + premise), 1, name)
+            self.assertEqual(ps.premise(name)['status'], 'stated-not-proved', name)
 
     def test_a_held_row_keeps_its_disposition(self):
         # Coordinator decision of 2026-12-18: a row whose block calls node::drop_pair is held

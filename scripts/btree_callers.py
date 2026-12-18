@@ -209,6 +209,9 @@ BODIES={
   'letstate=self.range_state::<K,R>(range)?;Ok(ExtractIf{map:self,state,predicate,marker:PhantomData,})',
  ('operations.rs', '', 'pub fn try_retain<'):
   'letstate=State{front:self.first_cursor(),back:self.last_cursor(),remaining:self.len,};letmutiter=ExtractIf{map:self,state,predicate:|k:&K,v:&mutV|predicate(k,v).map(|keep|!keep),marker:PhantomData,};whileletSome(pair)=iter.try_next()?{drop(pair);}Ok(())',
+ # Cursor literals (btree_cursor_literals): the empty map of new_in.
+ ('btree_map.rs', '', 'pub const fn new_in('):
+  'Self{root:None,height:Checked::new(0),len:Checked::new(0),policy,marker:PhantomData,}',
  # Iterator checkpoint, parts 2 and 3: the borrowed and owning iterator states.
  ('iter.rs', 'impl<K, V> BorrowState<K, V> {', 'unsafe fn edge('):
   'unsafe{whileheight>0{node=node::child(node,ifback{node::len(node)}else{0});height=sub(height,1);}BorrowEdge::new(node,ifback{node::len(node)}else{0},0)}',

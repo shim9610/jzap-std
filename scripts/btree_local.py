@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: '3ede063026b65c5c4ecb83f6ccf84c306cc25ab5a59ceb587a94535a3eea34b0',
+    MODEL: 'b07ccfed690b57b0d1376ce302ace32e30fb66347862331174f8665b35bb8d47',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -256,7 +256,9 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('iter.rs', ITER, 'pub(super) fn new<'), ('iter.rs', ITERMUT, 'pub(super) fn new<'),
              ('bulk.rs', PLAN, 'fn new<'), ('bulk.rs', PLAN, 'fn next(&mut self'),
              ('operations.rs', '', 'pub fn try_range<'), ('operations.rs', '', 'pub fn try_range_mut<'),
-             ('operations.rs', DEBUG, 'fn fmt(')]
+             ('operations.rs', DEBUG, 'fn fmt('),
+             # Cursor literals (coordinator acceptance of 2026-12-18): the empty map of new_in.
+             ('btree_map.rs', '', 'pub const fn new_in(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -275,14 +277,16 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             # Rank model (part F): the borrowed and the owning iterator states.
             'prank_in', 'contains', 'climb_front', 'climb_back', 'down_rank', 'own_front', 'own_back', 'own_start',
             'own_skip', 'own_last', 'own_inv_step', 'bor_new', 'bor_from_owned', 'bor_step', 'bor_inv_step',
-            'bor_any_step', 'bor_interval', 'bor_empty', 'enames_unique']
+            'bor_any_step', 'bor_interval', 'bor_empty', 'enames_unique',
+            # Literal model (part G): the cursor literals.
+            'cur_words', 'state_empty_ok', 'state_copy_ok', 'peek_ok', 'forgotten_map_words']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 249
+MINIMUM_VERIFIED = 254
 
 
 def strip(text):
@@ -574,6 +578,12 @@ def text_controls(root=ROOT):
              '                    if c.height() > 0 {\n                        c.set_index(add(c.index(), 1));')
         return PINS, STATEMENTS
     refused('projected-borrow-remaining-body-changed', as_iter_back_changed)
+
+    def new_in_changed(work):
+        edit(work / 'src/collections/btree_map.rs', '            len: Checked::new(0),\n            policy,\n            marker: PhantomData,',
+             '            len: Checked::new(1),\n            policy,\n            marker: PhantomData,')
+        return PINS, STATEMENTS
+    refused('projected-new-in-body-changed', new_in_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -761,6 +771,17 @@ VERUS_CONTROLS = [
     ('owned-count-one-past-the-back', MODEL,
      "            && prank(t, h, qf, i) + rem == prank(t, h, qb, j) + 1)",
      "            && prank(t, h, qf, i) + rem == prank(t, h, qb, j) + 2)"),
+    # Literal model (part G): each defect claims a literal word the source does not give.
+    ('cursor-index-below-ten', MODEL, "    ensures c.idx < 11, c.ht <= h,", "    ensures c.idx < 10, c.ht <= h,"),
+    ('empty-state-with-a-pair-remaining', MODEL,
+     "    ensures state_ok(t, h, ids, Ends { front: None, back: None }), own_inv(t, h, qf, i, qb, j, 0),",
+     "    ensures state_ok(t, h, ids, Ends { front: None, back: None }), own_inv(t, h, qf, i, qb, j, 1),"),
+    ('peek-with-two-remaining', MODEL,
+     "        own_inv(t, h, qf, i, qf, i, if rem > 0 { 1 } else { 0 }),",
+     "        own_inv(t, h, qf, i, qf, i, if rem > 0 { 2 } else { 0 }),"),
+    ('peek-back-at-the-state-back', MODEL,
+     "    ensures state_ok(t, h, ids, Ends { front: st.front, back: st.front }),",
+     "    ensures state_ok(t, h, ids, Ends { front: st.front, back: st.front }), st.front == st.back,"),
     ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
     ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
      "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),

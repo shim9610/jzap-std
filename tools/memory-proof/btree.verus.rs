@@ -212,6 +212,27 @@ proof fn btree_cursor_state(index:usize,height:usize)
     ensures index<65536,height<65536,
         (index as u16) as usize==index,(height as u16) as usize==height,
 {}
+// Split from btree_cursor_state (coordinator acceptance of 2026-12-18): the State front/back literals and the len resets.
+// The premise text is the old contract's, unchanged.
+proof fn btree_cursor_literals(index:usize,height:usize)
+    requires index<=11,height<usize::BITS,
+    ensures index<65536,height<65536,
+        (index as u16) as usize==index,(height as u16) as usize==height,
+{}
+// Split from btree_cursor_state (coordinator acceptance of 2026-12-18): the unsafe impl Send/Sync rows of the map and its borrows.
+// The premise text is the old contract's, unchanged.
+proof fn btree_auto_trait_owner(index:usize,height:usize)
+    requires index<=11,height<usize::BITS,
+    ensures index<65536,height<65536,
+        (index as u16) as usize==index,(height as u16) as usize==height,
+{}
+// Split from btree_cursor_state (coordinator acceptance of 2026-12-18): the empty-root release and the policy move of into_iter.
+// The premise text is the old contract's, unchanged.
+proof fn btree_into_iter_handoff(index:usize,height:usize)
+    requires index<=11,height<usize::BITS,
+    ensures index<65536,height<65536,
+        (index as u16) as usize==index,(height as u16) as usize==height,
+{}
 proof fn btree_fix_cursor(index:usize,last:usize)
     requires index<=last,last<=11,
     ensures index<12,index+1<=12,index+1<=usize::MAX,

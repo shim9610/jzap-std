@@ -75,6 +75,14 @@ ITER_LABEL = ('iterator model: tracked and stepped cursors stay pairs of the tre
 RANK = ('own_start, own_front, own_back, own_inv_step, own_skip, own_last, bor_new, bor_from_owned, bor_step, '
         'bor_inv_step, bor_any_step, bor_interval, bor_empty, enames_unique, climb_front, climb_back, down_rank, '
         'prank_in, contains, next_ok, prev_ok, range_start, extract_step, linked_inj')
+# Cursor literals (coordinator acceptance of 2026-12-18): the State literals store cursors that
+# first_cursor, last_cursor, lower or upper produced, a copy, the peek of fmt, or none; the map
+# literals store the words of a map without a root.
+LITERALS = ('cur_words, ends_ok, own_start, bounds_ok, range_start, extract_start, bor_from_owned, '
+            'state_empty_ok, state_copy_ok, peek_ok, empty_map_words, forgotten_map_words')
+LITERAL_LABEL = ('literal model: each stored cursor names a pair of the valid tree (index below the node '
+                 'count, height at most the tree height); the height word itself is bounded by the map-word '
+                 'closure')
 RANK_LABEL = ('rank model: iterator edges stand at in-order ranks of the tree; the exact remaining count is the '
               'rank distance, and every node a take or advance reads meets the remaining ranks (as_iter of a '
               'partially consumed IntoIter included); node addresses and parent links by the reviewed projection '
@@ -164,9 +172,20 @@ MAP = {
                                   PACKED + ', first_pair_is_packed, first_pair_words, push_root_words, '
                                   'push_root_height_below, empty_map_words', caller='btree_bulk_push_caller',
                                   map_words=True, labels=[LEAF_LABEL]),
-    'btree_cursor_state': row('needs-model', callers=['struct literals of State, BorrowState and the map',
-                                                      'node::parent', '14 Send/Sync impls'], map_words=True,
-                              model=['iterator model', 'the 14 auto-trait rows follow the Send/Sync direction']),
+    # The old btree_cursor_state split by the premise its rows need (coordinator acceptance of 2026-12-18).
+    'btree_cursor_state': row('needs-callers', callers=['node::parent and every product caller of it'],
+                              projection=['every product caller of node::parent (bulk.rs, iter.rs, operations.rs, '
+                                          'btree_map.rs)'],
+                              model=['parent_idx as a model word (primitive-caller model)']),
+    'btree_auto_trait_owner': row('needs-model', callers=['14 unsafe impl Send/Sync'],
+                                  model=['auto-trait-shadow for a B-tree domain: an owner decision, not requested']),
+    'btree_into_iter_handoff': row('needs-model', callers=['BTreeMap::into_iter'],
+                                   model=['destruction and ownership models (node::free of the empty root, '
+                                          'the policy read out of ManuallyDrop)']),
+    'btree_cursor_literals': row('candidate', [], LITERALS, callers=['State::new', 'State::empty', 'State::clone',
+                                                                    'range_state', 'try_retain', 'ExtractIf::fmt',
+                                                                    'new_in', 'into_iter'],
+                                 map_words=True, labels=[LITERAL_LABEL]),
     'btree_borrow_interval_caller': row('needs-model', caller='btree_borrow_interval_caller',
                                         callers=['BorrowState::interval', 'try_range', 'try_range_mut'],
                                         model=['range model']),

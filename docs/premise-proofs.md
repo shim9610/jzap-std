@@ -17693,3 +17693,72 @@ campaign is not run.
 Not run on this merged tree: `verify_btree.py --kani --mutations`, the full
 `source_certificate.py`, Miri, Loom, the link profiles, and any coordinator
 probe.
+
+### B-tree checkpoint: the range and view rows (2026-12-18), unverified draft
+
+**Scope.** Ten rows in three contracts, under the existing basis
+`local-induction@projection` only. No `src/` change; A, C and D of the
+previous checkpoint (`btree_auto_trait_owner` 14, `btree_cursor_state` 2,
+`btree_into_iter_handoff` 2) stay `premise-stated-not-proved`.
+
+| Contract | Rows | Sites | Premise (adapter) |
+| --- | --- | --- | --- |
+| `btree_borrow_interval_caller` | 6 | `iter.rs` 464 (unsafe fn), 468 (block), 471 and 475 (metadata writes); `operations.rs` 300 and 313 (`try_range` / `try_range_mut` blocks) | `index < count`, `count <= 11`, `level > 0` |
+| `btree_view_index` | 2 | `view.rs` 31 and 35 (`NodeView::keys` / `values`) | `count <= 11` |
+| `btree_view_child_caller` | 2 | `view.rs` 46 and 52 (`NodeView::child`) | `count <= 11` |
+
+**Part H of the tree model (`view_model`).** Four lemmas on the same
+`valid`/`names`/`npath` predicates as parts E to G:
+
+| Lemma | Statement |
+| --- | --- |
+| `interval_words` | a cursor naming a pair of a valid tree has `idx < count <= 11`, a positive height exactly when the path is above the leaves, and then both children `idx` and `idx + 1` are on a path |
+| `root_view_ok` | the view built by `root_view` (root id, the map height, empty path) satisfies `view_at` |
+| `view_count_ok` | a node reached by `view_at` has `count <= 11` |
+| `view_child_ok` | for a positive height and `index <= count`, the child exists and the view built by `child` (child id, height − 1, path pushed) satisfies `view_at` |
+
+The interval rows reuse `range_start`, `bounds_ok`, `ends_ok`, `linked_inj`
+and `bor_interval` from earlier parts. The view rows use the map-word closure
+for the height word.
+
+**Pins and projections.** `root_view`, `NodeView::keys`, `NodeView::values`
+and `NodeView::child` are added to `PROJECTED`; the `root_view` body is pinned
+in `btree_callers.BODIES` (the other three bodies were already pinned). The
+model digest and the minimum verified count (258) are updated.
+
+**Writer set of `NodeView` (text pin).** `view_at` holds for every view only
+if `root_view` and `child` are the only builders and nothing writes a field.
+`test_the_node_view_builders_are_pinned` fixes this by text: `NodeView`
+occurs only in `btree_map.rs` (2, one literal) and `view.rs` (6); there is
+one `root_view(` in `src/`; the impl has exactly one `Self {`, no `&mut self`
+and no field write; no other literal exists. A probe that added a field write
+to `src/` made the test fail; the probe was reverted and `src/` is unchanged.
+This pin is a text test, not the writer-scanner inventory used for the
+earlier rows.
+
+**New controls.**
+
+- Verus (each run alone, each detected with 257 verified and 1 error):
+  interval-child-two-past-the-pair, interval-count-below-eleven,
+  view-child-past-the-count, view-child-keeps-the-height,
+  view-count-below-eleven.
+- Text: projected-root-view-body-changed (`height: self.height.get()` changed
+  to `+ 1`).
+
+**Receipts (chain 19, tree `5736d76`, not counted).**
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 258 verified, 0 errors; 9/9 local Kani harnesses pass; 60/60 solver controls detected (10 Kani, 50 Verus); 27/27 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; 92 rows would move (73 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 129 stay; 15/15 controls detected |
+| `btree_rowcheck.run()` | certificate rows 92 = checker rows 92; 25 tokens |
+| `test_verify.py` (in the chain) | FAILED 1 of 162: the pinned list of text controls did not yet name the new control. The expected list was updated; the rerun passed 162 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261218-122701`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+Against the previous checkpoint (82 rows), the ten rows above are added. If
+the certificate counts this checkpoint, `premise-stated-not-proved` would go
+341 → 331 and `local-induction@projection` 63 → 73 (computed from the checker
+and the certificate's own disposition, not from a full
+`source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

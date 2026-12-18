@@ -17245,3 +17245,41 @@ feasibility trial only.
 - **Stop and report** if the tool cannot be installed or built here, if it
   needs a change outside the limits above, or if the trial exceeds one working
   day of effort.
+
+### Owner decision: Flux is a recognised basis (2026-12-18)
+
+After the feasibility trial (branch `claude/i16-vec-box-local`, `22e4955`),
+the owner approved Flux as a basis for certificate rows. The coordinator
+fixes the conditions below; they narrow the approval and do not widen it.
+
+- **Basis name.** `solver-refinement@flux`. It is shown as its own basis in
+  the certificate and is never merged into `solver-and-source-connected` or
+  `instantiated-kani`.
+- **What it may carry.** Only a premise that is spatial: bounds, sizes,
+  counts, offsets, alignment and arithmetic range. A row whose premise also
+  needs initialization, aliasing, lifetime, ownership or a value behind a
+  pointer does not move on this basis.
+- **Source connection.** The refinements are attributes on the real product
+  source, applied only under a verification cfg, so the checked text is the
+  product text. A patched copy does not count. Every step that touches
+  `src/` or `Cargo.toml` (the `[package.metadata.flux]` table, `check-cfg`,
+  the `cfg(flux)` extern line) must pass the machine-code identity check.
+  The normal build must not need Flux, nightly or a new dependency, and
+  must stay free of new warnings.
+- **Row rule.** A row moves only when a checker script binds it to a
+  function that Flux reports as checked, for every `T`, at a pinned Flux
+  commit, toolchain and solver. A function marked `trusted`, an `assume`, an
+  ignored item, or a function outside the include set gives no row. A
+  function whose own contract is absent (only its calls are checked) gives
+  no row. Each binding has a control: a deliberate defect in the function or
+  its contract must be refused by Flux.
+- **Trust.** The `flux-core` specifications of `core`/`alloc` and the Flux
+  checker itself are trusted and are named in the row label. The whole-crate
+  run crashes in Flux (ICE at `src/boxed.rs:62`); the include set used is
+  recorded, and the label says the run is include-scoped.
+- **First scope.** `Capacity` and the Vec growth arithmetic of the trial.
+  Rows already on `instantiated-kani` may be rebound to
+  `solver-refinement@flux` where the conditions hold; the Kani harnesses
+  stay. Any wider scope is reported to the coordinator first.
+- **Counting.** Nothing counts until the coordinator reruns Flux, the
+  controls, the identity check and the quick profile on the merged tree.

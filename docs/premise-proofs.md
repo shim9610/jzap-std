@@ -17018,3 +17018,52 @@ the lengths were made constant. Only `cfg(kani)` files changed under `src/`
 
 Not run: `scripts/source_certificate.py` (where the two passes and the other
 certificates' caller rows are read), `cargo test`, clippy and Miri.
+
+### Coordinator verification of the `InitSlot` / `Prefix` closure (merge `252948f`)
+
+The coordinator merged `claude/i16-vec-box-local` at `d183250` and reran the
+checks on the merged tree, one job at a time. Under `src` the merge changes
+only `src/init/proofs.rs` and `src/init/prefix_proofs.rs`, both behind
+`#[cfg(kani)]`, so no machine-code identity run was made.
+
+| Check | Result on `252948f` |
+| --- | --- |
+| `verify_source.py --group budget --group layout --group vec-layout-growth --group init-prefix --mutations` | exit 0; 44 controls detected, including `slot-write-one-past`, `slot-finish-without-write`, `slot-drop-unwritten`, `slot-prefix-drop-past-state` |
+| `verify_owner_protocol.py --mutations` | log ends with the pass line |
+| `test_verify.py` | 159 tests OK |
+| `check_unsafe_inventory.py` | pass line |
+| `bash scripts/verify.sh` (quick) | PASS |
+| Recount (two passes, `slot_owners.resolve` between them) | `premise-stated-not-proved` 378 → 361; `instantiated-kani` 122 → 139; `unproved` 0; total 1197 |
+
+The container restarted during the last batch. The exit codes of the four
+checks after `verify_source.py` were lost with the task output; their results
+above are read from the log files, which were complete. The recount was
+interrupted and rerun from the start (exit 0).
+
+17 rows moved to `instantiated-kani` (`init.rs` 10 rows, `init/prefix.rs` 7
+rows). Basis and limits:
+
+- default Kani checks over real `MaybeUninit` locals; `-Z uninit-checks` is
+  not used (unsupported on this crate), so reads of uninitialized memory are
+  not instrumented by this proof; initialization is tracked by read-back and
+  drop-counter assertions;
+- instantiations `()`, `u8`, `u64`, `[u64; 200]`, a 64-aligned type and the
+  counter type; prefix lengths are the constants 0 to 3;
+- `mark_initialized` and `disarm_field` writes are `trust-boundary`
+  (`public-unsafe-caller`), a coordinator acceptance;
+- the two owners close jointly, and only because every pinned constructor
+  call has a non-blocking caller row. Those caller rows rest on their own
+  bases: among them `btree_clone_caller` (`local-induction@projection`, the
+  temporary B-tree exception), the two `fresh-allocation` Box rows,
+  `trust-boundary` rows (`init_from_raw_caller`,
+  `local_array_initialize_caller`) and shared rows on
+  `pinned-handle-induction+trust` / `instantiated-kani+local`. The 17 rows
+  are therefore no stronger than the weakest of these callers. If the
+  B-tree exception is ended, `InitSlot` reopens unless `clone_node` is
+  proved otherwise.
+
+Still stated on `prefix_storage_connection`: `clone.rs:229`, `init.rs:146`,
+`:162`, `:163`, `vec/ownership.rs:291`.
+
+Not run on the merged tree: the full `source_certificate.py`, `cargo test`
+outside quick, Miri, Loom, link profiles. No coordinator probe was run.

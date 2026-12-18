@@ -17245,3 +17245,112 @@ feasibility trial only.
 - **Stop and report** if the tool cannot be installed or built here, if it
   needs a change outside the limits above, or if the trial exceeds one working
   day of effort.
+
+### Flux feasibility trial: `Capacity` and the Vec growth path (2026-12-18)
+
+Applies "Owner decision: a feasibility trial of Flux (2026-12-18)" (`5f1b3e1`).
+It is a trial only:
+- no row moved, and `premise_status.py` and the certificate are unchanged;
+- no file under `src/` changed (`git diff 5f1b3e1 -- src` is empty), so the
+  machine-code check was not needed;
+- no product dependency was added.
+
+The annotations are applied to a copy of `HEAD` under the ignored
+`target/flux/`, as `tools/flux-trial/annotations.patch`. The run is
+`tools/flux-trial/run.sh`, which clones and builds Flux under `target/flux/`.
+Flux proves spatial properties only (bounds, size, alignment). Nothing below
+covers initialization, aliasing or lifetime.
+
+**Versions and install.**
+- Flux `94a22733fc198adc88b5f84855c2846dea4874d6` (`cargo-flux 94a2273
+  (2026-12-17)`), cloned from `github.com/flux-rs/flux`.
+- Its toolchain `nightly-2026-11-23` (`rust-toolchain.toml`), installed with
+  rustup.
+- `cargo xtask install --bundle-solvers`, which downloaded liquid-fixpoint
+  `0.9.6.3.9` and Z3 `4.15.3` into `~/.flux/sysroot`. The build took 1 min
+  54 s. No host was blocked.
+- These differ from the pins of arXiv 2612.20917 (`nightly-2026-10-22`, Z3
+  4.15.8): the trial used the commit's own pins.
+
+**(1) Does `cargo flux` build and run on this crate?** Yes, with three
+conditions found in the trial:
+- *Enabling.* Flux checks a package only with `[package.metadata.flux]
+  enabled = true` in `Cargo.toml`, and the patch adds it to the copy. Cargo
+  ignores that table.
+- *Core specs.* The specs of `core` (`Layout`, `checked_mul`, raw pointers)
+  are in `flux_core`, which is normally reached through a `flux-rs`
+  dependency. Without a dependency, `#[cfg(flux)] extern crate flux_core;` in
+  `lib.rs`, plus `RUSTFLAGS="--extern flux_core=<sysroot>/libflux_core.rmeta"`,
+  loads them. The `.rlib` is refused as a metadata stub. Without them,
+  `Layout` has no refinement fields.
+- *Scope.* On the whole crate, Flux stops with an internal compiler error
+  ("projections.rs:402: impossible case reached") at `src/boxed.rs:62`,
+  outside the scope. With `-Finclude` limited to the scope it runs; the
+  unannotated scope checks 97 functions without error.
+- *`cfg(flux)`.* The attribute raises an `unexpected_cfgs` warning in the
+  normal build. Annotating `src/` would need `check-cfg` for `cfg(flux)` in
+  `Cargo.toml`, the metadata table, the `extern crate` line and the
+  machine-code check. None of that was done.
+
+**(2) Can the contracts be written for every `T`?** Mostly yes. Flux has
+`T::size_of()` and `T::align_of()` for a generic `T`, and specs for `Layout`
+and the integer methods. The specs written (`#[cfg_attr(flux,
+flux::spec(...))]` in the copy) restate the existing Verus contracts:
+
+| Function | Flux spec | Result |
+| --- | --- | --- |
+| `layout::numeric::array_bytes` | `Ok(v)`: `v == count * size && v <= isize::MAX` | verified, using `array_ceiling`'s spec |
+| `layout::array<T>` | `Ok(l)`: `l.size == count * T::size_of() && l.size <= isize::MAX` | verified |
+| `capacity::logical_capacity` | `if size == 0 { limit } else { stored }` | verified |
+| `Checked<T>` (refined by its value, generic `v: T`), `new`, `get` | `new(v) -> Checked[v]`, `get(Checked[v]) -> T[v]` | verified |
+| `Capacity<T>` (refined by `count`, invariant `count * T::size_of() <= isize::MAX`): `empty`, `try_new`, `from_validated_raw` (requires the bound), `get` | the invariant on every constructor | verified |
+| `vec::growth_capacity` | requires `needed <= ceiling`; returns `needed <= v <= ceiling` | verified |
+| `vec::geometry::growth_for_layout` | requires `current < needed <= limit`; `Ok(v)`: `needed <= v <= limit`, `exact => v == needed`, `size > 0 => v <= isize::MAX / size` | verified |
+| `Vec::try_reserve`, `try_reserve_exact`, `grow`, `reserve_length`, `resize_storage`, `layout` | no spec of their own (the Vec invariant is not written); their calls must meet the callees' specs | no error; included by source location, and that each of these was checked was not confirmed one by one |
+
+**(3) Trusted: 6 functions**, each with `#[cfg_attr(flux, flux::trusted)]` in
+the copy:
+
+| Function | Why |
+| --- | --- |
+| `layout::numeric::array_ceiling` | The postcondition (`size == 0 => usize::MAX`, else `isize::MAX / size`) is not proved: the `unwrap_or` spec of `flux_core` returns `T` without linking it to which branch was taken. Tool limit. |
+| `vec::required_len` | The `Checked` operator `+` (a macro-generated trait impl) has no Flux spec, so `v == len + additional` is not proved. Would need specs on the arithmetic module (outside the scope). |
+| `arithmetic::bounded::wrapping_mul` | Its spec `requires left * right <= usize::MAX` and `-> usize[left * right]` is not proved from `flux_core`'s `wrapping_mul` spec (nonlinear). Outside the scope, needed by `Capacity::layout`. |
+| `Capacity::for_slice` | The invariant needs `values.len() * size_of::<T>() <= isize::MAX` for a safe slice, which `flux_core` does not state. This is the `core-semantics` fact of the certificate. |
+| `Capacity::layout` | `Layout::from_size_align_unchecked` requires `size + align - 1 <= isize::MAX && pow2(align)`. From `count * size <= isize::MAX` this needs the compiler fact that `size_of::<T>()` is a multiple of `align_of::<T>()`, which Flux does not know. Strengthening the invariant to `count * size + align - 1 <= isize::MAX` was tried: `empty` and `try_new` then failed and `layout` still failed, so it was dropped. |
+| `Vec::grow_to` | Its call of `growth_for_layout` needs `cap < needed <= max_len`, which follows only from the Vec invariant (`len <= cap <= limit`) and the callers. Refining `Vec` (five fields, two policies) was not attempted in the trial. |
+
+No `assume` and no ignored item. Two deliberate defects were refused by Flux,
+each on the copy:
+- `growth_capacity` without `.min(ceiling)`: "a postcondition cannot be
+  proved";
+- `from_validated_raw` storing `count + 1`: the postcondition and precondition
+  were refused.
+
+**Run.** Each run took about 2 s. The final run reported "2596 functions
+processed: 40 checked; 2556 trusted; 0 ignored. 16 constraints solved.
+Finished in 2.06s". The 2556 are every item outside `-Finclude`, which Flux
+counts as trusted, plus the 6 above. `tools/flux-trial/run.sh` reproduced it
+from a fresh copy of `HEAD` with the patch: same summary, 2.08 s. The trial
+took about 1.5 hours of work, within the one-day limit.
+
+`bash scripts/verify.sh` (quick) was run on the final tree:
+- With the rustup default toolchain (stable 1.97.0) in the shell,
+  `clippy-all` failed on two `question_mark` lints in
+  `src/collections/btree_map/view/bplus/fixed.rs`, a file this trial does not
+  touch. That is the newer clippy, not this change.
+- With `RUSTUP_TOOLCHAIN=1.95.0`, the pinned product toolchain used for every
+  other check of this work, it passed: runner, format, tests, `clippy-all`
+  and `clippy-core`, in 6 min 46 s.
+
+**Assessment, for the owner's later decision.**
+- The pure numeric layout and growth contracts and the `Capacity` invariant
+  are expressible for every `T` and verify in seconds.
+- What is still out of reach:
+  - the arithmetic wrapper's operator specs;
+  - the size/alignment compiler fact;
+  - slice extents;
+  - the Vec invariant, so the Vec methods themselves have no contracts here;
+  - the whole-crate run, which stops on a Flux internal error outside the
+    scope.
+- Flux is not a recognised basis, and no row is counted from this trial.

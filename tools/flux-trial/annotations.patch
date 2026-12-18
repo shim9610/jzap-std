@@ -1,0 +1,185 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -46,3 +46,6 @@
+ [[example]]
+ name = "abort_failure"
+ required-features = ["alloc"]
++
++[package.metadata.flux]
++enabled = true
+diff -ruN a/src/arithmetic/bounded.rs b/src/arithmetic/bounded.rs
+--- a/src/arithmetic/bounded.rs
++++ b/src/arithmetic/bounded.rs
+@@ -39,7 +39,9 @@
+     requires (left as int) * (right as int) <= usize::MAX,
+     ensures out as int == (left as int) * (right as int),
+ ))]
++#[cfg_attr(flux, flux::spec(fn(left: usize, right: usize) -> usize[left * right] requires left * right <= usize::MAX))]
+ #[inline]
++#[cfg_attr(flux, flux::trusted)]
+ pub(crate) fn wrapping_mul(left: usize, right: usize) -> usize {
+     #[cfg(verus_keep_ghost)]
+     proof! {
+diff -ruN a/src/arithmetic/checked.rs b/src/arithmetic/checked.rs
+--- a/src/arithmetic/checked.rs
++++ b/src/arithmetic/checked.rs
+@@ -28,7 +28,8 @@
+ #[repr(transparent)]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ #[cfg_attr(verus_keep_ghost, verus_verify)]
+-pub struct Checked<T: TryArithmetic>(T);
++#[cfg_attr(flux, flux::refined_by(v: T))]
++pub struct Checked<T: TryArithmetic>(#[cfg_attr(flux, flux::field(T[v]))] T);
+ 
+ #[cfg(verus_keep_ghost)]
+ verus! {
+@@ -41,11 +42,13 @@
+ #[cfg_attr(verus_keep_ghost, verus_verify)]
+ impl<T: TryArithmetic> Checked<T> {
+     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out@ == value,))]
++    #[cfg_attr(flux, flux::spec(fn(value: T[@v]) -> Checked<T>[v]))]
+     #[inline]
+     pub const fn new(value: T) -> Self {
+         Self(value)
+     }
+     #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures out == self@,))]
++    #[cfg_attr(flux, flux::spec(fn(Checked<T>[@v]) -> T[v]))]
+     #[inline]
+     pub const fn get(self) -> T {
+         self.0
+diff -ruN a/src/capacity.rs b/src/capacity.rs
+--- a/src/capacity.rs
++++ b/src/capacity.rs
+@@ -10,6 +10,7 @@
+ #[cfg_attr(verus_keep_ghost, verus_spec(out =>
+     ensures out == if size == 0 { limit } else { stored },
+ ))]
++#[cfg_attr(flux, flux::spec(fn(size: usize, stored: usize, limit: usize) -> usize[if size == 0 { limit } else { stored }]))]
+ pub(crate) const fn logical_capacity(size: usize, stored: usize, limit: usize) -> usize {
+     if size == 0 { limit } else { stored }
+ }
+@@ -37,7 +38,10 @@
+     Ok(capacity)
+ }
+ 
++#[cfg_attr(flux, flux::refined_by(count: int))]
++#[cfg_attr(flux, flux::invariant(count * T::size_of() <= isize::MAX))]
+ pub(crate) struct Capacity<T> {
++    #[cfg_attr(flux, flux::field(Checked<usize>[count]))]
+     count: Checked<usize>,
+     element: PhantomData<fn() -> T>,
+ }
+@@ -67,6 +71,7 @@
+         ))
+     }
+     #[inline]
++    #[cfg_attr(flux, flux::trusted)]
+     pub(crate) fn for_slice(values: &[T], limit: usize) -> Self {
+         // A valid Rust slice already satisfies its array byte-layout bounds.
+         let count = logical_capacity(mem::size_of::<T>(), values.len(), limit);
+@@ -78,6 +83,7 @@
+     /// # Safety
+     /// count must describe a valid array layout for T, including isize bounds.
+     #[inline]
++    #[cfg_attr(flux, flux::spec(fn(count: usize) -> Capacity<T>[count] requires count * T::size_of() <= isize::MAX))]
+     pub(crate) unsafe fn from_validated_raw(count: usize) -> Self {
+         Self {
+             count: Checked::new(count),
+@@ -85,10 +91,13 @@
+         }
+     }
+     #[inline]
++    #[cfg_attr(flux, flux::spec(fn(Capacity<T>[@c]) -> usize[c]))]
+     pub(crate) fn get(self) -> usize {
+         self.count.get()
+     }
+     #[inline]
++    #[cfg_attr(flux, flux::spec(fn(Capacity<T>[@c]) -> Layout{l: l.size == c * T::size_of()}))]
++    #[cfg_attr(flux, flux::trusted)]
+     pub(crate) fn layout(self) -> Layout {
+         // Invariant established by every safe constructor, or by the explicit
+         // unsafe raw-storage adapter. Copy cannot alter the count or element type.
+diff -ruN a/src/layout/numeric.rs b/src/layout/numeric.rs
+--- a/src/layout/numeric.rs
++++ b/src/layout/numeric.rs
+@@ -6,7 +6,9 @@
+     ensures out as int == if size == 0 { usize::MAX as int }
+         else { isize::MAX as int / size as int },
+ ))]
++#[cfg_attr(flux, flux::spec(fn(size: usize) -> usize{v: (size == 0 => v == usize::MAX) && (size > 0 => v == isize::MAX / size)}))]
+ #[inline]
++#[cfg_attr(flux, flux::trusted)]
+ pub(crate) fn array_ceiling(size: usize) -> usize {
+     (isize::MAX as usize)
+         .checked_div(size)
+@@ -21,6 +23,7 @@
+         _ => false,
+     },
+ ))]
++#[cfg_attr(flux, flux::spec(fn(count: usize, size: usize) -> Result<usize{v: v == count * size && v <= isize::MAX}, Error>))]
+ #[inline]
+ pub(crate) fn array_bytes(count: usize, size: usize) -> Result<usize, Error> {
+     let ceiling = array_ceiling(size);
+diff -ruN a/src/layout.rs b/src/layout.rs
+--- a/src/layout.rs
++++ b/src/layout.rs
+@@ -5,6 +5,7 @@
+ #[cfg(kani)]
+ mod proofs;
+ /// Reject multiplication/alignment/isize bounds before calling an allocator.
++#[cfg_attr(flux, flux::spec(fn(count: usize) -> Result<Layout{l: l.size == count * T::size_of() && l.size <= isize::MAX}, Error>))]
+ pub fn array<T>(count: usize) -> Result<Layout, Error> {
+     let size = core::mem::size_of::<T>();
+     // A type's size is a multiple of its alignment, so fitting isize also
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,8 @@
+     all(kani, jzap_loop_contracts),
+     feature(stmt_expr_attributes, proc_macro_hygiene)
+ )]
++#[cfg(flux)]
++extern crate flux_core;
+ #[cfg(feature = "alloc")]
+ extern crate alloc;
+ // Verus specifications of core functions that vstd does not cover; only
+diff -ruN a/src/vec/geometry.rs b/src/vec/geometry.rs
+--- a/src/vec/geometry.rs
++++ b/src/vec/geometry.rs
+@@ -16,6 +16,7 @@
+         _ => false,
+     },
+ ))]
++#[cfg_attr(flux, flux::spec(fn(current: usize, needed: usize, limit: usize, size: usize, exact: bool) -> Result<usize{v: needed <= v && v <= limit && (exact => v == needed) && (size > 0 => v <= isize::MAX / size)}, Error> requires current < needed && needed <= limit))]
+ pub(crate) fn growth_for_layout(
+     current: usize,
+     needed: usize,
+diff -ruN a/src/vec.rs b/src/vec.rs
+--- a/src/vec.rs
++++ b/src/vec.rs
+@@ -155,6 +155,8 @@
+         _ => false,
+     },
+ ))]
++#[cfg_attr(flux, flux::spec(fn(len: usize, additional: usize, limit: usize) -> Result<usize{v: v == len + additional && v <= limit}, Error>))]
++#[cfg_attr(flux, flux::trusted)]
+ pub(crate) fn required_len(len: usize, additional: usize, limit: usize) -> Result<usize, Error> {
+     let needed = (Checked::new(len) + Checked::new(additional))
+         .map_err(
+@@ -172,6 +174,7 @@
+     requires needed <= ceiling,
+     ensures needed <= out <= ceiling,
+ ))]
++#[cfg_attr(flux, flux::spec(fn(current: usize, needed: usize, ceiling: usize, minimum: usize) -> usize{v: needed <= v && v <= ceiling} requires needed <= ceiling))]
+ pub(crate) fn growth_capacity(
+     current: usize,
+     needed: usize,
+@@ -295,6 +298,7 @@
+         Ok(needed)
+     }
+     #[inline]
++    #[cfg_attr(flux, flux::trusted)]
+     fn grow_to(&mut self, needed: usize, exact: bool) -> Result<(), Error> {
+         let cap = geometry::growth_for_layout(
+             self.cap.get(),

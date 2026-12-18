@@ -4892,3 +4892,58 @@ pub proof fn bor_empty(t: Tree, h: nat, fq: Seq<nat>, fi: nat, bq: Seq<nat>, bi:
 
 }
 }
+
+/// Part G: the cursor literals of `btree_cursor_literals` (coordinator acceptance of
+/// 2026-12-18). Each literal stores cursors another projected body produced, a copy of a
+/// state's cursors, or none; the map literals store the words of a map without a root.
+pub mod literal_model {
+use vstd::prelude::*;
+use super::*;
+use super::iter_model::*;
+use super::rank_model::*;
+verus! {
+
+/// A cursor that names a pair of a valid tree has the words of the contract:
+/// its index is below the node count (at most 11) and its height at most the tree's.
+pub proof fn cur_words(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>)
+    requires valid(t, h, true), names(t, h, ids, c, q),
+    ensures c.idx < 11, c.ht <= h,
+{
+    valid_is_loose(t, h, true);
+    at_loose(t, h, q);
+}
+
+/// `State::empty`, the empty end of `range_state`: no cursor and nothing remaining.
+pub proof fn state_empty_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat)
+    requires valid(t, h, true), inj(t, h, ids),
+    ensures state_ok(t, h, ids, Ends { front: None, back: None }), own_inv(t, h, qf, i, qb, j, 0),
+{
+}
+
+/// `State::clone`: the copy holds the same cursors and count, so it keeps the invariant.
+pub proof fn state_copy_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, st: Ends, qf: Seq<nat>, i: nat,
+    qb: Seq<nat>, j: nat, rem: nat)
+    requires state_ok(t, h, ids, st), own_inv(t, h, qf, i, qb, j, rem),
+    ensures state_ok(t, h, ids, Ends { front: st.front, back: st.back }), own_inv(t, h, qf, i, qb, j, rem),
+{
+}
+
+/// The peek state of `ExtractIf::fmt`: the front cursor at both ends, one pair remaining
+/// when the front is present and the state is not exhausted, none otherwise.
+pub proof fn peek_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, st: Ends, qf: Seq<nat>, i: nat,
+    qb: Seq<nat>, j: nat, rem: nat)
+    requires state_ok(t, h, ids, st), own_inv(t, h, qf, i, qb, j, rem),
+    ensures state_ok(t, h, ids, Ends { front: st.front, back: st.front }),
+        own_inv(t, h, qf, i, qf, i, if rem > 0 { 1 } else { 0 }),
+{
+}
+
+/// `into_iter` takes the root and stores `len == 0`; the height word stays, and without a
+/// root the map holds no pair at any height.
+pub proof fn forgotten_map_words(h: nat)
+    ensures map_pairs(None, h) == 0,
+{
+}
+
+}
+}

@@ -161,5 +161,11 @@ def check(root=ROOT):
         base=file.split('/')[-1];kind=ctx.split('<')[0].strip()
         caller=SITES.get((base,fn,kind),SITES.get((base,fn,None))) if row['kind']!='unsafe_impl' and fn else None
         if caller:contract=caller;role='maintained-caller-over-product-kernels-with-stated-tree-premises'
+        # Coordinator acceptance of 2026-12-18 (hash rebinding precedent): the 32 rows of the old
+        # btree_cursor_state split by the premise their rows need; node::parent keeps the old contract.
+        if contract=='btree_cursor_state' and not file.endswith('/node.rs'):
+            if row['kind']=='unsafe_impl':contract='btree_auto_trait_owner'
+            elif file.endswith('/iter.rs') and fn=='into_iter' and row['kind']=='unsafe_block':contract='btree_into_iter_handoff'
+            else:contract='btree_cursor_literals'
         bindings.append(dict(site=row,contract=contract,role=role,boundary='typed valid allocations, balanced private ownership graph and user callback contracts; source transition/argument correspondence plus compiler/Miri/ASan'))
     return phases,bindings

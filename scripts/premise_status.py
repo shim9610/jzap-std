@@ -1564,6 +1564,7 @@ STATED = {
                'btree_bound_caller', 'btree_bulk_push_caller', 'btree_bytes_caller', 'btree_cleanup_prefix',
                'btree_clone_caller', 'btree_closed_node_count', 'btree_commit_fit_caller',
                'btree_commit_split_caller', 'btree_count_caller', 'btree_count_index', 'btree_cursor',
+               'btree_auto_trait_owner', 'btree_cursor_literals', 'btree_into_iter_handoff',
                'btree_cursor_state', 'btree_cursor_step_caller', 'btree_descend_caller',
                'btree_destroy_caller', 'btree_drain_caller', 'btree_edge_address_index', 'btree_edge_index',
                'btree_edges_index', 'btree_fix_border_caller', 'btree_fix_caller', 'btree_found_slot_caller',

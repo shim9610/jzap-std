@@ -700,6 +700,13 @@ def main():
     instantiations=check_instantiated(ROOT,closure,verified=verified)
     source_obligations=obligations(owner,string,areas,verified,lookup,closure)
     counts=obligation_counts(source_obligations)
+    # Issue #16 unit 3 (coordinator, 2026-12-18): the rows this certificate moves to the two B-tree
+    # bases must be exactly the row checker's would-move total; a per-row hold the checker reports
+    # but the disposition ignores (or the reverse) is refused here.
+    btree_moved=sum(1 for row in source_obligations if row['disposition'] in (btree_rowcheck.LOCAL,btree_rowcheck.SAMPLED))
+    btree_bases['certificate_rows']=btree_moved
+    if btree_tokens:
+        assert btree_moved==btree_bases['would_move']['rows'],('B-tree certificate rows differ from the row checker',btree_moved,btree_bases['would_move']['rows'])
     auto_trait['dispositions']={f'{row["site"]["file"]}:{row["site"]["line"]}':row['disposition'] for row in source_obligations
                                 if auto_trait_basis.row(row['site']) is not None}
     # Issue #16 unit 2: the row bases used and the pinned Drop models, listed.

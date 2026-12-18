@@ -363,7 +363,11 @@ def controls(local_receipt, samples_receipt, map_words):
         row = r['contracts'].get(contract, {})
         before = base['contracts'].get(contract, {})
         if rows_ is None:
-            detected = any(h['function'] == 'drop_next' for h in row.get('held', []))
+            # Held in the report and where the certificate disposes of the row.
+            grant = {CONTROLS_CHECKED, GRANT + contract + ':' + LOCAL, GRANT + contract + ':' + SAMPLED}
+            sites = [b['site'] for b in bindings if b['contract'] == contract and b['site'].get('line') == 973]
+            detected = any(h['function'] == 'drop_next' for h in row.get('held', [])) and bool(sites) and \
+                all(basis(contract, site, grant) is None for site in sites)
         else:
             detected = len(row.get('held', [])) > len(before.get('held', [])) and \
                 row.get('rows', 0) < before.get('rows', 0) + len(before.get('held', []))
@@ -423,9 +427,40 @@ def run(root=ROOT, out=None, local=None, samples=None):
         for contract, row in result['contracts'].items():
             if row['would_move']:
                 tokens.add(GRANT + contract + ':' + row['basis'])
+    # The certificate disposes of each row through premise_status.disposition, which reads these
+    # tokens per contract. Its count on the two B-tree bases must equal the checker's would-move
+    # total; on a mismatch no token is issued.
+    certified = certificate_rows(tokens)
+    result['certificate'] = dict(rows=sum(certified.values()), by_basis=dict(certified),
+                                 would_move=result['would_move']['rows'])
+    if tokens and sum(certified.values()) != result['would_move']['rows']:
+        result['certificate']['refused'] = 'certificate rows differ from the checker would-move total'
+        tokens = set()
     result['tokens'] = sorted(tokens)
     (out / 'summary.json').write_text(json.dumps(result, indent=1) + '\n')
     return result, tokens
+
+
+def certificate_rows(verified):
+    """Rows of the mapped B-tree contracts that premise_status.disposition moves to a B-tree basis.
+
+    The mapped contracts are taken as verified here; source_certificate.py repeats the comparison
+    with the certificate's own verified set and its final row dispositions."""
+    import btree_bindings
+    import btree_rowmap
+    import premise_status
+    _, bindings = btree_bindings.check()
+    verified = set(verified) | set(btree_rowmap.MAP)
+    counted = collections.Counter()
+    for b in bindings:
+        if b['contract'] not in btree_rowmap.MAP:
+            continue
+        if premise_status.premise(b['contract'])['status'] == 'established':
+            continue
+        got = premise_status.disposition(b['contract'], verified, site=b['site'])
+        if got in (LOCAL, SAMPLED):
+            counted[got] += 1
+    return counted
 
 
 def is_btree_site(site):
@@ -437,6 +472,10 @@ def is_btree_site(site):
 def basis(contract, site, verified):
     """LOCAL or SAMPLED for a B-tree row of a contract the checker granted, else None."""
     if not is_btree_site(site) or CONTROLS_CHECKED not in verified:
+        return None
+    if unmodelled(site):
+        # Held back per row (coordinator decision of 2026-12-18): the grant is per contract,
+        # so the hold must also apply here, where the certificate disposes of each row.
         return None
     for name in (LOCAL, SAMPLED):
         if GRANT + contract + ':' + name in verified:

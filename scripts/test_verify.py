@@ -4062,6 +4062,28 @@ class BTreeRowCheckTests(unittest.TestCase):
         self.assertIsNone(rc.basis('btree_actual_split', site, verified - {rc.CONTROLS_CHECKED}))
         self.assertIsNone(rc.basis('btree_actual_split', dict(site, file='src/vec.rs'), verified))
 
+    def test_a_held_row_keeps_its_disposition(self):
+        # Coordinator decision of 2026-12-18: a row whose block calls node::drop_pair is held
+        # back where the certificate disposes of it, although its contract is granted.
+        import btree_bindings
+        import btree_rowcheck as rc
+        import premise_status as ps
+        _, bindings = btree_bindings.check()
+        tokens = {rc.CONTROLS_CHECKED, rc.GRANT + 'btree_actual_drop_skip:' + rc.LOCAL,
+                  rc.GRANT + 'btree_actual_split:' + rc.LOCAL}
+        verified = tokens | {'btree_actual_drop_skip', 'btree_actual_split'}
+        got = {b['site']['line']: ps.disposition(b['contract'], verified, site=b['site'])
+               for b in bindings if b['contract'] == 'btree_actual_drop_skip'}
+        self.assertEqual(got[973], ps.STATED_NOT_PROVED)
+        self.assertEqual(sorted(v for k, v in got.items() if k != 973), [rc.LOCAL, rc.LOCAL])
+        # A synthetic drop_pair call in a row of a granted contract is held as well.
+        site = next(b['site'] for b in bindings if b['contract'] == 'btree_actual_split')
+        self.assertEqual(ps.disposition('btree_actual_split', verified, site=site), rc.LOCAL)
+        synthetic = dict(site, expression=site['expression'] + ' ; node :: drop_pair (n , i)')
+        self.assertEqual(ps.disposition('btree_actual_split', verified, site=synthetic), ps.STATED_NOT_PROVED)
+        # The certificate count on the B-tree bases leaves the held row out.
+        self.assertEqual(sum(rc.certificate_rows(tokens).values()), 2 + 2)
+
 
 class GroupATrustRowTests(unittest.TestCase):
     """Issue #16, group A of the unassigned rows (applied by precedent on 2026-12-10): the eight rows bound

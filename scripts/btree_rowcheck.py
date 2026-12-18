@@ -50,6 +50,17 @@ LOCAL = 'local-induction@projection'
 SAMPLED = 'model-projection@sampled-kani'
 EXCEPTION = ('temporary non-blocking exception (owner, 2026-12-09); relies on a reviewed projection')
 INSTANTIATION = 'K = V = (), free height'
+# Memory accesses no verified model covers (coordinator decision, 2026-12-18). A row whose
+# expression makes one of these calls is held back whatever its contract's mapping says: a row
+# counts only when the model covers every memory access of its block.
+UNMODELLED = {
+    'node :: drop_pair': 'drop_pair on a possibly deferred node is not modelled',
+}
+
+
+def unmodelled(site):
+    expression = (site or {}).get('expression', '')
+    return [reason for call, reason in UNMODELLED.items() if call in expression]
 # Kernel names of btree_rowmap.MAP -> (product function name, exhaustive statement, internal-children form or None)
 KERNELS = {
     'insert': ('insert', 'insert', None),
@@ -206,9 +217,13 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
     # Owner decision of 2026-12-17: a node-level use of a model theorem only inside a pinned projected
     # body. Each row's enclosing function must be one, or a kernel with a local step.
     enclosing = collections.defaultdict(set)
+    held = collections.defaultdict(list)
     for r in rows:
         if len(r) > 2 and r[1] != 'established':
             enclosing[r[0]].add((r[2]['file'], r[2]['function']))
+            for reason in unmodelled(r[2]):
+                held[r[0]].append(dict(file=r[2]['file'], function=r[2]['function'], line=r[2].get('line'),
+                                       reason=reason))
     assert set(stated) == set(mapping), 'mapping does not cover the stated contracts'
     out = {}
     for contract, count in sorted(stated.items()):
@@ -228,7 +243,9 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             for file, context, function in sorted(callers.get(name, ())):
                 if (file, function) not in projected and (file, function) not in kernel_functions:
                     reasons.append(f'caller {function} of {name} is not a projected body ({file})')
-        if row.get('kernels') and local_reasons:
+        if local_reasons:
+            # Every row rests on the counting receipt: its kernels' local steps and the
+            # verified model file that holds its theorems.
             reasons += local_reasons
         if sampled and sample_reasons:
             reasons += ['samples: ' + r for r in sample_reasons]
@@ -256,7 +273,11 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         if uses_map_words:
             labels.append('map words by model projection')
         labels += row.get('labels', [])
-        out[contract] = dict(rows=count, would_move=not reasons, basis=basis if not reasons else None,
+        movable = count - len(held[contract])
+        if movable <= 0:
+            reasons.append('every row is held back: ' + '; '.join(sorted({h['reason'] for h in held[contract]})))
+        out[contract] = dict(rows=movable, held=held[contract], would_move=not reasons,
+                             basis=basis if not reasons else None,
                              candidate_basis=basis, statements=statements, theorems=named, labels=labels,
                              blockers=row.get('blockers'),
                              reasons=reasons)
@@ -264,7 +285,9 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
     return dict(moved=0, note='no row moved; premise_status.py is unchanged',
                 would_move=dict(contracts=sorted(moving), rows=sum(r['rows'] for r in moving.values()),
                                 by_basis=dict(collections.Counter(r['basis'] for r in moving.values() for _ in range(r['rows'])))),
-                stays=sum(r['rows'] for r in out.values() if not r['would_move']), campaign=status, contracts=out)
+                stays=sum(r['rows'] for r in out.values() if not r['would_move'])
+                + sum(len(r['held']) for r in out.values()),
+                held=sum(len(r['held']) for r in out.values()), campaign=status, contracts=out)
 
 
 def load(path):
@@ -280,12 +303,19 @@ def controls(local_receipt, samples_receipt, map_words):
     if not base['would_move']['contracts']:
         # A control is meaningful only against a row that moves at baseline.
         return [dict(name='all', detected=False, status='not run: no row would move at baseline')]
-    target = base['would_move']['contracts'][0]
+    moving = base['would_move']['contracts']
+    with_kernels = [c for c in moving if btree_rowmap.MAP[c].get('kernels')]
+    if not with_kernels:
+        return [dict(name='all', detected=False, status='not run: no row with a kernel would move at baseline')]
+    # The kernel controls need a row with a local step; rows without one are checked
+    # against the receipt controls below.
+    target = with_kernels[0]
 
-    def refused(name, **kw):
+    def refused(name, on=None, **kw):
+        t = on or target
         r = evaluate(**{**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words), **kw})
-        results.append(dict(name=name, target=target, detected=not r['contracts'][target]['would_move'],
-                            reasons=r['contracts'][target]['reasons'][:3]))
+        results.append(dict(name=name, target=t, detected=not r['contracts'][t]['would_move'],
+                            reasons=r['contracts'][t]['reasons'][:3]))
     stale = copy.deepcopy(local_receipt) or {}
     stale.setdefault('connection', {})['pins'] = {k: '0' * 64 for k in (stale['connection'].get('pins') or {'x': 0})}
     refused('stale-receipt', local_receipt=stale)
@@ -300,6 +330,9 @@ def controls(local_receipt, samples_receipt, map_words):
         k['outcome'] = 'fail'
     refused('receipt-with-a-failed-step', local_receipt=failed)
     refused('no-receipt', local_receipt=None)
+    for other in [c for c in moving if not btree_rowmap.MAP[c].get('kernels')][:1]:
+        refused('stale-receipt-row-without-a-kernel', on=other, local_receipt=stale)
+        refused('no-receipt-row-without-a-kernel', on=other, local_receipt=None)
     mapping = copy.deepcopy(btree_rowmap.MAP)
     mapping[target]['theorem'] = 'a_theorem_not_in_the_model'
     refused('theorem-not-in-the-model', mapping=mapping)
@@ -317,6 +350,25 @@ def controls(local_receipt, samples_receipt, map_words):
               dict(b['site'], function='an_unprojected_function') if b['contract'] == target else b['site'])
              for b in bindings]
     refused('row-outside-a-projected-body', rows=moved)
+    # A row with an unmodelled memory access (coordinator decision, 2026-12-18): it must be held
+    # back, both where it stands and when the access is added to a row of a moving contract.
+    for name, contract, rows_ in (('unmodelled-access-row-is-held', 'btree_actual_drop_skip', None),
+                                  ('unmodelled-access-added-to-a-moving-row', target, [
+                                      (b['contract'], premise_status.premise(b['contract'])['status'],
+                                       dict(b['site'], expression=b['site'].get('expression', '')
+                                            + ' ; node :: drop_pair (n , i)') if b['contract'] == target
+                                       else b['site']) for b in bindings])):
+        r = evaluate(**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words),
+                     **({} if rows_ is None else dict(rows=rows_)))
+        row = r['contracts'].get(contract, {})
+        before = base['contracts'].get(contract, {})
+        if rows_ is None:
+            detected = any(h['function'] == 'drop_next' for h in row.get('held', []))
+        else:
+            detected = len(row.get('held', [])) > len(before.get('held', [])) and \
+                row.get('rows', 0) < before.get('rows', 0) + len(before.get('held', []))
+        results.append(dict(name=name, target=contract, detected=detected, reasons=[h['reason'] for h in
+                                                                                    row.get('held', [])][:3]))
     # A writer whose output validity is not in the verified model.
     import copy as _copy
     writers = _copy.deepcopy(WRITERS)

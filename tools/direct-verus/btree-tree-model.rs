@@ -2449,7 +2449,7 @@ pub open spec fn inj(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int) -> bool {
         npath(t, h, a) && npath(t, h, b) && ids(a) == ids(b) ==> a == b
 }
 
-proof fn step(t: Tree, h: nat, e: nat, r: Seq<nat>)
+pub proof fn step(t: Tree, h: nat, e: nat, r: Seq<nat>)
     ensures
         npath(t, h, seq![e] + r) == (h > 0 && e < t.kids.len() && npath(t.kids[e as int], (h - 1) as nat, r)),
         at(t, seq![e] + r) == at(t.kids[e as int], r),
@@ -2458,7 +2458,7 @@ proof fn step(t: Tree, h: nat, e: nat, r: Seq<nat>)
     assert(q.subrange(1, q.len() as int) =~= r);
 }
 
-proof fn push_step(t: Tree, h: nat, q: Seq<nat>, k: nat)
+pub proof fn push_step(t: Tree, h: nat, q: Seq<nat>, k: nat)
     ensures
         npath(t, h, q.push(k)) == (npath(t, h, q) && q.len() < h && k < at(t, q).kids.len()),
         at(t, q.push(k)) == at(t, q).kids[k as int],
@@ -2477,7 +2477,7 @@ proof fn push_step(t: Tree, h: nat, q: Seq<nat>, k: nat)
     }
 }
 
-proof fn concat_step(t: Tree, h: nat, q: Seq<nat>, r: Seq<nat>)
+pub proof fn concat_step(t: Tree, h: nat, q: Seq<nat>, r: Seq<nat>)
     requires npath(t, h, q),
     ensures
         q.len() <= h,
@@ -2495,7 +2495,7 @@ proof fn concat_step(t: Tree, h: nat, q: Seq<nat>, r: Seq<nat>)
     }
 }
 
-proof fn at_loose(t: Tree, h: nat, q: Seq<nat>)
+pub proof fn at_loose(t: Tree, h: nat, q: Seq<nat>)
     requires loose(t, h), npath(t, h, q),
     ensures q.len() <= h, loose(at(t, q), (h - q.len()) as nat),
     decreases q.len(),
@@ -2508,7 +2508,7 @@ proof fn at_loose(t: Tree, h: nat, q: Seq<nat>)
     }
 }
 
-proof fn prefix_step(t: Tree, h: nat, q: Seq<nat>)
+pub proof fn prefix_step(t: Tree, h: nat, q: Seq<nat>)
     requires npath(t, h, q), q.len() > 0,
     ensures
         npath(t, h, q.subrange(0, q.len() - 1)),
@@ -2531,7 +2531,7 @@ pub open spec fn down(t: Tree, g: nat, last: bool) -> Seq<nat>
     }
 }
 
-proof fn down_ok(t: Tree, g: nat, last: bool)
+pub proof fn down_ok(t: Tree, g: nat, last: bool)
     requires loose(t, g),
     ensures npath(t, g, down(t, g, last)), down(t, g, last).len() == g,
     decreases g,
@@ -2555,7 +2555,7 @@ pub open spec fn climb(t: Tree, q: Seq<nat>, back: bool) -> Option<(Seq<nat>, na
     }
 }
 
-proof fn climb_ok(t: Tree, h: nat, q: Seq<nat>, back: bool)
+pub proof fn climb_ok(t: Tree, h: nat, q: Seq<nat>, back: bool)
     requires loose(t, h), npath(t, h, q),
     ensures match climb(t, q, back) {
         Some((p, i)) => npath(t, h, p) && i < at(t, p).count && p.len() < q.len(),
@@ -4068,6 +4068,826 @@ pub proof fn linked_inj(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, par: spe
         && #[trigger] ids(a) == #[trigger] ids(b) implies a == b by {
         linked_eq(t, h, ids, par, a, b);
     }
+}
+
+}
+}
+
+pub mod rank_model {
+use vstd::prelude::*;
+use super::*;
+use super::iter_model::*;
+verus! {
+
+// Part F: in-order ranks (iterator group, parts 2 and 3). `off(q)` counts the
+// pairs before the subtree at path `q`, `sz(q)` the pairs inside it, and
+// `prank(q, i)` is the in-order rank of pair `i` of the node at `q`. A node is
+// live for an owning iterator while its subtree meets the ranks not yet
+// consumed (`meets`).
+pub open spec fn off(t: Tree, h: nat, q: Seq<nat>) -> nat
+    decreases q.len(),
+{
+    if q.len() == 0 { 0 } else {
+        kpairs(t.kids, (h - 1) as nat, q[0]) + q[0]
+            + off(t.kids[q[0] as int], (h - 1) as nat, q.subrange(1, q.len() as int))
+    }
+}
+
+pub open spec fn sz(t: Tree, h: nat, q: Seq<nat>) -> nat {
+    pairs(at(t, q), (h - q.len()) as nat)
+}
+
+pub open spec fn prank(t: Tree, h: nat, q: Seq<nat>, i: nat) -> nat {
+    let g = (h - q.len()) as nat;
+    off(t, h, q) + if g == 0 { i } else { kpairs(at(t, q).kids, (g - 1) as nat, i + 1) + i }
+}
+
+pub open spec fn meets(t: Tree, h: nat, q: Seq<nat>, lo: nat, hi: nat) -> bool {
+    off(t, h, q) < hi && lo < off(t, h, q) + sz(t, h, q)
+}
+
+proof fn kpairs_mono(s: Seq<Tree>, h: nat, a: nat, b: nat)
+    requires a <= b,
+    ensures kpairs(s, h, a) <= kpairs(s, h, b),
+    decreases b,
+{
+    if a < b { kpairs_mono(s, h, a, (b - 1) as nat); }
+}
+
+proof fn off_push(t: Tree, h: nat, q: Seq<nat>, k: nat)
+    requires q.len() < h,
+    ensures
+        off(t, h, q.push(k)) == off(t, h, q) + kpairs(at(t, q).kids, (h - q.len() - 1) as nat, k) + k,
+        at(t, q.push(k)) == at(t, q).kids[k as int],
+    decreases q.len(),
+{
+    push_step(t, h, q, k);
+    if q.len() == 0 {
+        let e = Seq::<nat>::empty();
+        assert(q.push(k).subrange(1, 1) =~= e);
+        assert(q =~= e);
+        assert(off(t.kids[k as int], (h - 1) as nat, e) == 0);
+        assert(at(t, e) == t);
+    } else {
+        let r = q.subrange(1, q.len() as int);
+        assert(q.push(k).subrange(1, (q.len() + 1) as int) =~= r.push(k));
+        assert(q.push(k)[0] == q[0]);
+        assert(at(t, q) == at(t.kids[q[0] as int], r));
+        off_push(t.kids[q[0] as int], (h - 1) as nat, r, k);
+    }
+}
+
+proof fn kid_span(t: Tree, h: nat, q: Seq<nat>, k: nat)
+    requires q.len() < h,
+    ensures off(t, h, q.push(k)) + sz(t, h, q.push(k))
+        == off(t, h, q) + kpairs(at(t, q).kids, (h - q.len() - 1) as nat, k + 1) + k,
+{
+    off_push(t, h, q, k);
+}
+
+proof fn node_span(t: Tree, h: nat, q: Seq<nat>)
+    requires loose(t, h), npath(t, h, q),
+    ensures q.len() <= h, loose(at(t, q), (h - q.len()) as nat),
+        sz(t, h, q) == if q.len() == h { at(t, q).count } else {
+            at(t, q).count + kpairs(at(t, q).kids, (h - q.len() - 1) as nat, at(t, q).count + 1) },
+{
+    at_loose(t, h, q);
+}
+
+/// A pair of a node lies inside the node's subtree.
+pub proof fn prank_in(t: Tree, h: nat, q: Seq<nat>, i: nat)
+    requires loose(t, h), npath(t, h, q), i < at(t, q).count,
+    ensures off(t, h, q) <= prank(t, h, q, i) < off(t, h, q) + sz(t, h, q),
+{
+    node_span(t, h, q);
+    if q.len() < h {
+        kpairs_mono(at(t, q).kids, (h - q.len() - 1) as nat, i + 1, at(t, q).count + 1);
+    }
+}
+
+proof fn child_in(t: Tree, h: nat, q: Seq<nat>, k: nat)
+    requires loose(t, h), npath(t, h, q.push(k)),
+    ensures npath(t, h, q), q.len() < h, k <= at(t, q).count,
+        off(t, h, q) <= off(t, h, q.push(k)),
+        off(t, h, q.push(k)) + sz(t, h, q.push(k)) <= off(t, h, q) + sz(t, h, q),
+{
+    push_step(t, h, q, k);
+    node_span(t, h, q);
+    off_push(t, h, q, k);
+    kid_span(t, h, q, k);
+    kpairs_mono(at(t, q).kids, (h - q.len() - 1) as nat, k + 1, at(t, q).count + 1);
+}
+
+/// The subtree of a prefix contains the subtree of the path.
+pub proof fn prefix_in(t: Tree, h: nat, q: Seq<nat>, n: nat)
+    requires loose(t, h), npath(t, h, q), n <= q.len(),
+    ensures npath(t, h, q.subrange(0, n as int)),
+        off(t, h, q.subrange(0, n as int)) <= off(t, h, q),
+        off(t, h, q) + sz(t, h, q) <= off(t, h, q.subrange(0, n as int)) + sz(t, h, q.subrange(0, n as int)),
+    decreases q.len() - n,
+{
+    if n == q.len() {
+        assert(q.subrange(0, n as int) =~= q);
+    } else {
+        let p = q.subrange(0, q.len() - 1);
+        prefix_step(t, h, q);
+        assert(q =~= p.push(q[q.len() - 1]));
+        child_in(t, h, p, q[q.len() - 1]);
+        prefix_in(t, h, p, n);
+        assert(p.subrange(0, n as int) =~= q.subrange(0, n as int));
+    }
+}
+
+/// Every subtree lies inside the root's ranks.
+pub proof fn whole_in(t: Tree, h: nat, q: Seq<nat>)
+    requires loose(t, h), npath(t, h, q),
+    ensures off(t, h, q) + sz(t, h, q) <= pairs(t, h),
+{
+    prefix_in(t, h, q, 0);
+    assert(q.subrange(0, 0) =~= Seq::<nat>::empty());
+}
+
+/// Every ancestor of a pair contains its rank.
+pub proof fn contains(t: Tree, h: nat, q: Seq<nat>, i: nat, n: nat)
+    requires loose(t, h), npath(t, h, q), i < at(t, q).count, n <= q.len(),
+    ensures npath(t, h, q.subrange(0, n as int)),
+        off(t, h, q.subrange(0, n as int)) <= prank(t, h, q, i),
+        prank(t, h, q, i) < off(t, h, q.subrange(0, n as int)) + sz(t, h, q.subrange(0, n as int)),
+{
+    prank_in(t, h, q, i);
+    prefix_in(t, h, q, n);
+}
+
+/// The parent walk of `next` ends at the pair whose rank follows the subtree
+/// of `q`; the nodes it leaves behind end at that rank too.
+pub proof fn climb_front(t: Tree, h: nat, q: Seq<nat>)
+    requires loose(t, h), npath(t, h, q),
+    ensures match climb(t, q, false) {
+        Some((p, i)) => p.len() < q.len() && p == q.subrange(0, p.len() as int) && q[p.len() as int] == i
+            && npath(t, h, p) && i < at(t, p).count
+            && prank(t, h, p, i) == off(t, h, q) + sz(t, h, q)
+            && forall|n: int| p.len() < n <= q.len() ==>
+                off(t, h, #[trigger] q.subrange(0, n)) + sz(t, h, q.subrange(0, n)) == off(t, h, q) + sz(t, h, q),
+        None => off(t, h, q) + sz(t, h, q) == pairs(t, h)
+            && forall|n: int| 0 <= n <= q.len() ==>
+                off(t, h, #[trigger] q.subrange(0, n)) + sz(t, h, q.subrange(0, n)) == off(t, h, q) + sz(t, h, q),
+    },
+    decreases q.len(),
+{
+    if q.len() == 0 {
+        assert(q.subrange(0, 0) =~= q);
+        assert(at(t, q) == t);
+    } else {
+        let p0 = q.subrange(0, q.len() - 1);
+        let k = q[q.len() - 1];
+        prefix_step(t, h, q);
+        assert(q =~= p0.push(k));
+        node_span(t, h, p0);
+        kid_span(t, h, p0, k);
+        assert(q.subrange(0, q.len() as int) =~= q);
+        if k < at(t, p0).count {
+        } else {
+            climb_front(t, h, p0);
+            assert forall|n: int| 0 <= n <= p0.len() implies #[trigger] q.subrange(0, n) == p0.subrange(0, n) by {
+                assert(q.subrange(0, n) =~= p0.subrange(0, n));
+            }
+            match climb(t, p0, false) {
+                Some((p, i)) => { assert(p0.subrange(0, p.len() as int) =~= q.subrange(0, p.len() as int)); },
+                None => {},
+            }
+        }
+    }
+}
+
+/// The parent walk of `prev` ends at the pair whose rank precedes the subtree
+/// of `q`; the nodes it leaves behind start at the subtree's first rank.
+pub proof fn climb_back(t: Tree, h: nat, q: Seq<nat>)
+    requires loose(t, h), npath(t, h, q),
+    ensures match climb(t, q, true) {
+        Some((p, i)) => p.len() < q.len() && p == q.subrange(0, p.len() as int) && q[p.len() as int] == i + 1
+            && npath(t, h, p) && i < at(t, p).count
+            && prank(t, h, p, i) + 1 == off(t, h, q)
+            && forall|n: int| p.len() < n <= q.len() ==> off(t, h, #[trigger] q.subrange(0, n)) == off(t, h, q),
+        None => off(t, h, q) == 0
+            && forall|n: int| 0 <= n <= q.len() ==> off(t, h, #[trigger] q.subrange(0, n)) == 0,
+    },
+    decreases q.len(),
+{
+    if q.len() == 0 {
+        assert(q.subrange(0, 0) =~= q);
+    } else {
+        let p0 = q.subrange(0, q.len() - 1);
+        let k = q[q.len() - 1];
+        prefix_step(t, h, q);
+        assert(q =~= p0.push(k));
+        node_span(t, h, p0);
+        off_push(t, h, p0, k);
+        assert(q.subrange(0, q.len() as int) =~= q);
+        if k > 0 {
+            assert(kpairs(at(t, p0).kids, (h - p0.len() - 1) as nat, ((k - 1) + 1) as nat)
+                == kpairs(at(t, p0).kids, (h - p0.len() - 1) as nat, k));
+        } else {
+            climb_back(t, h, p0);
+            assert forall|n: int| 0 <= n <= p0.len() implies #[trigger] q.subrange(0, n) == p0.subrange(0, n) by {
+                assert(q.subrange(0, n) =~= p0.subrange(0, n));
+            }
+            match climb(t, p0, true) {
+                Some((p, i)) => { assert(p0.subrange(0, p.len() as int) =~= q.subrange(0, p.len() as int)); },
+                None => {},
+            }
+        }
+    }
+}
+
+/// The descent of `first` (`last == false`) keeps the first rank of the
+/// subtree; that of `last` keeps its end.
+pub proof fn down_rank(t: Tree, h: nat, q: Seq<nat>, last: bool)
+    requires loose(t, h), npath(t, h, q),
+    ensures ({
+        let d = q + down(at(t, q), (h - q.len()) as nat, last);
+        &&& npath(t, h, d) && d.len() == h && q == d.subrange(0, q.len() as int)
+        &&& forall|n: int| q.len() <= n <= h ==> if last {
+                off(t, h, #[trigger] d.subrange(0, n)) + sz(t, h, d.subrange(0, n)) == off(t, h, q) + sz(t, h, q)
+            } else { off(t, h, d.subrange(0, n)) == off(t, h, q) }
+    }),
+    decreases h - q.len(),
+{
+    node_span(t, h, q);
+    let g = (h - q.len()) as nat;
+    let d = q + down(at(t, q), g, last);
+    if g == 0 {
+        assert(d =~= q);
+        assert(d.subrange(0, q.len() as int) =~= q);
+    } else {
+        let e: nat = if last { at(t, q).count } else { 0 };
+        let q1 = q.push(e);
+        push_step(t, h, q, e);
+        off_push(t, h, q, e);
+        kid_span(t, h, q, e);
+        down_rank(t, h, q1, last);
+        assert(down(at(t, q), g, last) == seq![e] + down(at(t, q).kids[e as int], (g - 1) as nat, last));
+        assert(d =~= q1 + down(at(t, q1), (h - q1.len()) as nat, last));
+        assert(d.subrange(0, q.len() as int) =~= q);
+        assert(d.subrange(0, q1.len() as int) =~= q1);
+    }
+}
+
+proof fn at_valid(t: Tree, h: nat, root: bool, q: Seq<nat>)
+    requires valid(t, h, root), npath(t, h, q), q.len() > 0,
+    ensures valid(at(t, q), (h - q.len()) as nat, false),
+    decreases q.len(),
+{
+    let s = q.subrange(1, q.len() as int);
+    assert(q =~= seq![q[0]] + s);
+    step(t, h, q[0], s);
+    if s.len() > 0 { at_valid(t.kids[q[0] as int], (h - 1) as nat, false, s); }
+}
+
+proof fn pairs_count(t: Tree, h: nat)
+    ensures pairs(t, h) >= t.count,
+{
+}
+
+/// Below the root every node of a valid tree has pairs.
+pub proof fn sz_pos(t: Tree, h: nat, q: Seq<nat>)
+    requires valid(t, h, true), npath(t, h, q), q.len() > 0,
+    ensures sz(t, h, q) >= 5, at(t, q).count >= 5,
+{
+    at_valid(t, h, true, q);
+    pairs_count(at(t, q), (h - q.len()) as nat);
+}
+
+/// `State::advance_owned` (front, `remaining` stays above zero): the next
+/// front is the pair of the following rank. In the parent-walk case the nodes
+/// it retires (the prefixes of the old path below the new pair) end at the
+/// taken pair, so no later rank lies in them.
+pub proof fn own_front(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat)
+    requires valid(t, h, true), npath(t, h, qf), i < at(t, qf).count, npath(t, h, qb), j < at(t, qb).count,
+        prank(t, h, qf, i) < prank(t, h, qb, j),
+    ensures match m_next(t, h, qf, i) {
+        Some((q2, i2)) => npath(t, h, q2) && i2 < at(t, q2).count && prank(t, h, q2, i2) == prank(t, h, qf, i) + 1
+            && (q2.len() < qf.len() ==> q2 == qf.subrange(0, q2.len() as int)
+                && forall|n: int| q2.len() < n <= qf.len() ==>
+                    off(t, h, #[trigger] qf.subrange(0, n)) + sz(t, h, qf.subrange(0, n)) == prank(t, h, qf, i) + 1)
+            && (q2.len() >= qf.len() ==> qf == q2.subrange(0, qf.len() as int)),
+        None => false,
+    },
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, qf);
+    let g = (h - qf.len()) as nat;
+    if g > 0 {
+        let cq = qf.push(i + 1);
+        push_step(t, h, qf, i + 1);
+        off_push(t, h, qf, i + 1);
+        down_rank(t, h, cq, false);
+        let d = cq + down(at(t, cq), (g - 1) as nat, false);
+        assert(d.subrange(0, d.len() as int) =~= d);
+        sz_pos(t, h, d);
+        assert(d.subrange(0, qf.len() as int) =~= qf) by {
+            assert(d.subrange(0, qf.len() as int) =~= cq.subrange(0, qf.len() as int));
+        }
+    } else if i + 1 < at(t, qf).count {
+        assert(qf.subrange(0, qf.len() as int) =~= qf);
+    } else {
+        climb_front(t, h, qf);
+        prank_in(t, h, qb, j);
+        whole_in(t, h, qb);
+    }
+}
+
+/// `State::advance_owned` (back): the mirror of `own_front`.
+pub proof fn own_back(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat)
+    requires valid(t, h, true), npath(t, h, qf), i < at(t, qf).count, npath(t, h, qb), j < at(t, qb).count,
+        prank(t, h, qf, i) < prank(t, h, qb, j),
+    ensures match m_prev(t, h, qb, j) {
+        Some((q2, j2)) => npath(t, h, q2) && j2 < at(t, q2).count && prank(t, h, q2, j2) + 1 == prank(t, h, qb, j)
+            && (q2.len() < qb.len() ==> q2 == qb.subrange(0, q2.len() as int)
+                && forall|n: int| q2.len() < n <= qb.len() ==>
+                    off(t, h, #[trigger] qb.subrange(0, n)) == prank(t, h, qb, j))
+            && (q2.len() >= qb.len() ==> qb == q2.subrange(0, qb.len() as int)),
+        None => false,
+    },
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, qb);
+    let g = (h - qb.len()) as nat;
+    if g > 0 {
+        let cq = qb.push(j);
+        push_step(t, h, qb, j);
+        kid_span(t, h, qb, j);
+        down_rank(t, h, cq, true);
+        let d = cq + down(at(t, cq), (g - 1) as nat, true);
+        assert(d.subrange(0, d.len() as int) =~= d);
+        sz_pos(t, h, d);
+        assert(d.subrange(0, qb.len() as int) =~= qb) by {
+            assert(d.subrange(0, qb.len() as int) =~= cq.subrange(0, qb.len() as int));
+        }
+    } else if j > 0 {
+        assert(qb.subrange(0, qb.len() as int) =~= qb);
+    } else {
+        climb_back(t, h, qb);
+        prank_in(t, h, qf, i);
+    }
+}
+
+/// `State::new` (`first_cursor`, `last_cursor`, `len`): the front is rank 0
+/// and the back the last rank, or the tree has no pair.
+pub proof fn own_start(t: Tree, h: nat)
+    requires valid(t, h, true),
+    ensures ({
+        let f = down(t, h, false);
+        let b = down(t, h, true);
+        &&& npath(t, h, f) && npath(t, h, b) && f.len() == h && b.len() == h
+        &&& (at(t, f).count == 0 <==> pairs(t, h) == 0)
+        &&& (at(t, b).count == 0 <==> pairs(t, h) == 0)
+        &&& at(t, f).count > 0 ==> prank(t, h, f, 0) == 0
+        &&& at(t, b).count > 0 ==> prank(t, h, b, (at(t, b).count - 1) as nat) + 1 == pairs(t, h)
+    }),
+{
+    valid_is_loose(t, h, true);
+    let e = Seq::<nat>::empty();
+    assert(at(t, e) == t);
+    assert(e + down(t, h, false) =~= down(t, h, false));
+    assert(e + down(t, h, true) =~= down(t, h, true));
+    down_rank(t, h, e, false);
+    down_rank(t, h, e, true);
+    let f = down(t, h, false);
+    let b = down(t, h, true);
+    assert(f.subrange(0, h as int) =~= f);
+    assert(b.subrange(0, h as int) =~= b);
+    if h > 0 {
+        sz_pos(t, h, f);
+        sz_pos(t, h, b);
+        pairs_count(t, h);
+    } else {
+        assert(f =~= e);
+        assert(b =~= e);
+    }
+}
+
+// `BorrowState`: an edge is a node path and an index. At a leaf it is an
+// edge (`i <= count`); above, one pending pair (`i < count`). The front edge
+// stands before rank `fpos`, the back edge after rank `epos - 1`.
+pub open spec fn edge_ok(t: Tree, h: nat, q: Seq<nat>, i: nat) -> bool {
+    npath(t, h, q) && if q.len() == h { i <= at(t, q).count } else { i < at(t, q).count }
+}
+
+pub open spec fn fpos(t: Tree, h: nat, q: Seq<nat>, i: nat) -> nat {
+    if q.len() == h { off(t, h, q) + i } else { prank(t, h, q, i) }
+}
+
+pub open spec fn epos(t: Tree, h: nat, q: Seq<nat>, i: nat) -> nat {
+    if q.len() == h { off(t, h, q) + i } else { prank(t, h, q, i) + 1 }
+}
+
+/// `BorrowState::edge`: the leaf edge reached from the node at `q`.
+pub open spec fn bedge(t: Tree, h: nat, q: Seq<nat>, back: bool) -> (Seq<nat>, nat) {
+    let d = q + down(at(t, q), (h - q.len()) as nat, back);
+    (d, if back { at(t, d).count } else { 0 })
+}
+
+/// `BorrowState::take` on the pinned body: the taken pair and the new edge,
+/// or `None` where the parent walk reaches the root.
+pub open spec fn btake(t: Tree, h: nat, q: Seq<nat>, i: nat, last: bool, back: bool)
+    -> Option<((Seq<nat>, nat), (Seq<nat>, nat))>
+{
+    if q.len() < h {
+        Some(((q, i), if last { (q, i) } else { bedge(t, h, q.push(if back { i } else { i + 1 }), back) }))
+    } else if back && i > 0 {
+        Some(((q, (i - 1) as nat), (q, (i - 1) as nat)))
+    } else if !back && i < at(t, q).count {
+        Some(((q, i), (q, i + 1)))
+    } else {
+        match climb(t, q, back) {
+            None => None,
+            Some((p, k)) => Some(((p, k), if last { (p, k) } else {
+                bedge(t, h, p.push(if back { k } else { k + 1 }), back) })),
+        }
+    }
+}
+
+proof fn bedge_ok(t: Tree, h: nat, q: Seq<nat>, back: bool)
+    requires valid(t, h, true), npath(t, h, q), q.len() > 0,
+    ensures ({
+        let (d, k) = bedge(t, h, q, back);
+        &&& edge_ok(t, h, d, k) && d.len() == h && q == d.subrange(0, q.len() as int)
+        &&& if back { off(t, h, d) + k == off(t, h, q) + sz(t, h, q) } else { off(t, h, d) + k == off(t, h, q) }
+        &&& forall|n: int| q.len() <= n <= h ==> off(t, h, #[trigger] d.subrange(0, n)) <= off(t, h, d)
+            && off(t, h, d) < off(t, h, d.subrange(0, n)) + sz(t, h, d.subrange(0, n))
+    }),
+{
+    valid_is_loose(t, h, true);
+    down_rank(t, h, q, back);
+    let d = q + down(at(t, q), (h - q.len()) as nat, back);
+    assert(d.subrange(0, h as int) =~= d);
+    sz_pos(t, h, d);
+    node_span(t, h, d);
+    assert forall|n: int| q.len() <= n <= h implies off(t, h, #[trigger] d.subrange(0, n)) <= off(t, h, d)
+        && off(t, h, d) < off(t, h, d.subrange(0, n)) + sz(t, h, d.subrange(0, n)) by {
+        prefix_in(t, h, d, n as nat);
+    }
+}
+
+/// What one exact `take` gives (see `bor_step`).
+pub open spec fn bor_post(t: Tree, h: nat, q: Seq<nat>, i: nat, back: bool, f: nat, e: nat, lo: nat, hi: nat) -> bool {
+    let last = e - f == 1;
+    let x: nat = if back { (e - 1) as nat } else { f };
+    match btake(t, h, q, i, last, back) {
+        None => false,
+        Some(((cq, ci), (nq, ni))) => {
+            &&& npath(t, h, cq) && ci < at(t, cq).count && prank(t, h, cq, ci) == x
+            &&& cq == q.subrange(0, cq.len() as int)
+            &&& forall|n: int| 0 <= n <= q.len() ==> meets(t, h, #[trigger] q.subrange(0, n), lo, hi)
+            &&& !last ==> edge_ok(t, h, nq, ni) && meets(t, h, nq, lo, hi)
+                && (if back { epos(t, h, nq, ni) == e - 1 } else { fpos(t, h, nq, ni) == f + 1 })
+                && forall|n: int| 0 <= n <= nq.len() ==> meets(t, h, #[trigger] nq.subrange(0, n), lo, hi)
+        },
+    }
+}
+
+pub open spec fn bor_pre(t: Tree, h: nat, q: Seq<nat>, i: nat, back: bool, f: nat, e: nat, lo: nat, hi: nat) -> bool {
+    valid(t, h, true) && edge_ok(t, h, q, i) && lo <= f && f < e && e <= hi && hi <= pairs(t, h)
+        && (if back { e == epos(t, h, q, i) } else { f == fpos(t, h, q, i) })
+        && meets(t, h, q, lo, hi)
+}
+
+proof fn up_meets(t: Tree, h: nat, q: Seq<nat>, lo: nat, hi: nat)
+    requires loose(t, h), npath(t, h, q), meets(t, h, q, lo, hi),
+    ensures forall|n: int| 0 <= n <= q.len() ==> meets(t, h, #[trigger] q.subrange(0, n), lo, hi),
+{
+    assert forall|n: int| 0 <= n <= q.len() implies meets(t, h, #[trigger] q.subrange(0, n), lo, hi) by {
+        prefix_in(t, h, q, n as nat);
+    }
+}
+
+/// The descent below pair `k` of the node at `p` (a prefix of `q`) to the
+/// edge at rank position `y`: every node on the new path meets `[lo, hi)`.
+proof fn descend_meets(t: Tree, h: nat, p: Seq<nat>, k: nat, kk: nat, back: bool, y: nat, lo: nat, hi: nat)
+    requires valid(t, h, true), npath(t, h, p), p.len() < h, k < at(t, p).count, lo <= y, y < hi,
+        kk == if back { k } else { k + 1 },
+        y as int == if back { prank(t, h, p, k) - 1 } else { prank(t, h, p, k) + 1int },
+        forall|n: int| 0 <= n <= p.len() ==> meets(t, h, #[trigger] p.subrange(0, n), lo, hi),
+    ensures ({
+        let (d, dk) = bedge(t, h, p.push(kk), back);
+        &&& edge_ok(t, h, d, dk) && meets(t, h, d, lo, hi)
+        &&& (if back { epos(t, h, d, dk) == y + 1 } else { fpos(t, h, d, dk) == y })
+        &&& forall|n: int| 0 <= n <= d.len() ==> meets(t, h, #[trigger] d.subrange(0, n), lo, hi)
+    }),
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, p);
+    let cq = p.push(kk);
+    push_step(t, h, p, kk);
+    off_push(t, h, p, kk);
+    kid_span(t, h, p, kk);
+    bedge_ok(t, h, cq, back);
+    let (d, dk) = bedge(t, h, cq, back);
+    sz_pos(t, h, d);
+    assert(d.subrange(0, d.len() as int) =~= d);
+    assert forall|n: int| 0 <= n <= d.len() implies meets(t, h, #[trigger] d.subrange(0, n), lo, hi) by {
+        prefix_in(t, h, d, n as nat);
+        if n < cq.len() {
+            assert(d.subrange(0, n) =~= p.subrange(0, n)) by {
+                assert(d.subrange(0, n) =~= cq.subrange(0, n));
+            }
+        }
+    }
+}
+
+proof fn bor_internal(t: Tree, h: nat, q: Seq<nat>, i: nat, back: bool, f: nat, e: nat, lo: nat, hi: nat)
+    requires bor_pre(t, h, q, i, back, f, e, lo, hi), q.len() < h,
+    ensures bor_post(t, h, q, i, back, f, e, lo, hi),
+{
+    valid_is_loose(t, h, true);
+    up_meets(t, h, q, lo, hi);
+    assert(q.subrange(0, q.len() as int) =~= q);
+    prank_in(t, h, q, i);
+    let last = e - f == 1;
+    let x: nat = if back { (e - 1) as nat } else { f };
+    assert(prank(t, h, q, i) == x);
+    if !last {
+        let k: nat = if back { i } else { i + 1 };
+        descend_meets(t, h, q, i, if back { i } else { i + 1 }, back, if back { (e - 2) as nat } else { f + 1 }, lo, hi);
+        let (d, dk) = bedge(t, h, q.push(k), back);
+        assert(btake(t, h, q, i, last, back) == Some(((q, i), (d, dk))));
+        assert(edge_ok(t, h, d, dk));
+        assert(if back { epos(t, h, d, dk) == e - 1 } else { fpos(t, h, d, dk) == f + 1 });
+        assert(meets(t, h, d, lo, hi));
+        assert(forall|n: int| 0 <= n <= d.len() ==> meets(t, h, #[trigger] d.subrange(0, n), lo, hi));
+        assert(forall|n: int| 0 <= n <= q.len() ==> meets(t, h, #[trigger] q.subrange(0, n), lo, hi));
+        assert(npath(t, h, q) && i < at(t, q).count);
+        assert(q == q.subrange(0, q.len() as int));
+    } else {
+        assert(btake(t, h, q, i, last, back) == Some(((q, i), (q, i))));
+    }
+}
+
+proof fn bor_leaf(t: Tree, h: nat, q: Seq<nat>, i: nat, back: bool, f: nat, e: nat, lo: nat, hi: nat)
+    requires bor_pre(t, h, q, i, back, f, e, lo, hi), q.len() == h,
+        (back && i > 0) || (!back && i < at(t, q).count),
+    ensures bor_post(t, h, q, i, back, f, e, lo, hi),
+{
+    valid_is_loose(t, h, true);
+    up_meets(t, h, q, lo, hi);
+    assert(q.subrange(0, q.len() as int) =~= q);
+}
+
+proof fn bor_climb(t: Tree, h: nat, q: Seq<nat>, i: nat, back: bool, f: nat, e: nat, lo: nat, hi: nat)
+    requires bor_pre(t, h, q, i, back, f, e, lo, hi), q.len() == h,
+        !((back && i > 0) || (!back && i < at(t, q).count)),
+    ensures bor_post(t, h, q, i, back, f, e, lo, hi),
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, q);
+    up_meets(t, h, q, lo, hi);
+    whole_in(t, h, q);
+    if back { climb_back(t, h, q); } else { climb_front(t, h, q); }
+    match climb(t, q, back) {
+        None => {},
+        Some((p, k)) => {
+            prank_in(t, h, p, k);
+            assert forall|n: int| 0 <= n <= p.len() implies meets(t, h, #[trigger] p.subrange(0, n), lo, hi) by {
+                assert(p.subrange(0, n) =~= q.subrange(0, n));
+            }
+            let last = e - f == 1;
+            let x: nat = if back { (e - 1) as nat } else { f };
+            assert(prank(t, h, p, k) == x);
+            if !last {
+                let kk: nat = if back { k } else { k + 1 };
+                descend_meets(t, h, p, k, kk, back, if back { (e - 2) as nat } else { f + 1 }, lo, hi);
+                let (d, dk) = bedge(t, h, p.push(kk), back);
+                assert(btake(t, h, q, i, last, back) == Some(((p, k), (d, dk))));
+            } else {
+                assert(btake(t, h, q, i, last, back) == Some(((p, k), (p, k))));
+            }
+        },
+    }
+}
+
+/// One exact `take` (`Iter`, `IterMut`, `Keys`, `Values`, `as_iter`): with
+/// `rem = epos(back) - fpos(front) > 0` and the moved edge's node meeting the
+/// live ranks `[lo, hi)`, the taken pair has the rank at the moved end, the
+/// parent walk does not reach the root, every node read meets `[lo, hi)`,
+/// and the new edge is an edge at the next position whose nodes meet
+/// `[lo, hi)`. The last pair (`rem == 1`) is taken without a descent.
+pub proof fn bor_step(t: Tree, h: nat, q: Seq<nat>, i: nat, back: bool, f: nat, e: nat, lo: nat, hi: nat)
+    requires bor_pre(t, h, q, i, back, f, e, lo, hi),
+    ensures bor_post(t, h, q, i, back, f, e, lo, hi),
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, q);
+    if q.len() < h { bor_internal(t, h, q, i, back, f, e, lo, hi); }
+    else if (back && i > 0) || (!back && i < at(t, q).count) { bor_leaf(t, h, q, i, back, f, e, lo, hi); }
+    else { bor_climb(t, h, q, i, back, f, e, lo, hi); }
+}
+
+/// `BorrowState::new(map)`: both edges of the whole tree, positions 0 and
+/// `pairs`, both nodes meeting `[0, pairs)` when the tree has a pair.
+pub proof fn bor_new(t: Tree, h: nat)
+    requires valid(t, h, true),
+    ensures ({
+        let e = Seq::<nat>::empty();
+        let (fq, fi) = bedge(t, h, e, false);
+        let (bq, bi) = bedge(t, h, e, true);
+        &&& edge_ok(t, h, fq, fi) && edge_ok(t, h, bq, bi)
+        &&& fpos(t, h, fq, fi) == 0 && epos(t, h, bq, bi) == pairs(t, h)
+        &&& pairs(t, h) > 0 ==> meets(t, h, fq, 0, pairs(t, h)) && meets(t, h, bq, 0, pairs(t, h))
+    }),
+{
+    valid_is_loose(t, h, true);
+    let e = Seq::<nat>::empty();
+    assert(at(t, e) == t);
+    down_rank(t, h, e, false);
+    down_rank(t, h, e, true);
+    let fq = e + down(t, h, false);
+    let bq = e + down(t, h, true);
+    assert(fq.subrange(0, h as int) =~= fq);
+    assert(bq.subrange(0, h as int) =~= bq);
+    node_span(t, h, fq);
+    node_span(t, h, bq);
+    if h > 0 {
+        sz_pos(t, h, fq);
+        sz_pos(t, h, bq);
+    } else {
+        assert(fq =~= e);
+        assert(bq =~= e);
+    }
+}
+
+/// `BorrowState::remaining` of an owning state (`IntoIter::as_iter`, and the
+/// one-pair state of `ExtractIf`'s `Debug`): front pair at rank `a`, back pair
+/// at rank `b >= a`. The edges stand at positions `a` and `b + 1`, so the
+/// exact count `b - a + 1` is `epos - fpos`, and both nodes meet `[a, b + 1)`.
+pub proof fn bor_from_owned(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat)
+    requires valid(t, h, true), npath(t, h, qf), i < at(t, qf).count, npath(t, h, qb), j < at(t, qb).count,
+        prank(t, h, qf, i) <= prank(t, h, qb, j),
+    ensures ({
+        let bj: nat = if qb.len() == h { j + 1 } else { j };
+        let a = prank(t, h, qf, i);
+        let b = prank(t, h, qb, j);
+        &&& edge_ok(t, h, qf, i) && edge_ok(t, h, qb, bj)
+        &&& fpos(t, h, qf, i) == a && epos(t, h, qb, bj) == b + 1 && b + 1 <= pairs(t, h)
+        &&& meets(t, h, qf, a, b + 1) && meets(t, h, qb, a, b + 1)
+    }),
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, qf);
+    node_span(t, h, qb);
+    prank_in(t, h, qf, i);
+    prank_in(t, h, qb, j);
+    whole_in(t, h, qb);
+}
+
+/// A take of a range (`Range`, `RangeMut`; not exact): every node of the
+/// borrowed map is live, and an edge gives either `None` or a pair and a new
+/// edge.
+pub proof fn bor_any_step(t: Tree, h: nat, q: Seq<nat>, i: nat, back: bool)
+    requires valid(t, h, true), edge_ok(t, h, q, i),
+    ensures match btake(t, h, q, i, false, back) {
+        None => true,
+        Some(((cq, ci), (nq, ni))) => npath(t, h, cq) && ci < at(t, cq).count && edge_ok(t, h, nq, ni),
+    },
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, q);
+    if q.len() < h {
+        let k: nat = if back { i } else { i + 1 };
+        push_step(t, h, q, k);
+        bedge_ok(t, h, q.push(k), back);
+    } else if (back && i > 0) || (!back && i < at(t, q).count) {
+    } else {
+        climb_ok(t, h, q, back);
+        match climb(t, q, back) {
+            None => {},
+            Some((p, k)) => {
+                node_span(t, h, p);
+                let kk: nat = if back { k } else { k + 1 };
+                push_step(t, h, p, kk);
+                bedge_ok(t, h, p.push(kk), back);
+            },
+        }
+    }
+}
+
+/// `BorrowState::interval` of a range state (pairs from `range_state`):
+/// internal pairs become the adjacent leaf edges, leaf back pairs the edge
+/// after them; all are edges of the tree.
+pub proof fn bor_interval(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat)
+    requires valid(t, h, true), npath(t, h, qf), i < at(t, qf).count, npath(t, h, qb), j < at(t, qb).count,
+    ensures
+        if qf.len() < h { edge_ok(t, h, bedge(t, h, qf.push(i), true).0, bedge(t, h, qf.push(i), true).1) }
+        else { edge_ok(t, h, qf, i) },
+        if qb.len() < h { edge_ok(t, h, bedge(t, h, qb.push(j + 1), false).0, bedge(t, h, qb.push(j + 1), false).1) }
+        else { edge_ok(t, h, qb, j + 1) },
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, qf);
+    node_span(t, h, qb);
+    if qf.len() < h { push_step(t, h, qf, i); bedge_ok(t, h, qf.push(i), true); }
+    if qb.len() < h { push_step(t, h, qb, j + 1); bedge_ok(t, h, qb.push(j + 1), false); }
+}
+
+/// `IntoIter::drop_next` without destructors: the skip of `drop_skip` keeps
+/// the front a pair of the same leaf, at rank `a + skip <= b`.
+pub proof fn own_skip(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat, skip: nat)
+    requires valid(t, h, true), npath(t, h, qf), qf.len() == h, i < at(t, qf).count,
+        npath(t, h, qb), j < at(t, qb).count, prank(t, h, qf, i) <= prank(t, h, qb, j),
+        skip == if at(t, qf).count - i - 1 <= prank(t, h, qb, j) - prank(t, h, qf, i) {
+            at(t, qf).count - i - 1 } else { prank(t, h, qb, j) - prank(t, h, qf, i) },
+    ensures at(t, qf).count <= 11, i + skip < at(t, qf).count,
+        prank(t, h, qf, i + skip) == prank(t, h, qf, i) + skip,
+        prank(t, h, qf, i + skip) <= prank(t, h, qb, j),
+{
+    valid_is_loose(t, h, true);
+    node_span(t, h, qf);
+}
+
+/// The last pair of an owning iterator: every node the final parent walk
+/// retires is a prefix of the pair's path and contains its rank.
+pub proof fn own_last(t: Tree, h: nat, q: Seq<nat>, i: nat)
+    requires valid(t, h, true), npath(t, h, q), i < at(t, q).count,
+    ensures forall|n: int| 0 <= n <= q.len() ==> meets(t, h, #[trigger] q.subrange(0, n),
+        prank(t, h, q, i), prank(t, h, q, i) + 1),
+{
+    valid_is_loose(t, h, true);
+    assert forall|n: int| 0 <= n <= q.len() implies meets(t, h, #[trigger] q.subrange(0, n),
+        prank(t, h, q, i), prank(t, h, q, i) + 1) by {
+        contains(t, h, q, i, n as nat);
+    }
+}
+
+/// A product edge `(node, index, height)` names the path of its node; with
+/// distinct addresses (`inj`) the path is unique.
+pub open spec fn enames(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, q: Seq<nat>) -> bool {
+    edge_ok(t, h, q, c.idx) && ids(q) == c.id && c.ht + q.len() == h
+}
+
+pub proof fn enames_unique(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, c: Cur, a: Seq<nat>, b: Seq<nat>)
+    requires inj(t, h, ids), enames(t, h, ids, c, a), enames(t, h, ids, c, b),
+    ensures a == b,
+{
+}
+
+/// The exact borrowed state: edges at positions `f` and `e`, `rem == e - f`,
+/// inside the live ranks `[lo, hi)`, and (while `rem > 0`) both edge nodes
+/// meeting `[lo, hi)`.
+pub open spec fn bor_inv(t: Tree, h: nat, fq: Seq<nat>, fi: nat, bq: Seq<nat>, bi: nat, rem: nat, lo: nat, hi: nat) -> bool {
+    valid(t, h, true) && hi <= pairs(t, h)
+        && (rem > 0 ==> edge_ok(t, h, fq, fi) && edge_ok(t, h, bq, bi)
+            && lo <= fpos(t, h, fq, fi) && epos(t, h, bq, bi) <= hi
+            && fpos(t, h, fq, fi) + rem == epos(t, h, bq, bi)
+            && meets(t, h, fq, lo, hi) && meets(t, h, bq, lo, hi))
+}
+
+/// One exact take keeps the invariant with `rem - 1` (the taken pair meets
+/// `[lo, hi)`; see `bor_step` for the nodes read).
+pub proof fn bor_inv_step(t: Tree, h: nat, fq: Seq<nat>, fi: nat, bq: Seq<nat>, bi: nat, rem: nat, lo: nat, hi: nat, back: bool)
+    requires bor_inv(t, h, fq, fi, bq, bi, rem, lo, hi), rem > 0,
+    ensures ({
+        let (q, i) = if back { (bq, bi) } else { (fq, fi) };
+        match btake(t, h, q, i, rem == 1, back) {
+            None => false,
+            Some(((cq, ci), (nq, ni))) => npath(t, h, cq) && ci < at(t, cq).count
+                && prank(t, h, cq, ci) >= lo && prank(t, h, cq, ci) < hi
+                && if back { bor_inv(t, h, fq, fi, nq, ni, (rem - 1) as nat, lo, hi) }
+                   else { bor_inv(t, h, nq, ni, bq, bi, (rem - 1) as nat, lo, hi) },
+        }
+    }),
+{
+    let f = fpos(t, h, fq, fi);
+    let e = epos(t, h, bq, bi);
+    if back { bor_step(t, h, bq, bi, true, f, e, lo, hi); } else { bor_step(t, h, fq, fi, false, f, e, lo, hi); }
+}
+
+/// The owning state (`IntoIter`, `PlanningStream`): front pair at rank `a`,
+/// back pair at rank `b`, `rem == b - a + 1`.
+pub open spec fn own_inv(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat, rem: nat) -> bool {
+    valid(t, h, true)
+        && (rem > 0 ==> npath(t, h, qf) && i < at(t, qf).count && npath(t, h, qb) && j < at(t, qb).count
+            && prank(t, h, qf, i) + rem == prank(t, h, qb, j) + 1)
+}
+
+/// `advance_owned` keeps the owning invariant with `rem - 1`.
+pub proof fn own_inv_step(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat, rem: nat, back: bool)
+    requires own_inv(t, h, qf, i, qb, j, rem), rem > 1,
+    ensures if back {
+            match m_prev(t, h, qb, j) { Some((q2, j2)) => own_inv(t, h, qf, i, q2, j2, (rem - 1) as nat), None => false }
+        } else {
+            match m_next(t, h, qf, i) { Some((q2, i2)) => own_inv(t, h, q2, i2, qb, j, (rem - 1) as nat), None => false }
+        },
+{
+    if back { own_back(t, h, qf, i, qb, j); } else { own_front(t, h, qf, i, qb, j); }
+}
+
+
+/// `BorrowState::empty` (and an exhausted state): with `rem == 0` the
+/// invariant holds for any edges, so the dangling edges are never followed.
+/// `BorrowState::clone` copies the three words and keeps it as is.
+pub proof fn bor_empty(t: Tree, h: nat, fq: Seq<nat>, fi: nat, bq: Seq<nat>, bi: nat, lo: nat, hi: nat)
+    requires valid(t, h, true), hi <= pairs(t, h),
+    ensures bor_inv(t, h, fq, fi, bq, bi, 0, lo, hi),
+{
 }
 
 }

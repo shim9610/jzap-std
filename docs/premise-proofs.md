@@ -17816,3 +17816,50 @@ because the receipt pins are unchanged, which the checker verifies).**
 The computed count is unchanged from the section above: if the certificate
 counts this checkpoint, `premise-stated-not-proved` would go 341 → 331 and
 `local-induction@projection` 63 → 73. `src/` is unchanged against `a57a2f2`.
+
+### Coordinator verification of the B-tree range and view rows (merge `6ea388d`)
+
+The coordinator merged the B-tree checkpoint `6fe2172` as `6ea388d` and
+reran the checks itself on the merged tree, one at a time, without reusing
+the session's receipts. `src/` is unchanged (the merge diff has no `src`
+change), so rule F was not rerun.
+
+Before the merge the coordinator refused the first form of the view rows
+(`5c66208`): the claim "the only `NodeView` builders are `root_view` and
+`child`, with no field writes" was pinned only by a unit test, which is not
+the approved writer-scanner form. The session then moved the claim into the
+scanner inventory enforced inside `btree_rowcheck.run()` (`6fe2172`).
+
+| Check | Result |
+|---|---|
+| `btree_local.py --kani --verus --controls` | exit 0; receipt `status: pass`, `complete: true` |
+| `btree_local.py --samples` | exit 0 |
+| `verify_btree.py` (default options) | first attempt cut off by the 2-hour job limit right after it started (not counted); rerun exit 0, six Verus groups PASS (original Rust), `complete= False` because `--kani` and `--mutations` were not passed. Partial run. |
+| `btree_rowcheck.py --controls` | exit 0; 24 contracts, 92 rows would move; 21 of 21 controls detected, including `view-builder-closure-not-run`, `new-node-view-builder` and `node-view-field-write` on both view contracts |
+| `test_verify.py` | 163 tests OK |
+| `check_unsafe_inventory.py` | exit 0 |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261218-151133`) |
+| Recount (`count.py bt8`) | `premise-stated-not-proved` 331; `local-induction@projection` 73; `model-projection@sampled-kani` 19; `unproved` 0 |
+
+Counted: `premise-stated-not-proved` 341 → 331, all under
+`local-induction@projection`:
+
+| Contract | Rows |
+|---|---|
+| `btree_borrow_interval_caller` | 6 |
+| `btree_view_index` | 2 |
+| `btree_view_child_caller` | 2 |
+
+The row checker reports 129 B-tree rows still stated; `iter.rs:973` stays
+held; `btree_auto_trait_owner` (14), `btree_cursor_state` (2) and
+`btree_into_iter_handoff` (2) stay stated.
+
+Limits of the 10 moved rows: they rest on the reviewed projection under the
+temporary non-blocking exception (owner, 2026-12-09), with `K = V = ()` and
+free height; the view rows also rest on the scanner closure of the
+`NodeView` builders and field writes, which is a source scan and not a
+solver proof; the campaign is not run.
+
+Not run on this merged tree: `verify_btree.py --kani --mutations`, the full
+`source_certificate.py`, Miri, Loom, the link profiles, and any coordinator
+probe.

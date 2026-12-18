@@ -17427,3 +17427,94 @@ The owner approved a second, small feasibility trial instead.
   changes none of its scripts, models or pins.
 - **Stop and report** at half a working day, or on any need outside the
   limits.
+
+### Flux trial 2: the B-tree slice view (2026-12-18)
+
+Applies "Owner decision: a small Flux trial on the B-tree slice view
+(2026-12-18)" (`a672be0`). It is a trial only:
+- no row moved, and `premise_status.py` and the certificate are unchanged;
+- `git diff a672be0 -- src` is empty;
+- no B-tree script, model or pin was touched.
+
+The annotations are on a copy of `HEAD` under the ignored `target/flux/`,
+committed as `tools/flux-trial/btree-view.patch`. The run is
+`tools/flux-trial/run-btree-view.sh`. It uses the Flux installed by
+`tools/flux-trial/run.sh`: commit `94a2273`, `nightly-2026-11-23`,
+liquid-fixpoint `0.9.6.3.9`, Z3 `4.15.3`. Flux checks spatial properties
+only.
+
+Enabling Flux in the copy needed the same three settings as the first trial:
+- the `[package.metadata.flux]` table;
+- `#[cfg(flux)] extern crate flux_core;` with the `.rmeta` passed by
+  `RUSTFLAGS`;
+- `-Finclude` limited to `src/collections/btree_map/view/bplus/fixed.rs`.
+
+**(1) Stated view rows.** `btree_bindings.check()` (no solver; run here)
+gives 225 B-tree rows. Six are in the view. All six are in
+`src/collections/btree_map/view.rs`, all on `premise-stated-not-proved`
+contracts:
+
+| Line | Function | Contract | Premise |
+| --- | --- | --- | --- |
+| 22 | `unsafe impl Send for NodeView` | `btree_layout_slot` | thread safety of the node pointer |
+| 24 | `unsafe impl Sync for NodeView` | `btree_layout_slot` | the same |
+| 31 | `keys` | `btree_view_index` | `slice::from_raw_parts` over the node's key array: the node pointer valid, its count of initialized keys |
+| 35 | `values` | `btree_view_index` | the same for values |
+| 46 | `child` | `btree_view_child_caller` | `node::len` through the node pointer |
+| 52 | `child` | `btree_view_child_caller` | `node::child(self.node, index)`: the index below the node's count, the pointer valid |
+
+`NodeView` is the view over the pointer-based node tree, which is outside
+this trial's scope. `view/bplus/fixed.rs` and the other `view/bplus` files
+have no certificate rows. Their unchecked accesses are covered by the
+directly verified Verus type invariant (`shape`) and by the
+`fixed-bplus-kani` and `fixed-bplus-miri` checks of `source_certificate.py`,
+not by bound rows.
+
+**(2) Spatial only?** No, for all six:
+- Lines 22 and 24 are thread-safety (auto-trait) premises.
+- Lines 31, 35, 46 and 52 need the validity of the node pointer and the
+  count of initialized slots behind it, a value behind a pointer.
+
+None of the six could move under `solver-refinement@flux` even if verified.
+
+**(3) and (4): the Flux trial on `fixed.rs`.** No row is involved, so the
+results describe functions.
+
+| Function | Flux contract written | Result |
+| --- | --- | --- |
+| `floor_slot` | `requires N > 0`; returns `usize{v: v < N}` | verified, loop included; for every `K`, no trusted, assume or extern spec of our own |
+| `leaf_slot` | returns `Option<usize{v: v < N}>` | verified, the same |
+| `leaf_rank` | returns `Option<usize{v: v < N}>` | verified, the same |
+| `FixedTree` (refined by `nl`, `nb`, the two pool lengths) | invariant `N > 0`; field `branches: &[([K; N], [usize{c: c < nl + nb}; N])][nb]`, so every stored child index is below the record count; `root: Option<usize{r: r < nl + nb}>` | accepted by Flux as a refined struct |
+| `FixedTree::find` (the lookup) | none of its own (only the struct invariant) | 3 errors. The `floor_slot` precondition and `children.get_unchecked(slot)` now pass. The branch reads at lines 351 and 382 and the leaf read at line 401 fail: they need "height 0 means a leaf, otherwise a branch", the recursive height measure that the Verus `shape` invariant states. The element bound `c < nl + nb` does not give it. |
+| `FixedTree::assemble` | none | 4 errors at the two `Ok(Self { .. })` literals: the element invariant cannot be established. The runtime validation in `summarize` checks each child index against the records before it, but Flux cannot refine an already-borrowed slice's element type from a check done after the borrow. |
+| `summarize` | none | 4 errors on `get_unchecked` at lines 623, 666, 679 and 693. They depend on `slots.len()` and the loop counters, and no contract was written for it in the trial. |
+
+The element invariant "every stored child index is inside the slice it
+indexes" is expressible in Flux as written above. As stated, it is the bound
+`c < nl + nb` over all records, which is weaker than Verus `shaped` (each
+child below its own parent, one level lower). It is used by `find` but not
+established by `assemble`. The position-dependent form (`c < nl + j` for the
+branch at `j`) was not expressed: a field refinement cannot name the element's
+own index.
+
+Three deliberate defects were each refused by Flux, one per verified
+function:
+- `floor_slot` returning `N`;
+- `leaf_slot` returning `Some(N)`;
+- `leaf_rank` returning `Some(N)`.
+
+Nothing is marked `trusted` in this trial. No contract was weakened to make a
+function pass; the failing functions are reported failing.
+
+**Run.** Each run took about 2 to 16 s; the first, with its compile, took
+15.6 s. The final reproduction by `run-btree-view.sh` from a fresh copy
+reported the same 11 errors (4 `assemble`, 3 `find`, 4 `summarize`) in 2.7 s.
+The trial took about 1 hour, within the half-day limit.
+
+**Assessment.**
+- None of the stated view rows is a spatial-only row in scope.
+- For `fixed.rs`, Flux proves the slot-search bounds for every `K`.
+- The lookup's pool reads need the recursive height/shape invariant and a
+  refinement established by runtime validation of a borrowed slice; neither
+  was reached in this trial. Verus already proves that invariant directly.

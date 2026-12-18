@@ -17209,3 +17209,39 @@ the commit after `cee27e4`. Product `src/` is unchanged against `252948f`. Toolc
 The local and samples steps ran in one chain; a container restart after the
 local step stopped the samples step, which was then rerun from the start
 with the same sources. No row moves until the coordinator reruns these checks.
+
+### Owner decision: a feasibility trial of Flux (2026-12-18)
+
+The owner approved a trial of the Flux refinement type checker
+(`flux-rs/flux`, with its upstreamed raw-pointer model) on this crate. It is a
+feasibility trial only.
+
+- **Scope.** `Capacity` and the `Vec` growth path
+  (`src/vec/` capacity, layout and growth code). Nothing else.
+- **Questions to answer.** (1) Does `cargo flux` build and run on this crate
+  with a pinned Flux commit and its pinned nightly? (2) Can the existing
+  contracts of these functions (capacity, length, layout and offset bounds)
+  be written as Flux refinements, for every `T`? (3) How many functions in
+  scope verify, how many must be marked `trusted`, and why for each?
+- **Limits.**
+  - No row moves. `premise_status.py` and the certificate are unchanged.
+    Flux is not a recognised basis; whether it becomes one is a later owner
+    decision made from the trial report.
+  - No product behaviour changes. Annotations are allowed only as attributes
+    that vanish from the product build (`cfg_attr` on a verification-only
+    cfg). If any `src/` line changes, the machine-code identity check must
+    pass. No new product dependency, and the normal Cargo build must not
+    need nightly or Flux.
+  - Every `trusted`, `assume` or ignored item is listed with its reason. A
+    weakened contract or a narrowed scope that makes a function pass is
+    reported as such, not as a success.
+  - Flux proves spatial properties only (bounds, alignment, size). The
+    report must not present a result as covering initialization, aliasing or
+    lifetime.
+  - Tool, toolchain and solver versions, commands and run times are recorded.
+    Tool crashes and timeouts are reported as such.
+  - The Flux checkout and build stay outside Git (ignored `target/`), with
+    the pinned commit and install steps recorded in the report.
+- **Stop and report** if the tool cannot be installed or built here, if it
+  needs a change outside the limits above, or if the trial exceeds one working
+  day of effort.

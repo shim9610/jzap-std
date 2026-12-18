@@ -17283,3 +17283,38 @@ fixes the conditions below; they narrow the approval and do not widen it.
   stay. Any wider scope is reported to the coordinator first.
 - **Counting.** Nothing counts until the coordinator reruns Flux, the
   controls, the identity check and the quick profile on the merged tree.
+
+### Owner decision: a small Flux trial on the B-tree slice view (2026-12-18)
+
+The session reported that no row of the first Flux scope (`Capacity`, Vec
+growth arithmetic) can move under the row rule of
+`solver-refinement@flux`: the proofs rest on a function Flux could not prove
+(`array_ceiling`), on caller promises outside the include set, on facts Flux
+does not have, or on a Vec invariant that was not refined. The first scope is
+closed with zero rows; nothing was implemented.
+
+The owner approved a second, small feasibility trial instead.
+
+- **Scope.** The caller-owned slice view of the B-tree:
+  `src/collections/btree_map/view/bplus/fixed.rs` first (its unchecked slice
+  accesses), then `src/collections/btree_map/view.rs` and the other
+  `view/bplus` files only as far as they are needed to state its contracts.
+  The pointer-based node tree is out of scope.
+- **Questions.** (1) Which certificate rows of the view are still
+  `premise-stated-not-proved`, by file, line and contract? (2) For each, is
+  its premise spatial only? (3) For how many does Flux check the enclosing
+  function with its own contract, for every `K`/`V`, without `trusted`,
+  `assume` or a new extern spec, including the element invariant "every
+  stored child index is inside the slice it indexes"? (4) Which fail, and
+  why?
+- **Limits.** As in the first trial: no row moves, `premise_status.py` and
+  the certificate are unchanged, `git diff -- src` stays empty (annotations
+  on a copy under ignored `target/`, committed as a patch with the run
+  script), every `trusted` item listed with its reason, a weakened contract
+  reported as such, one deliberate-defect control per verified function,
+  versions and run times recorded. Repo checks run with
+  `RUSTUP_TOOLCHAIN=1.95.0`.
+- **Coordination.** The B-tree session owns these files' rows. This trial
+  changes none of its scripts, models or pins.
+- **Stop and report** at half a working day, or on any need outside the
+  limits.

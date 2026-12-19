@@ -17941,4 +17941,20 @@ entries; without the file the control raised instead of being refused).
   after any splits, and the model has no theorem for that cursor yet (only the
   leaf step, `place_returns_the_pair`).
 
-RECEIPTS_PLACEHOLDER
+**Receipts (chain 21, tree `cf6a534`, not counted).**
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 265 verified, 0 errors; 9/9 local Kani harnesses pass; 65/65 solver controls detected (10 Kani, 55 Verus); 28/28 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; 99 rows would move (80 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 122 stay; 21/21 controls detected |
+| `btree_rowcheck.run()` | certificate rows 99 = checker rows 99; 30 tokens |
+| `test_verify.py` (in the chain) | 163 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261219-213245`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+Against the previous checkpoint (92 rows), the seven rows above are added. If
+the certificate counts this checkpoint, `premise-stated-not-proved` would go
+331 → 324 and `local-induction@projection` 73 → 80 (computed from the checker
+and the certificate's own disposition, not from a full
+`source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

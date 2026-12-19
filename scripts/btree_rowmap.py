@@ -87,6 +87,8 @@ INTERVAL = 'range_start, bounds_ok, ends_ok, linked_inj, interval_words, bor_int
 INTERVAL_LABEL = ('range model: each endpoint of range_state names a pair of the valid tree (index below a count '
                   'of at most 11); interval reads the child next to an internal pair, which exists')
 VIEW = 'root_view_ok, view_count_ok, view_child_ok'
+SEARCH_LABEL = ('search model: each node the search, a bound or a parent walk reads is a node of the valid tree on a '
+                'path (count <= 11, edge index <= count); a parent link is the edge one level up (linked)')
 VIEW_LABEL = ('view model: root_view and NodeView::child are the only builders of a NodeView; each names a node of '
               'the borrowed valid tree at the height left below it; the map height word is bounded by the '
               'map-word closure')
@@ -225,6 +227,23 @@ MAP = {
     'btree_view_child_caller': row('candidate', [], VIEW, caller='btree_view_child_caller',
                                    callers=['root_view', 'NodeView::child'], map_words=True, view_builders=True,
                                    labels=[VIEW_LABEL]),
+    # Search model (part I, group A): the search loop, the found and vacant cursors, the parent walks of
+    # lower/upper/ordered and count_subtree. Each enclosing body is a pinned projection.
+    'btree_search_node_caller': row('candidate', [], 'scan_props, search_paths_ok, search_level_ok',
+                                    caller='btree_search_node_caller', callers=['search'], map_words=True,
+                                    labels=[SEARCH_LABEL]),
+    'btree_replace_key_caller': row('candidate', [], 'search_paths_ok, search_found_ok',
+                                    caller='btree_replace_key_caller', callers=['try_replace_key'],
+                                    map_words=True, labels=[SEARCH_LABEL]),
+    'btree_bound_caller': row('candidate', [], 'search_found_ok, bounds_ok, next_ok, prev_ok, parent_up, '
+                              'npath_prefix, linked_inj', caller='btree_bound_caller', callers=['lower', 'upper'],
+                              map_words=True, labels=[SEARCH_LABEL]),
+    'btree_ordered_caller': row('candidate', [], 'range_start, bounds_ok, ends_ok, parent_up, npath_prefix, '
+                                'linked_inj', caller='btree_ordered_caller', callers=['range_state', 'ordered'],
+                                map_words=True, labels=[SEARCH_LABEL]),
+    'btree_count_caller': row('candidate', [], 'count_ok, split_off_words, split_off_valid',
+                              caller='btree_count_caller', callers=['try_split_off', 'count_subtree'],
+                              map_words=True, labels=[SEARCH_LABEL]),
 }
 MODEL_FILE = ROOT / 'tools/direct-verus/btree-tree-model.rs'
 

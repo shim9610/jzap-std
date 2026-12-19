@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: 'cdbd73d13645a96a5fd9f77b0aaef1235c0eec3d42b14b9fe54d8a4721fd9858',
+    MODEL: '26b7c0610d4f076ad58c8106302955ae22504f26325ab7d0bcf6a357111850e5',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -262,7 +262,9 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('btree_map.rs', '', 'pub const fn new_in('),
              # Range and view model (part H): every function that builds a NodeView, and its reads.
              ('btree_map.rs', '', 'pub fn root_view('), ('view.rs', VIEW, 'pub fn keys('),
-             ('view.rs', VIEW, 'pub fn values('), ('view.rs', '', 'pub fn child(')]
+             ('view.rs', VIEW, 'pub fn values('), ('view.rs', '', 'pub fn child('),
+             # Search model (part I): the physical order of two range endpoints.
+             ('operations.rs', '', 'fn ordered<')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -285,14 +287,16 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             # Literal model (part G): the cursor literals.
             'cur_words', 'state_empty_ok', 'state_copy_ok', 'peek_ok', 'forgotten_map_words',
             # Range and view model (part H).
-            'interval_words', 'root_view_ok', 'view_count_ok', 'view_child_ok']
+            'interval_words', 'root_view_ok', 'view_count_ok', 'view_child_ok',
+            # Search model (part I).
+            'npath_prefix', 'search_level_ok', 'search_found_ok', 'parent_up', 'count_ok', 'first_names']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 258
+MINIMUM_VERIFIED = 265
 
 
 def strip(text):
@@ -432,7 +436,7 @@ def text_controls(root=ROOT):
             for part in (FACTS, HARNESSES, MODEL, PROOFS):
                 (work / part).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(Path(root) / part, work / part)
-            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs', 'iter.rs'):
+            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs', 'iter.rs', 'view.rs'):
                 shutil.copyfile(Path(root) / 'src/collections/btree_map' / file, work / 'src/collections/btree_map' / file)
             shutil.copyfile(Path(root) / 'src/collections/btree_map.rs', work / 'src/collections/btree_map.rs')
             pins, statements = change(work)
@@ -596,6 +600,12 @@ def text_controls(root=ROOT):
              '            height: self.height.get() + 1,\n            marker: PhantomData,\n        })')
         return PINS, STATEMENTS
     refused('projected-root-view-body-changed', root_view_changed)
+
+    def ordered_changed(work):
+        edit(work / 'src/collections/btree_map/operations.rs', '                an = p;\n                ai = add(i, i);',
+             '                an = p;\n                ai = add(i, add(i, 1));')
+        return PINS, STATEMENTS
+    refused('projected-ordered-body-changed', ordered_changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -808,6 +818,21 @@ VERUS_CONTROLS = [
      "        view_at(t, h, ids, ids(q.push(index)), ht, q.push(index)),"),
     ('view-count-below-eleven', MODEL, "    ensures at(t, q).count <= 11,\n{\n    valid_is_loose(t, h, true);\n    at_loose(t, h, q);\n}\n\n/// `NodeView::child`",
      "    ensures at(t, q).count <= 10,\n{\n    valid_is_loose(t, h, true);\n    at_loose(t, h, q);\n}\n\n/// `NodeView::child`"),
+    ('search-level-count-below-eleven', MODEL,
+     "        npath(t, h, q) && q.len() == k && k <= h && at(t, q).count <= 11\n",
+     "        npath(t, h, q) && q.len() == k && k <= h && at(t, q).count <= 10\n"),
+    ('search-found-index-past-the-pair', MODEL,
+     "            names(t, h, ids, Cur { id: ids(q), idx: p[p.len() - 1], ht: (h - q.len()) as nat }, q)",
+     "            names(t, h, ids, Cur { id: ids(q), idx: p[p.len() - 1] + 1, ht: (h - q.len()) as nat }, q)"),
+    ('parent-index-below-the-count', MODEL,
+     "                && q[q.len() - 1] <= at(t, p).count && at(t, p).count <= 11",
+     "                && q[q.len() - 1] < at(t, p).count && at(t, p).count <= 11"),
+    ('count-prefix-below-the-tree', MODEL,
+     "        at(t, q).count + kpairs(at(t, q).kids, (h - q.len() - 1) as nat, j) <= pairs(t, h),",
+     "        at(t, q).count + kpairs(at(t, q).kids, (h - q.len() - 1) as nat, j) < pairs(t, h),"),
+    ('first-names-above-the-leaf', MODEL,
+     "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 0 }, d) && at(t, d).count <= 11,",
+     "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 1 }, d) && at(t, d).count <= 11,"),
     ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
     ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
      "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),

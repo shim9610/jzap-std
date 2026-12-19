@@ -5012,3 +5012,170 @@ pub proof fn view_child_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, id: i
 
 }
 }
+
+pub mod search_model {
+use vstd::prelude::*;
+use super::*;
+use super::iter_model::*;
+verus! {
+
+// Part I: the search and parent-walk positions (issue #16 unit 3, group A).
+// The node the product reads at each step is named by a path of the model
+// tree; its address is `ids` of that path (the reviewed child-link projection
+// of parts E to H), and a parent link is `par` of an address (`linked`).
+
+/// The path of indices `BTreeMap::search` follows: one index per visited
+/// node, the last one the pair (found) or the leaf edge (vacant).
+pub open spec fn spath(t: Tree, h: nat, reply: spec_fn(nat, nat) -> Reply) -> Seq<nat> {
+    match m_search(t, h, reply) { Searched::Pair(p) => p, Searched::Edge(p) => p }
+}
+
+pub proof fn npath_prefix(t: Tree, h: nat, q: Seq<nat>, k: nat)
+    requires npath(t, h, q), k <= q.len(),
+    ensures npath(t, h, q.subrange(0, k as int)),
+    decreases q.len() - k,
+{
+    if k < q.len() {
+        prefix_step(t, h, q);
+        let p = q.subrange(0, q.len() - 1);
+        npath_prefix(t, h, p, k);
+        assert(p.subrange(0, k as int) =~= q.subrange(0, k as int));
+    } else {
+        assert(q.subrange(0, k as int) =~= q);
+    }
+}
+
+/// The `k`-th node `search` visits is on a path of the tree with at most 11
+/// pairs, `k` levels below the root; when the search goes on below it, the
+/// edge it takes exists.
+pub proof fn search_level_ok(t: Tree, h: nat, reply: spec_fn(nat, nat) -> Reply, k: nat)
+    requires valid(t, h, true), k < spath(t, h, reply).len(),
+    ensures ({
+        let s = spath(t, h, reply);
+        let q = s.subrange(0, k as int);
+        npath(t, h, q) && q.len() == k && k <= h && at(t, q).count <= 11
+            && (k + 1 < s.len() ==> npath(t, h, s.subrange(0, k + 1 as int)) && s[k as int] <= at(t, q).count)
+    }),
+{
+    valid_is_loose(t, h, true);
+    search_paths_ok(t, h, true, reply);
+    let s = spath(t, h, reply);
+    let n = (s.len() - 1) as nat;
+    match m_search(t, h, reply) {
+        Searched::Pair(p) => { pair_node(t, h, p); },
+        Searched::Edge(p) => { edge_node(t, h, p); assert(s.subrange(0, h as int).len() == n); },
+    }
+    assert(npath(t, h, s.subrange(0, n as int)));
+    npath_prefix(t, h, s.subrange(0, n as int), k);
+    assert(s.subrange(0, n as int).subrange(0, k as int) =~= s.subrange(0, k as int));
+    let q = s.subrange(0, k as int);
+    at_loose(t, h, q);
+    if k + 1 < s.len() {
+        npath_prefix(t, h, s.subrange(0, n as int), k + 1);
+        assert(s.subrange(0, n as int).subrange(0, k + 1 as int) =~= s.subrange(0, k + 1 as int));
+        assert(s.subrange(0, k + 1 as int) =~= q.push(s[k as int]));
+        push_step(t, h, q, s[k as int]);
+    }
+}
+
+/// `Search::Found(c)`: the cursor names a pair of a node with at most 11
+/// pairs. `Search::Vacant(Some(c))`: a leaf edge of a node on a path.
+pub proof fn search_found_ok(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, reply: spec_fn(nat, nat) -> Reply)
+    requires valid(t, h, true),
+    ensures match m_search(t, h, reply) {
+        Searched::Pair(p) => ({
+            let q = p.subrange(0, p.len() - 1);
+            names(t, h, ids, Cur { id: ids(q), idx: p[p.len() - 1], ht: (h - q.len()) as nat }, q)
+                && at(t, q).count <= 11
+        }),
+        Searched::Edge(p) => ({
+            let q = p.subrange(0, h as int);
+            npath(t, h, q) && q.len() == h && p[h as int] <= at(t, q).count && at(t, q).count <= 11
+                && at(t, q).kids.len() == 0
+        }),
+    },
+{
+    valid_is_loose(t, h, true);
+    search_paths_ok(t, h, true, reply);
+    match m_search(t, h, reply) {
+        Searched::Pair(p) => {
+            pair_node(t, h, p);
+            at_loose(t, h, p.subrange(0, p.len() - 1));
+        },
+        Searched::Edge(p) => {
+            edge_node(t, h, p);
+            at_loose(t, h, p.subrange(0, h as int));
+        },
+    }
+}
+
+/// `node::parent` of a node on a path: none at the root, else the node one
+/// edge up and the edge index, which is at most that node's count (<= 11).
+pub proof fn parent_up(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, par: spec_fn(int) -> Option<(int, nat)>,
+    q: Seq<nat>)
+    requires valid(t, h, true), linked(t, h, ids, par), npath(t, h, q),
+    ensures q.len() <= h, at(t, q).count <= 11,
+        q.len() == 0 ==> par(ids(q)) is None,
+        q.len() > 0 ==> ({
+            let p = q.subrange(0, q.len() - 1);
+            par(ids(q)) == Some((ids(p), q[q.len() - 1])) && npath(t, h, p)
+                && q[q.len() - 1] <= at(t, p).count && at(t, p).count <= 11
+        }),
+{
+    valid_is_loose(t, h, true);
+    at_loose(t, h, q);
+    if q.len() == 0 {
+        assert(q =~= Seq::<nat>::empty());
+    } else {
+        let p = q.subrange(0, q.len() - 1);
+        prefix_step(t, h, q);
+        at_loose(t, h, p);
+        assert(npath(t, h, q) && q.len() > 0);
+    }
+}
+
+/// `count_subtree` at a node on a path: at most 11 pairs; when internal, its
+/// edges `0..=count` exist and the count plus the pairs of any prefix of its
+/// children is at most the pairs of the whole tree.
+pub proof fn count_ok(t: Tree, h: nat, q: Seq<nat>, j: nat)
+    requires loose(t, h), npath(t, h, q), q.len() < h, j <= at(t, q).count + 1,
+    ensures at(t, q).count <= 11, at(t, q).kids.len() == at(t, q).count + 1,
+        j <= at(t, q).count ==> npath(t, h, q.push(j)),
+        at(t, q).count + kpairs(at(t, q).kids, (h - q.len() - 1) as nat, j) <= pairs(t, h),
+{
+    at_loose(t, h, q);
+    let n = at(t, q);
+    let g = (h - q.len()) as nat;
+    if j <= n.count {
+        push_step(t, h, q, j);
+    }
+    prefix_pairs(n.kids, (g - 1) as nat, j, (n.count + 1) as nat);
+    rank_model::whole_in(t, h, q);
+}
+
+proof fn prefix_pairs(s: Seq<Tree>, h: nat, a: nat, b: nat)
+    requires a <= b,
+    ensures kpairs(s, h, a) <= kpairs(s, h, b),
+    decreases b,
+{
+    if a < b {
+        prefix_pairs(s, h, a, (b - 1) as nat);
+    }
+}
+
+/// `first_key_value` / `last_key_value`: the cursor `Cursor::first` or
+/// `Cursor::last` returns from the root names a pair of the tree.
+pub proof fn first_names(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, last: bool)
+    requires valid(t, h, true),
+    ensures match m_first(t, h, last) {
+        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 0 }, d) && at(t, d).count <= 11,
+        None => true,
+    },
+{
+    valid_is_loose(t, h, true);
+    ends_ok(t, h, last);
+    at_loose(t, h, down(t, h, last));
+}
+
+}
+}

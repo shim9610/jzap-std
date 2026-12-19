@@ -246,6 +246,21 @@ BODIES={
   'f.debug_list().entries(Iter{state:self.0.state.clone(),marker:PhantomData,}.map(|(_,v)|v),).finish()',
  ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with('):
   'Self::take_state(&mutself.state,back,retire)',
+ # A-search found_slot: the found-slot reads and the occupied-entry accessors.
+ ('btree_map.rs', '', 'pub fn get<Q: ?Sized + Ord>('):
+  'matchself.search(key){Search::Found(c)=>{Some(unsafe{&*node::val(c.node,c.index())})}_=>None,}',
+ ('btree_map.rs', '', 'pub fn get_key_value<'):
+  'matchself.search(key){Search::Found(c)=>{Some(unsafe{(&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),)})}_=>None,}',
+ ('btree_map.rs', '', 'pub fn get_mut<Q'):
+  'matchself.search(key){Search::Found(c)=>{Some(unsafe{&mut*node::val(c.node,c.index())})}_=>None,}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn key(&self)'):
+  'unsafe{&*node::key(self.at.node,self.at.index())}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn get(&self)'):
+  'unsafe{&*node::val(self.at.node,self.at.index())}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn get_mut(&mut self)'):
+  'unsafe{&mut*node::val(self.at.node,self.at.index())}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn into_mut(self)'):
+  'unsafe{&mut*node::val(self.at.node,self.at.index())}',
  # Cursor literals (btree_cursor_literals): the empty map of new_in.
  ('btree_map.rs', '', 'pub const fn new_in('):
   'Self{root:None,height:Checked::new(0),len:Checked::new(0),policy,marker:PhantomData,}',

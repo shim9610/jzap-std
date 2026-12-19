@@ -3908,6 +3908,13 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-rangemut-fmt-body-changed',
                           'projected-valuesmut-fmt-body-changed',
                           'projected-take-with-body-changed',
+                          'projected-get-body-changed',
+                          'projected-get-key-value-body-changed',
+                          'projected-get-mut-body-changed',
+                          'projected-occupied-key-body-changed',
+                          'projected-occupied-get-body-changed',
+                          'projected-occupied-get-mut-body-changed',
+                          'projected-occupied-into-mut-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4150,7 +4157,10 @@ class BTreeRowCheckTests(unittest.TestCase):
         import owner_closure
         flagged = sorted(c for c, r in btree_rowmap.MAP.items() if r.get('iter_states'))
         self.assertEqual(flagged, ['btree_actual_drop_skip', 'btree_actual_leaf_edge',
-                                   'btree_borrow_interval_caller', 'btree_cursor_literals'])
+                                   'btree_borrow_interval_caller', 'btree_borrow_remaining_caller',
+                                   'btree_borrow_take_caller', 'btree_cursor_literals',
+                                   'btree_cursor_step_caller', 'btree_found_slot_caller',
+                                   'btree_state_take_caller'])
         out = ROOT / 'target/verification/test-iter-states'
         words = owner_closure.map_word_report(ROOT, out / 'map-words')
         report = owner_closure.iter_state_report(ROOT, out, words)

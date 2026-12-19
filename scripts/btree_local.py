@@ -282,7 +282,13 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for IterMut<'_, K, V> {", 'fn fmt('),
              ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for RangeMut<'_, K, V> {", 'fn fmt('),
              ('iter.rs', "impl<K, V: core::fmt::Debug> core::fmt::Debug for ValuesMut<'_, K, V> {", 'fn fmt('),
-             ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with(')]
+             ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with('),
+             # A-search found_slot (coordinator decision of 2026-12-19): the found-slot reads of the map and
+             # the accessors of an occupied entry.
+             ('btree_map.rs', '', 'pub fn get<Q: ?Sized + Ord>('), ('btree_map.rs', '', 'pub fn get_key_value<'),
+             ('btree_map.rs', '', 'pub fn get_mut<Q'), ('entry.rs', OCCUPIED, 'pub fn key(&self)'),
+             ('entry.rs', OCCUPIED, 'pub fn get(&self)'), ('entry.rs', OCCUPIED, 'pub fn get_mut(&mut self)'),
+             ('entry.rs', OCCUPIED, 'pub fn into_mut(self)')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -307,7 +313,9 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             # Range and view model (part H).
             'interval_words', 'root_view_ok', 'view_count_ok', 'view_child_ok',
             # Search model (part I).
-            'npath_prefix', 'search_level_ok', 'search_found_ok', 'parent_up', 'count_ok', 'first_names']
+            'npath_prefix', 'search_level_ok', 'search_found_ok', 'parent_up', 'count_ok', 'first_names',
+            # Part J: the cursor an insert returns (found_slot).
+            'ins_piece', 'insert_returns_the_pair']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
@@ -667,6 +675,22 @@ def text_controls(root=ROOT):
             edit_after(work / iter_rs, anchor, old, new)
             return PINS, STATEMENTS
         refused(name, changed)
+    found_slot = [
+        ('projected-get-body-changed', 'src/collections/btree_map.rs', 'pub fn get<Q: ?Sized + Ord>(',
+         'node::val(c.node, c.index())', 'node::val(c.node, add(c.index(), 1))'),
+        ('projected-get-key-value-body-changed', 'src/collections/btree_map.rs', 'pub fn get_key_value<',
+         'node::key(c.node, c.index())', 'node::key(c.node, add(c.index(), 1))'),
+        ('projected-get-mut-body-changed', 'src/collections/btree_map.rs', 'pub fn get_mut<Q',
+         'node::val(c.node, c.index())', 'node::val(c.node, add(c.index(), 1))'),
+    ] + [('projected-occupied-' + n.replace('_', '-') + '-body-changed', 'src/collections/btree_map/entry.rs', head,
+          'self.at.index()', 'add(self.at.index(), 1)')
+         for n, head in (('key', 'pub fn key(&self)'), ('get', 'pub fn get(&self)'),
+                         ('get_mut', 'pub fn get_mut(&mut self)'), ('into_mut', 'pub fn into_mut(self)'))]
+    for name, file, anchor, old, new in found_slot:
+        def changed(work, file=file, anchor=anchor, old=old, new=new):
+            edit_after(work / file, anchor, old, new)
+            return PINS, STATEMENTS
+        refused(name, changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')
@@ -894,6 +918,9 @@ VERUS_CONTROLS = [
     ('first-names-above-the-leaf', MODEL,
      "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 0 }, d) && at(t, d).count <= 11,",
      "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 1 }, d) && at(t, d).count <= 11,"),
+    ('insert-cursor-at-the-pair-count', MODEL,
+     "        npath(u, h2, q) && q.len() == h2 && at(u, q) == p && i < p.count",
+     "        npath(u, h2, q) && q.len() == h2 && at(u, q) == p && i + 1 < p.count"),
     ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
     ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
      "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),

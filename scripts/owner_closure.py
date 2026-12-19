@@ -2255,8 +2255,8 @@ def view_builder_report(root=ROOT, out=None, map_words=None):
 # - every literal of one of them in the B-tree module (including `Self { .. }` in its own impl)
 #   lies inside a pinned projected body; a struct of the same name defined in another file is a
 #   different type and is left out (FixedTree's own `Range` and `State`-like helpers);
-# - every write to, borrow of or pattern on a field named `state`, `front`, `back`, `remaining`
-#   or `at`, and every mutating method call on such a field, lies inside a pinned projected body,
+# - every write to, borrow of or pattern on a field named `state`, `front`, `back`, `remaining`,
+#   `at` or `map`, and every mutating method call on such a field, lies inside a pinned projected body,
 #   or is `self.f` in an impl whose own struct (defined once in the impl's file, not one of the
 #   listed structs) has the field `f`.
 # Not tracked: the tuple wrappers `Range(Iter)` / `RangeMut(IterMut)` and the key/value
@@ -2273,7 +2273,9 @@ ITER_STATE_STRUCTS = {
     'ExtractIf': ('src/collections/btree_map/operations.rs', ('map', 'state', 'predicate', 'marker')),
     'OccupiedEntry': ('src/collections/btree_map/entry.rs', ('map', 'at')),
 }
-ITER_STATE_FIELDS = ('state', 'front', 'back', 'remaining', 'at')
+# `map`: the exclusive map borrow of ExtractIf and OccupiedEntry; a change of the tree through it outside a
+# pinned body would leave the held cursors stale.
+ITER_STATE_FIELDS = ('state', 'front', 'back', 'remaining', 'at', 'map')
 ITER_STATE_READ_METHODS = BTREE_READ_METHODS | {'height', 'index', 'clone'}
 
 

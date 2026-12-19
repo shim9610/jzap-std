@@ -544,6 +544,9 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
         ('iterator-state-field-borrow', 'src/collections/btree_map/iter.rs', size_hint,
          size_hint.replace('        let n = self.state.remaining.get();\n',
                            '        let _front = &mut self.state.front;\n        let n = self.state.remaining.get();\n')),
+        ('occupied-entry-map-mutation', 'src/collections/btree_map/entry.rs',
+         '        core::mem::replace(self.get_mut(), value)\n',
+         '        let _ = self.map.pop_first();\n        core::mem::replace(self.get_mut(), value)\n'),
         ('qualified-literal-beside-a-namesake-struct', range_rs, None,
          '\nstruct Iter {\n    x: u8,\n}\nfn stray<K, V>(s: crate::collections::btree_map::iter::BorrowState<K, V>) {\n'
          '    let _ = crate::collections::btree_map::iter::Iter { state: s, marker: core::marker::PhantomData };\n}\n'),

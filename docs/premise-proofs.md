@@ -18024,4 +18024,20 @@ With the closure closed they still move.
 | `iterator-state-field-borrow` | a copy with `&mut self.state.front` in `Iter::size_hint` |
 | `qualified-literal-beside-a-namesake-struct` | a copy where `fixed/range.rs` defines its own `struct Iter` and builds a path-qualified B-tree `Iter` |
 
-RECEIPTS_PLACEHOLDER_22
+**Receipts (chain 22, tree `de0689c`, not counted).**
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 265 verified, 0 errors; 9/9 local Kani harnesses pass; 65/65 solver controls detected; 43/43 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; iterator-state closure closed; 99 rows would move (80 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 122 stay; 43/43 controls detected |
+| `btree_rowcheck.run()` | certificate rows 99 = checker rows 99; 30 tokens |
+| `test_verify.py` (in the chain) | 166 tests, 161 OK, 5 errors: the five `ReplayTests` that call `git ls-files` failed because the chain ran in a copy of the tree without `.git` (exit 128). Not a pass. |
+| `test_verify.py ReplayTests` (rerun in a git clone at `de0689c`) | 47 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`, git clone at `de0689c`) | PASS (replay `20261219-235226`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+The flagged contracts (c) keep their rows under the closure: the same 99 rows as chain 21. If the
+certificate counts this checkpoint, `premise-stated-not-proved` stays at 324 against the chain-21
+checkpoint (computed from the checker and the certificate's own disposition, not from a full
+`source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

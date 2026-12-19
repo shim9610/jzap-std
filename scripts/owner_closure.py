@@ -2243,3 +2243,140 @@ def view_builder_report(root=ROOT, out=None, map_words=None):
                   builders=sorted(builders), writes=writes, grants='nothing by itself')
     (out / 'view-builders.json').write_text(json.dumps(result, indent=2) + '\n')
     return result
+
+
+# ---------------------------------------------------------------------------
+# Iterator-state builder closure (coordinator decision of 2026-12-19, A-iterator (a)).
+# The iterator rows read cursors out of State, BorrowState, Iter, IterMut, IntoIter,
+# PlanningStream, ExtractIf and OccupiedEntry values and rely on each value satisfying the
+# model invariant of its builder (own_inv, bor_inv, state_ok, a found or inserted cursor). This
+# closure, from the same scanner inventory as the map-word and NodeView closures, requires:
+# - each struct is defined once in its file with exactly the listed fields;
+# - every literal of one of them in the B-tree module (including `Self { .. }` in its own impl)
+#   lies inside a pinned projected body; a struct of the same name defined in another file is a
+#   different type and is left out (FixedTree's own `Range` and `State`-like helpers);
+# - every write to, borrow of or pattern on a field named `state`, `front`, `back`, `remaining`
+#   or `at`, and every mutating method call on such a field, lies inside a pinned projected body,
+#   or is `self.f` in an impl whose own struct (defined once in the impl's file, not one of the
+#   listed structs) has the field `f`.
+# Not tracked: the tuple wrappers `Range(Iter)` / `RangeMut(IterMut)` and the key/value
+# adapters, whose only field is an `Iter`/`IterMut` value built under this closure. Grants
+# nothing by itself.
+# ---------------------------------------------------------------------------
+ITER_STATE_STRUCTS = {
+    'State': ('src/collections/btree_map/iter.rs', ('front', 'back', 'remaining')),
+    'BorrowState': ('src/collections/btree_map/iter.rs', ('front', 'back', 'remaining')),
+    'Iter': ('src/collections/btree_map/iter.rs', ('state', 'marker')),
+    'IterMut': ('src/collections/btree_map/iter.rs', ('state', 'marker')),
+    'IntoIter': ('src/collections/btree_map/iter.rs', ('state', 'policy')),
+    'PlanningStream': ('src/collections/btree_map/bulk.rs', ('state', 'marker')),
+    'ExtractIf': ('src/collections/btree_map/operations.rs', ('map', 'state', 'predicate', 'marker')),
+    'OccupiedEntry': ('src/collections/btree_map/entry.rs', ('map', 'at')),
+}
+ITER_STATE_FIELDS = ('state', 'front', 'back', 'remaining', 'at')
+ITER_STATE_READ_METHODS = BTREE_READ_METHODS | {'height', 'index', 'clone'}
+
+
+def struct_field_names(root, file, name):
+    """Field names of each named-field struct `name` defined in `file`."""
+    text = strip_comments((Path(root) / file).read_text())
+    return [re.findall(r'(\w+)\s*:(?!:)', re.sub(r'<[^{}]*?>', '', block(text, m.end() - 1)))
+            for m in re.finditer(r'\bstruct\s+' + name + r'\b[^{;(]*\{', text)]
+
+
+def iter_state_report(root=ROOT, out=None, map_words=None):
+    """Reasons the iterator-state builder closure does not hold (closed when there are none)."""
+    import btree_rowcheck
+    from caller_bindings import inventory
+    root = Path(root)
+    out = Path(out or ROOT / 'target/verification/iter-states')
+    out.mkdir(parents=True, exist_ok=True)
+    reasons = []
+    for name, (file, fields) in sorted(ITER_STATE_STRUCTS.items()):
+        defs = struct_field_names(root, file, name)
+        if len(defs) != 1 or sorted(defs[0]) != sorted(fields):
+            reasons.append(f'{name} fields changed: {defs}')
+    spans = btree_rowcheck.projected_spans(root)
+    rows = inventory(root, out / 'inventory')
+    own_cache = {}
+
+    def own_struct(file, name):
+        if (file, name) not in own_cache:
+            own_cache[(file, name)] = struct_field_names(root, file, name)
+        return own_cache[(file, name)]
+
+    def pinned(file, line):
+        return btree_rowcheck.inside_projected(spans, file, line)
+
+    builders, writes, separated = set(), [], []
+    for r in rows:
+        if not btree_file(r['file']):
+            continue
+        context = compact(r['context']).split('<')[0]
+        if r['kind'] == 'field':
+            full = compact(r['detail']['constructor'])
+            c = full.split('::')[-1]
+            name = context if c == 'Self' else c
+            if name not in ITER_STATE_STRUCTS:
+                continue
+            home = ITER_STATE_STRUCTS[name][0]
+            # A bare name (or Self) in a file that defines its own struct of that name is that
+            # file's type; a path-qualified literal is never separated.
+            if r['file'] != home and '::' not in full and own_struct(r['file'], name):
+                separated.append((r['file'], r['line'], name))
+                continue
+            if not pinned(r['file'], r['line']):
+                reasons.append(f"{name} built outside the pinned bodies: {r['file']}:{r['line']} ({r['function']})")
+            builders.add((r['file'], context, r['function'], name))
+            continue
+        if r['kind'] in ('write', 'compound_write'):
+            target = compact(r['detail'].get('target', r['expression'].split('=')[0]))
+            parts = target.lstrip('*').split('.')
+            if parts[-1] not in ITER_STATE_FIELDS or not (len(parts) > 1 or target.startswith('*')):
+                continue
+            site = dict(file=r['file'], line=r['line'], context=context, function=r['function'], target=target)
+            if pinned(r['file'], r['line']):
+                site['allowed'] = 'inside a pinned body'
+            elif target == 'self.' + parts[-1] and context not in ITER_STATE_STRUCTS:
+                own = own_struct(r['file'], context)
+                if len(own) == 1 and parts[-1] in own[0]:
+                    site['allowed'] = f'field of {context}, defined in {r["file"]}'
+            if 'allowed' not in site:
+                reasons.append(f"write to an iterator-state field name outside the pinned bodies: "
+                               f"{r['file']}:{r['line']} {target}")
+            writes.append(site)
+        if r['kind'] in ('field_borrow', 'field_pattern'):
+            members = r['detail'].get('members', [r['detail'].get('member')])
+            if set(members) & set(ITER_STATE_FIELDS) and not pinned(r['file'], r['line']):
+                own = own_struct(r['file'], context) if context not in ITER_STATE_STRUCTS else []
+                base = compact(r['expression'])
+                if not (len(own) == 1 and set(members) & set(ITER_STATE_FIELDS) <= own[0]
+                        and re.search(r'\bself\.', base)):
+                    reasons.append(f"borrow or pattern of an iterator-state field name outside the pinned bodies: "
+                                   f"{r['file']}:{r['line']}")
+    by_file = {}
+    for (file, context, function), (span, _) in btree_bodies(rows).items():
+        by_file.setdefault(file, []).append((span, context))
+    for file in sorted({r['file'] for r in rows if btree_file(r['file'])}):
+        text = strip_comments((root / file).read_text())
+        skip = btree_kani_regions(text)
+        pattern = r'([A-Za-z_][\w.]*)\.(' + '|'.join(ITER_STATE_FIELDS) + r')\.(\w+)\s*(?:::<[^>]*>)?\s*\('
+        for m in re.finditer(pattern, text):
+            if m.group(3) in ITER_STATE_READ_METHODS:
+                continue
+            line = text.count('\n', 0, m.start()) + 1
+            if any(a <= line <= b for a, b in skip) or pinned(file, line):
+                continue
+            inside = [x for x in by_file.get(file, []) if x[0][0] <= line <= x[0][1]]
+            context = min(inside, key=lambda x: x[0][1] - x[0][0])[1] if inside else None
+            if m.group(1) == 'self' and context and context not in ITER_STATE_STRUCTS:
+                own = own_struct(file, context)
+                if len(own) == 1 and m.group(2) in own[0]:
+                    continue
+            reasons.append(f'mutating method call on an iterator-state field name outside the pinned bodies: '
+                           f'{file}:{line} {compact(m.group(0))})')
+    result = dict(owner='iterator states', structs=sorted(ITER_STATE_STRUCTS), fields=list(ITER_STATE_FIELDS),
+                  closed=not reasons, reasons=reasons, builders=sorted(builders), writes=writes,
+                  separated=sorted(set(separated)), grants='nothing by itself')
+    (out / 'iter-states.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result

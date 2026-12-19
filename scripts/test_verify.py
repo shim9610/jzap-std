@@ -3893,6 +3893,21 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-borrow-remaining-body-changed',
                           'projected-new-in-body-changed', 'projected-root-view-body-changed',
                           'projected-ordered-body-changed',
+                          'projected-iter-next-body-changed',
+                          'projected-iter-next-back-body-changed',
+                          'projected-itermut-next-body-changed',
+                          'projected-itermut-next-back-body-changed',
+                          'projected-range-next-body-changed',
+                          'projected-range-next-back-body-changed',
+                          'projected-rangemut-next-body-changed',
+                          'projected-rangemut-next-back-body-changed',
+                          'projected-iter-clone-body-changed',
+                          'projected-iter-default-body-changed',
+                          'projected-itermut-default-body-changed',
+                          'projected-itermut-fmt-body-changed',
+                          'projected-rangemut-fmt-body-changed',
+                          'projected-valuesmut-fmt-body-changed',
+                          'projected-take-with-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4125,6 +4140,40 @@ class BTreeRowCheckTests(unittest.TestCase):
             for contract in flagged:
                 reasons = result['contracts'][contract]['reasons']
                 self.assertTrue(any('NodeView builder' in r for r in reasons), reasons)
+
+    def test_the_iterator_state_closure_is_enforced_by_the_checker(self):
+        # Coordinator decision of 2026-12-19 (A-iterator (a), (c)): the iterator states and the occupied
+        # entry are built and changed only inside pinned bodies, by the scanner inventory in the checker
+        # run; the four contracts that already rest on it are flagged.
+        import btree_rowcheck
+        import btree_rowmap
+        import owner_closure
+        flagged = sorted(c for c, r in btree_rowmap.MAP.items() if r.get('iter_states'))
+        self.assertEqual(flagged, ['btree_actual_drop_skip', 'btree_actual_leaf_edge',
+                                   'btree_borrow_interval_caller', 'btree_cursor_literals'])
+        out = ROOT / 'target/verification/test-iter-states'
+        words = owner_closure.map_word_report(ROOT, out / 'map-words')
+        report = owner_closure.iter_state_report(ROOT, out, words)
+        self.assertTrue(report['closed'], report['reasons'])
+        self.assertEqual(sorted({b[3] for b in report['builders']}),
+                         sorted(owner_closure.ITER_STATE_STRUCTS))
+        for got in (None, dict(closed=False, reasons=['x'])):
+            result = btree_rowcheck.evaluate(local_receipt=None, samples_receipt=None, map_words=words,
+                                             iter_states=got)
+            for contract in flagged:
+                reasons = result['contracts'][contract]['reasons']
+                self.assertTrue(any('iterator-state builder closure' in r or 'iterator states' in r
+                                    for r in reasons), reasons)
+
+    def test_a_map_word_store_is_covered_only_inside_its_pinned_writer(self):
+        import btree_rowcheck as rc
+        sites = [dict(disposition='model-theorem', function='bulk_push', context='BTreeMap',
+                      file='src/collections/btree_map/bulk.rs', line=1)]
+        reasons = rc.writer_reasons(set(), rc.projected_functions(), dict(sites=sites))
+        self.assertTrue(any('outside its pinned body' in r for r in reasons), reasons)
+        reset = [dict(disposition='model-theorem', function='clear', context='BTreeMap', file='x', line=1)]
+        self.assertFalse([r for r in rc.writer_reasons(set(), rc.projected_functions(), dict(sites=reset))
+                          if 'map word stored' in r])
 
     def test_the_cursor_state_split_is_pinned(self):
         # Coordinator acceptance of 2026-12-18: the 32 rows of the old btree_cursor_state split by

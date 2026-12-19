@@ -187,7 +187,7 @@ def check_receipt(receipt, current_pins, need_kani=True):
     return reasons
 
 
-def writer_reasons(theorems, projected, map_words, writers=None):
+def writer_reasons(theorems, projected, map_words, writers=None, spans=None):
     """Reasons the writers of a map's tree are not all covered (empty when they are)."""
     writers = WRITERS if writers is None else writers
     reasons = []
@@ -199,15 +199,26 @@ def writer_reasons(theorems, projected, map_words, writers=None):
         for function in functions:
             if function not in names:
                 reasons.append(f'writer {name}: {function} is not a pinned projected body')
-    covered = {f for _, functions in writers.values() for f in functions} | RESETS
+    covered = {f for _, functions in writers.values() for f in functions}
+    # Coordinator decision of 2026-12-19: a store is covered by a writer only inside a pinned body
+    # (by line, not by name); a reset is a BTreeMap function of RESETS.
+    spans = projected_spans() if spans is None else spans
     for site in (map_words or {}).get('sites', []):
-        if site.get('disposition') == 'model-theorem' and site.get('function') not in covered:
-            reasons.append(f"map word stored in {site.get('function')}, which no writer covers")
+        if site.get('disposition') != 'model-theorem':
+            continue
+        function = site.get('function')
+        if function in RESETS and site.get('context', 'BTreeMap') == 'BTreeMap':
+            continue
+        if function not in covered:
+            reasons.append(f"map word stored in {function}, which no writer covers")
+        elif 'line' in site and not inside_projected(spans, site.get('file'), site.get('line')):
+            reasons.append(f"map word stored in {function} outside its pinned body "
+                           f"({site.get('file')}:{site.get('line')})")
     return reasons
 
 
 def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None, mapping=None, rows=None,
-             writers=None, view_builders=None):
+             writers=None, view_builders=None, iter_states=None):
     import btree_local
     import btree_rowmap
     mapping = btree_rowmap.MAP if mapping is None else mapping
@@ -302,6 +313,15 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             elif not view_builders.get('closed'):
                 reasons += ['NodeView builders: ' + r for r in view_builders.get('reasons', [])[:3]] or \
                     ['the NodeView builder closure is not closed']
+        # Coordinator decision of 2026-12-19 (A-iterator (a), (c)): a row that reads a cursor out of
+        # an iterator state or an occupied entry needs the iterator-state builder closure
+        # (owner_closure.iter_state_report) from the same scanner inventory.
+        if row.get('iter_states'):
+            if iter_states is None:
+                reasons.append('the iterator-state builder closure was not run')
+            elif not iter_states.get('closed'):
+                reasons += ['iterator states: ' + r for r in iter_states.get('reasons', [])[:3]] or \
+                    ['the iterator-state builder closure is not closed']
         basis = SAMPLED if sampled else LOCAL
         labels = [EXCEPTION, 'instantiation: ' + INSTANTIATION]
         if sampled:
@@ -330,13 +350,13 @@ def load(path):
     return json.loads(Path(path).read_text()) if path and Path(path).exists() else None
 
 
-def controls(local_receipt, samples_receipt, map_words, view_builders=None):
+def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter_states=None):
     """Defects the checker must refuse; each control's contract must not move."""
     import copy
     import btree_rowmap
     results = []
     base = evaluate(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words,
-                    view_builders=view_builders)
+                    view_builders=view_builders, iter_states=iter_states)
     if not base['would_move']['contracts']:
         # A control is meaningful only against a row that moves at baseline.
         return [dict(name='all', detected=False, status='not run: no row would move at baseline')]
@@ -351,7 +371,7 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None):
     def refused(name, on=None, **kw):
         t = on or target
         r = evaluate(**{**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words,
-                     view_builders=view_builders), **kw})
+                     view_builders=view_builders, iter_states=iter_states), **kw})
         results.append(dict(name=name, target=t, detected=not r['contracts'][t]['would_move'],
                             reasons=r['contracts'][t]['reasons'][:3]))
     stale = copy.deepcopy(local_receipt) or {}
@@ -412,7 +432,7 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None):
                                             + ' ; node :: drop_pair (n , i)') if b['contract'] == target
                                        else b['site']) for b in bindings])):
         r = evaluate(**dict(local_receipt=local_receipt, samples_receipt=samples_receipt, map_words=map_words,
-                     view_builders=view_builders),
+                     view_builders=view_builders, iter_states=iter_states),
                      **({} if rows_ is None else dict(rows=rows_)))
         row = r['contracts'].get(contract, {})
         before = base['contracts'].get(contract, {})
@@ -436,6 +456,24 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None):
     stray = dict(map_words or {}, sites=list((map_words or {}).get('sites', [])) +
                  [dict(disposition='model-theorem', function='an_uncovered_writer')])
     refused('map-word-store-outside-every-writer', map_words=stray)
+    # A map word stored in a function that shares a writer's name but is not its pinned body.
+    import btree_bindings as _bb
+    _, _bindings = _bb.check()
+    _spans = projected_spans()
+    _names = projected_functions()
+    _covered = {f for _, functions in WRITERS.values() for f in functions}
+    _twins = [b['site'] for b in _bindings if (b['site']['file'], b['site']['function']) in _names
+              and not inside_projected(_spans, b['site']['file'], b['site'].get('line'))]
+    if _twins:
+        twin = _twins[0]
+        writer = sorted(_covered)[0]
+        stray = dict(map_words or {}, sites=list((map_words or {}).get('sites', [])) +
+                     [dict(disposition='model-theorem', function=writer, file=twin['file'], line=twin['line'],
+                           context='BTreeMap')])
+        refused('map-word-store-in-a-same-named-unpinned-writer', map_words=stray)
+    else:
+        results.append(dict(name='map-word-store-in-a-same-named-unpinned-writer', detected=False,
+                            status='not run: no unpinned line in a file with a pinned body'))
     # A new product caller of the target's kernel outside the projected bodies (condition 6).
     import shutil
     import tempfile
@@ -486,6 +524,52 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None):
                 shutil.rmtree(work)
         for contract in views:
             refused(name, on=contract, view_builders=report)
+    # Iterator-state builder closure (coordinator decision of 2026-12-19): each defect, found by the
+    # scanner inventory of a defective copy, refuses every flagged contract.
+    flagged = [c for c in moving if btree_rowmap.MAP[c].get('iter_states')]
+    range_rs = 'src/collections/btree_map/view/bplus/fixed/range.rs'
+    size_hint = ("    fn size_hint(&self) -> (usize, Option<usize>) {\n        let n = self.state.remaining.get();\n"
+                 "        (n, Some(n))\n    }\n}\nimpl<K, V> DoubleEndedIterator for Iter<'_, K, V> {")
+    state_defects = [
+        ('iter-state-closure-not-run', None, None, None),
+        ('new-iterator-state-builder', 'src/collections/btree_map.rs',
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n',
+         '    fn other_state(&self) -> iter::State<K, V> {\n'
+         '        iter::State { front: None, back: None, remaining: self.len }\n    }\n'
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n'),
+        ('iterator-state-field-write', 'src/collections/btree_map/iter.rs', size_hint,
+         size_hint.replace('        let n = self.state.remaining.get();\n',
+                           '        let mut other = self.state.clone();\n        other.remaining = Checked::new(0);\n'
+                           '        let n = self.state.remaining.get();\n')),
+        ('iterator-state-field-borrow', 'src/collections/btree_map/iter.rs', size_hint,
+         size_hint.replace('        let n = self.state.remaining.get();\n',
+                           '        let _front = &mut self.state.front;\n        let n = self.state.remaining.get();\n')),
+        ('qualified-literal-beside-a-namesake-struct', range_rs, None,
+         '\nstruct Iter {\n    x: u8,\n}\nfn stray<K, V>(s: crate::collections::btree_map::iter::BorrowState<K, V>) {\n'
+         '    let _ = crate::collections::btree_map::iter::Iter { state: s, marker: core::marker::PhantomData };\n}\n'),
+    ]
+    for name, file, old, new in state_defects:
+        if not flagged:
+            results.append(dict(name=name, detected=False, status='not run: no flagged row would move at baseline'))
+            continue
+        if file is None:
+            report = None
+        else:
+            work = Path(tempfile.mkdtemp(prefix='btree-rowcheck-', dir=ROOT / 'target/verification'))
+            shutil.copytree(ROOT / 'src', work / 'src')
+            path = work / file
+            text = path.read_text()
+            if old is None:
+                path.write_text(text + new)
+            else:
+                assert text.count(old) == 1, ('control anchor', name)
+                path.write_text(text.replace(old, new))
+            try:
+                report = owner_closure.iter_state_report(work, work / 'iter-states', map_words)
+            finally:
+                shutil.rmtree(work)
+        for contract in flagged:
+            refused(name, on=contract, iter_states=report)
     return results
 
 
@@ -508,12 +592,15 @@ def run(root=ROOT, out=None, local=None, samples=None):
     samples = load(samples or RECEIPTS['samples'])
     map_words = owner_closure.map_word_report(root, out / 'map-words', verus=True)
     view_builders = owner_closure.view_builder_report(root, out / 'view-builders', map_words)
+    iter_states = owner_closure.iter_state_report(root, out / 'iter-states', map_words)
     result = evaluate(root, local_receipt=local, samples_receipt=samples, map_words=map_words,
-                      view_builders=view_builders)
+                      view_builders=view_builders, iter_states=iter_states)
     result['map_words'] = dict(closed=map_words['closed'], counts=map_words['counts'])
     result['view_builders'] = dict(closed=view_builders['closed'], builders=view_builders['builders'],
                                    reasons=view_builders['reasons'])
-    result['controls'] = controls(local, samples, map_words, view_builders)
+    result['iter_states'] = dict(closed=iter_states['closed'], builders=iter_states['builders'],
+                                 reasons=iter_states['reasons'])
+    result['controls'] = controls(local, samples, map_words, view_builders, iter_states)
     tokens = set()
     if result['controls'] and all(c['detected'] for c in result['controls']):
         tokens.add(CONTROLS_CHECKED)
@@ -602,13 +689,18 @@ def main():
     local, samples = load(args.local), load(args.samples)
     view_builders = owner_closure.view_builder_report(ROOT, ROOT / 'target/verification/btree-rowcheck/view-builders',
                                                       map_words)
-    result = evaluate(local_receipt=local, samples_receipt=samples, map_words=map_words, view_builders=view_builders)
+    iter_states = owner_closure.iter_state_report(ROOT, ROOT / 'target/verification/btree-rowcheck/iter-states',
+                                                  map_words)
+    result = evaluate(local_receipt=local, samples_receipt=samples, map_words=map_words, view_builders=view_builders,
+                      iter_states=iter_states)
+    result['iter_states'] = dict(closed=iter_states['closed'], builders=iter_states['builders'],
+                                 reasons=iter_states['reasons'])
     result['map_words'] = dict(closed=map_words['closed'], counts=map_words['counts'])
     result['view_builders'] = dict(closed=view_builders['closed'], builders=view_builders['builders'],
                                    reasons=view_builders['reasons'])
     result['receipts'] = dict(local=args.local if local else None, samples=args.samples if samples else None)
     if args.controls:
-        result['controls'] = controls(local, samples, map_words, view_builders)
+        result['controls'] = controls(local, samples, map_words, view_builders, iter_states)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Path(args.output).write_text(json.dumps(result, indent=1) + '\n')
     print(json.dumps(dict(moved=result['moved'], would_move=result['would_move'], stays=result['stays'],

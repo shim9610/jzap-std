@@ -107,7 +107,7 @@ def campaign_status(root=ROOT):
 
 
 def kernel_callers(root, kernels):
-    """kernel -> {(file, context, function)} of every product function that calls it."""
+    """kernel -> {(file, context, function, (first line, last line))} of every product function that calls it."""
     import owner_closure
     from caller_bindings import inventory
     rows = inventory(root, Path(root) / 'target/verification/btree-rowcheck/inventory')
@@ -130,8 +130,31 @@ def kernel_callers(root, kernels):
                     continue
                 inside = [x for x in by_file.get(file, []) if x[0][0] <= line <= x[0][1]]
                 assert inside, ('kernel call outside any scanned body', kernel, file, line)
-                found[kernel].add(min(inside, key=lambda x: x[0][1] - x[0][0])[1])
+                body = min(inside, key=lambda x: x[0][1] - x[0][0])
+                found[kernel].add(body[1] + (tuple(body[0]),))
     return found
+
+
+def projected_spans(root=ROOT):
+    """file -> [(first line, last line)] of every pinned projected body, located the way
+    `btree_local.check` locates it for its pin (anchor, then the head, then its block)."""
+    import btree_local
+    out = collections.defaultdict(list)
+    for file, anchor, head in btree_local.PROJECTED:
+        rel = 'src/collections/btree_map.rs' if file == 'btree_map.rs' else 'src/collections/btree_map/' + file
+        text = (Path(root) / rel).read_text()
+        start = text.index(head, text.index(anchor) if anchor else 0)
+        end = text.index('{', start) + 1
+        depth = 1
+        while depth:
+            depth += (text[end] == '{') - (text[end] == '}')
+            end += 1
+        out[rel].append((text.count('\n', 0, start) + 1, text.count('\n', 0, end) + 1))
+    return out
+
+
+def inside_projected(spans, file, line):
+    return line is not None and any(a <= line <= b for a, b in spans.get(file, ()))
 
 
 def projected_functions():
@@ -205,6 +228,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         theorems |= btree_rowmap.model_theorems()  # the model pinned by btree_local.check()
     callers = kernel_callers(root, sorted({v[0] for v in KERNELS.values()}))
     projected = projected_functions()
+    spans = projected_spans(root)
     kernel_functions = {('src/collections/btree_map/node.rs', v[0]) for v in KERNELS.values()}
     status = campaign_status(root)
     writers_open = writer_reasons(theorems, projected, map_words, writers)
@@ -220,7 +244,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
     held = collections.defaultdict(list)
     for r in rows:
         if len(r) > 2 and r[1] != 'established':
-            enclosing[r[0]].add((r[2]['file'], r[2]['function']))
+            enclosing[r[0]].add((r[2]['file'], r[2]['function'], r[2].get('line')))
             for reason in unmodelled(r[2]):
                 held[r[0]].append(dict(file=r[2]['file'], function=r[2]['function'], line=r[2].get('line'),
                                        reason=reason))
@@ -240,8 +264,10 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
             if internal:
                 sampled = True
                 statements.append(internal + ' (samples)')
-            for file, context, function in sorted(callers.get(name, ())):
-                if (file, function) not in projected and (file, function) not in kernel_functions:
+            for file, context, function, (first, last) in sorted(callers.get(name, ())):
+                # The caller's body holds a pinned body (the pin starts inside it).
+                pinned = any(first <= a <= last for a, _ in spans.get(file, ()))
+                if not pinned and (file, function) not in kernel_functions:
                     reasons.append(f'caller {function} of {name} is not a projected body ({file})')
         if local_reasons:
             # Every row rests on the counting receipt: its kernels' local steps and the
@@ -255,8 +281,10 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         for t in named:
             if t not in theorems:
                 reasons.append(f'theorem {t} is not in the verified model')
-        for file, function in sorted(enclosing.get(contract, ())):
-            if (file, function) not in projected and (file, function) not in kernel_functions:
+        # The row's line must lie inside a pinned body (a body of the same name in another impl,
+        # e.g. `Iter::next` beside the pinned `Cursor::next`, does not count).
+        for file, function, line in sorted(enclosing.get(contract, ()), key=str):
+            if not inside_projected(spans, file, line) and (file, function) not in kernel_functions:
                 reasons.append(f'row in {function} is not inside a pinned projected body ({file})')
         reasons += writers_open
         if row.get('missing'):
@@ -360,6 +388,21 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None):
               dict(b['site'], function='an_unprojected_function') if b['contract'] == target else b['site'])
              for b in bindings]
     refused('row-outside-a-projected-body', rows=moved)
+    # A row moved into a function that shares its name with a pinned body of the same file but is
+    # not that body (e.g. `Pool::next` beside the pinned `PlanningStream::next`).
+    spans = projected_spans()
+    names = projected_functions()
+    twins = [b['site'] for b in bindings if (b['site']['file'], b['site']['function']) in names
+             and not inside_projected(spans, b['site']['file'], b['site'].get('line'))]
+    if twins:
+        twin = twins[0]
+        moved = [(b['contract'], premise_status.premise(b['contract'])['status'],
+                  dict(b['site'], file=twin['file'], function=twin['function'], line=twin['line'])
+                  if b['contract'] == target else b['site']) for b in bindings]
+        refused('row-in-a-same-named-unpinned-body', rows=moved)
+    else:
+        results.append(dict(name='row-in-a-same-named-unpinned-body', detected=False,
+                            status='not run: no same-named unpinned body in the source'))
     # A row with an unmodelled memory access (coordinator decision, 2026-12-18): it must be held
     # back, both where it stands and when the access is added to a row of a moving contract.
     for name, contract, rows_ in (('unmodelled-access-row-is-held', 'btree_actual_drop_skip', None),

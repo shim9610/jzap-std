@@ -4065,6 +4065,23 @@ class BTreeRowCheckTests(unittest.TestCase):
         self.assertIsNone(rc.basis('btree_actual_split', site, verified - {rc.CONTROLS_CHECKED}))
         self.assertIsNone(rc.basis('btree_actual_split', dict(site, file='src/vec.rs'), verified))
 
+    def test_a_row_must_lie_inside_a_pinned_body_not_beside_a_namesake(self):
+        # A pinned body is located by its anchor and head, so a function of the same name in
+        # another impl of the same file (Pool::next beside the pinned PlanningStream::next) is not
+        # a projected body; the checker refuses a row there by line, not by name.
+        import btree_bindings
+        import btree_rowcheck as rc
+        spans = rc.projected_spans(ROOT)
+        names = rc.projected_functions()
+        _, bindings = btree_bindings.check()
+        bulk = 'src/collections/btree_map/bulk.rs'
+        nexts = {b['site']['context'].split(' ')[0]: b['site'] for b in bindings
+                 if b['site']['file'] == bulk and b['site']['function'] == 'next'}
+        self.assertIn((bulk, 'next'), names)
+        self.assertTrue(rc.inside_projected(spans, bulk, nexts['PlanningStream']['line']))
+        self.assertFalse(rc.inside_projected(spans, bulk, nexts['Pool']['line']))
+        self.assertFalse(rc.inside_projected(spans, bulk, None))
+
     def test_the_node_view_builders_are_pinned(self):
         # View model (part H): root_view and NodeView::child are the only builders of a
         # NodeView, and no code writes a field of one. A new builder or field write fails here.

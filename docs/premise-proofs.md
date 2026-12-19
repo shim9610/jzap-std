@@ -17863,3 +17863,82 @@ solver proof; the campaign is not run.
 Not run on this merged tree: `verify_btree.py --kani --mutations`, the full
 `source_certificate.py`, Miri, Loom, the link profiles, and any coordinator
 probe.
+
+### B-tree group A, search sub-group: the search model (2026-12-19), unverified draft
+
+**Scope.** Seven rows in five contracts, under `local-induction@projection`
+only. No `src/` change. The other A-search contracts are not moved here (see
+"Not moved" below). B, C and D are not started (they wait for owner
+decisions).
+
+| Contract | Rows | Sites | Enclosing body |
+| --- | --- | --- | --- |
+| `btree_search_node_caller` | 1 | `btree_map.rs` 292 (the `search` loop block) | `search` (pinned) |
+| `btree_replace_key_caller` | 1 | `btree_map.rs` 589 (`try_replace_key`, found slot) | `try_replace_key` (pinned) |
+| `btree_bound_caller` | 2 | `operations.rs` 186 and 219 (`lower` / `upper` blocks) | `lower`, `upper` (pinned) |
+| `btree_ordered_caller` | 1 | `operations.rs` 15 (`ordered` block) | `ordered` (newly projected and pinned) |
+| `btree_count_caller` | 2 | `operations.rs` 84 (unsafe fn) and 86 (block) of `count_subtree` | `count_subtree` (pinned); callers `try_split_off` and itself |
+
+**Part I of the tree model (`search_model`).** Six lemmas on the same
+`valid`/`npath`/`at`/`names`/`linked` predicates as parts E to H (one private
+helper, `prefix_pairs`):
+
+| Lemma | Statement | Rows |
+| --- | --- | --- |
+| `npath_prefix` | every prefix of a path is a path | bound, ordered |
+| `search_level_ok` | the `k`-th node `search` visits is on a path, `k` levels down, with at most 11 pairs; when the search descends, the edge it takes is at most the count and the child is on a path | search loop |
+| `search_found_ok` | `Search::Found(c)` names a pair of a node with at most 11 pairs; `Search::Vacant(Some(c))` is a leaf edge at most the count of a node on a path | replace key, bound |
+| `parent_up` | `node::parent` of a node on a path is none at the root and otherwise the node one edge up with the edge index (at most its count, at most 11) | bound (vacant climb), ordered |
+| `count_ok` | at an internal node on a path, the edges `0..=count` exist and the count plus the pairs of any prefix of the children is at most the pairs of the tree | count_subtree |
+| `first_names` | the cursor `Cursor::first`/`last` returns from the root names a pair | (used for the not-moved descent rows) |
+
+Reused: `scan_props`, `search_paths_ok`, `bounds_ok`, `next_ok`, `prev_ok`,
+`range_start`, `ends_ok`, `linked_inj` (the endpoints passed to `ordered`),
+`split_off_words` and `split_off_valid` (each half after `try_split_off`'s
+border repair is valid and has at most the old map's pairs, so the running
+total of `count_subtree` stays at most the old length).
+
+**Memory accesses covered, per block.**
+
+- `search` loop: `node::len(n)` and `node::key(n, i)` for `i < count` at the
+  visited node; `node::child(n, i)` with `i <= count` on descent
+  (`search_level_ok`).
+- `try_replace_key`: `node::replace_key(c.node, c.index(), key)` at a found
+  cursor (`search_found_ok`).
+- `lower` / `upper`: the found cursor passed to `next`/`prev`, the leaf count
+  read at a vacant edge, and the parent walk (`node::parent`, `node::len` of
+  each parent) (`search_found_ok`, `parent_up`, `npath_prefix`, `bounds_ok`).
+- `ordered`: the three parent walks over two endpoints of `range_state`; each
+  `node::parent` reads a node on a path and each edge index is at most 11
+  (`parent_up`, `npath_prefix`, `range_start`).
+- `count_subtree`: `node::len(n)`, `node::child(n, i)` for `i <= count`, and the
+  checked running total (`count_ok`, `split_off_words`).
+
+**Pins and controls.** `ordered` is added to `PROJECTED` and its body pinned
+in `btree_callers.BODIES` under the widened-projection exception (`4544dd6`),
+with the text control `projected-ordered-body-changed`. Model digest and
+minimum verified count (265) updated. New Verus controls, each run alone and
+each detected (264 verified, 1 error): search-level-count-below-eleven,
+search-found-index-past-the-pair, parent-index-below-the-count,
+count-prefix-below-the-tree, first-names-above-the-leaf. The text-control work
+copy now also copies `view.rs` (the new entry is checked after the view
+entries; without the file the control raised instead of being refused).
+
+**Not moved in this checkpoint (A-search).**
+
+- `btree_descend_caller` (13): the caller-side rows (`first_cursor`,
+  `last_cursor`, `first_key_value`, `last_key_value`, `BorrowState::new`; 7
+  rows) are covered by `root_view_ok` and `first_names`. The callee rows of
+  `Cursor::first`/`last` (iter.rs 49, 51, 66, 68) have `advance_owned` among
+  their callers, which waits for the retire-chain check; the rows of
+  `BorrowState::edge` (416, 418) have `take` among their callers, which is in
+  the iterator sub-group. A contract moves only as a whole.
+- `btree_found_slot_caller` (8): the four map rows (`get`, `get_key_value`,
+  `get_mut`, `try_insert`) are covered by `search_found_ok`. The four
+  `OccupiedEntry` rows read `self.at`, which is built by `entry`,
+  `first_entry`, `last_entry` and by the insert paths (`try_insert_entry`,
+  `try_insert_with`); the insert paths return the cursor of the inserted pair
+  after any splits, and the model has no theorem for that cursor yet (only the
+  leaf step, `place_returns_the_pair`).
+
+RECEIPTS_PLACEHOLDER

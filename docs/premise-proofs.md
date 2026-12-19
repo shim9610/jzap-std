@@ -17958,3 +17958,70 @@ the certificate counts this checkpoint, `premise-stated-not-proved` would go
 331 → 324 and `local-induction@projection` 73 → 80 (computed from the checker
 and the certificate's own disposition, not from a full
 `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+### B-tree group A, A-iterator checkpoint 1: pinned-span checker and the iterator-state closure (2026-12-19), unverified draft
+
+Coordinator decisions of 2026-12-19 on the A-iterator report: (a), (b), (c) approved, the pinned-span
+fix also for the map-word writers, (d) `btree_cursor` held with `retire_chain`. No `src/` change; no
+row is added to a moving contract in this checkpoint.
+
+**Checker defect (fixed).** `btree_rowcheck` decided "the row lies inside a pinned projected body" and
+"a kernel caller is a projected body" by `(file, function name)`. A function of the same name in
+another impl of the same file counted as projected: the rows of `Iter::next`, `IterMut::next`,
+`Range::next` and `RangeMut::next` (iter.rs 583, 645, 768, 808) because `Cursor::next` is pinned.
+Now:
+
+- a row's line must lie inside the span of a pinned body (`projected_spans`, located like the pin:
+  anchor, head, block);
+- a kernel caller's body must contain the start of a pinned body;
+- a map-word store disposed of as `model-theorem` is covered by a writer only inside that writer's
+  pinned body (by line); a reset (`new_in`, `clear`, `into_iter`) must be a `BTreeMap` function.
+
+No moved contract relied on the name match: the dry run with the chain-21 receipts gives the same 99
+rows before and after.
+
+**Iterator-state closure (`owner_closure.iter_state_report`).** It uses the same scanner inventory and
+form as the `NodeView` closure, for `State`, `BorrowState`, `Iter`, `IterMut`, `IntoIter`,
+`PlanningStream`, `ExtractIf` and `OccupiedEntry`. It requires:
+
+- each struct is defined once in its file with the listed fields;
+- every literal of one of them in the B-tree module, `Self { .. }` included, lies inside a pinned body.
+  A bare literal in a file that defines its own struct of that name is that file's type and is
+  separated (none on the current source). A path-qualified literal is never separated;
+- every write, `&mut` borrow or pattern of a field named `state`, `front`, `back`, `remaining` or `at`,
+  and every mutating method call on one, lies inside a pinned body. The one exception is `self.f` in
+  an impl whose own struct (defined once in its file, not a listed one) has the field `f`, as in the
+  fixed-tree `Range::remaining` of `view/bplus/fixed/range.rs`.
+
+Not tracked: the tuple wrappers `Range(Iter)` and `RangeMut(IterMut)` and the key/value adapters,
+whose only field is an `Iter`/`IterMut` value built under the closure. On the current source the
+closure is closed.
+
+**New pinned bodies (b), under the widened-projection exception (`4544dd6`).**
+
+- The eight borrowed take steps: `next` and `next_back` of `Iter`, `IterMut`, `Range` and `RangeMut`.
+- The other builders and borrowers that the closure found outside the pinned bodies:
+  - `Iter::clone`, `Iter::default`, `IterMut::default`;
+  - the `fmt` of `IterMut`, `RangeMut` and `ValuesMut` (each builds an `Iter` from a clone of the
+    state);
+  - `IntoIter::take_with` (`&mut self.state` forwarded to the pinned `take_state`).
+
+Each has a body-changed text control (15 new; 43 in all, each refused).
+
+**Flagged contracts (c).** `btree_actual_leaf_edge`, `btree_actual_drop_skip`, `btree_cursor_literals`
+and `btree_borrow_interval_caller` carry `iter_states=True`. A missing or open closure refuses them.
+With the closure closed they still move.
+
+**New checker controls** (each run against every flagged contract where it applies):
+
+| Control | Defect |
+| --- | --- |
+| `row-in-a-same-named-unpinned-body` | a row moved to a same-named unpinned function (`Pool::next` / `Iter::next`) |
+| `map-word-store-in-a-same-named-unpinned-writer` | a map-word store at a writer's name but outside its pinned body |
+| `iter-state-closure-not-run` | no closure passed |
+| `new-iterator-state-builder` | a copy of `src/` with an unpinned `iter::State { .. }` builder in `btree_map.rs` |
+| `iterator-state-field-write` | a copy with `other.remaining = ..` in `Iter::size_hint` |
+| `iterator-state-field-borrow` | a copy with `&mut self.state.front` in `Iter::size_hint` |
+| `qualified-literal-beside-a-namesake-struct` | a copy where `fixed/range.rs` defines its own `struct Iter` and builds a path-qualified B-tree `Iter` |
+
+RECEIPTS_PLACEHOLDER_22

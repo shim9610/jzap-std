@@ -215,6 +215,37 @@ BODIES={
  # Search model (part I): the physical order of two range endpoints.
  ('operations.rs', '', 'fn ordered<'):
   'let(mutan,mutbn)=(a.node,b.node);let(mutah,mutbh)=(a.height(),b.height());let(mutai,mutbi)=(add(a.index(),add(a.index(),1)),add(b.index(),add(b.index(),1)),);unsafe{whileah<bh{ifletSome((p,i))=node::parent(an){an=p;ai=add(i,i);}ah=add(ah,1);}whilebh<ah{ifletSome((p,i))=node::parent(bn){bn=p;bi=add(i,i);}bh=add(bh,1);}whilean!=bn{match(node::parent(an),node::parent(bn)){(Some((ap,ax)),Some((bp,bx)))=>{an=ap;bn=bp;ai=add(ax,ax);bi=add(bx,bx);}_=>returnfalse,}}}ai<=bi',
+ # A-iterator: the borrowed take steps and the other Iter/IterMut builders (iterator-state closure).
+ ('iter.rs', "impl<'a, K, V> Iterator for Iter<'a, K, V> {", 'fn next(&mut self)'):
+  'unsafe{letc=self.state.take::<true>(false)?;Some((&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<K, V> DoubleEndedIterator for Iter<'_, K, V> {", 'fn next_back(&mut self)'):
+  'unsafe{letc=self.state.take::<true>(true)?;Some((&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<'a, K, V> Iterator for IterMut<'a, K, V> {", 'fn next(&mut self)'):
+  'unsafe{letc=self.state.take::<true>(false)?;Some((&*node::key(c.node,c.index()),&mut*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<K, V> DoubleEndedIterator for IterMut<'_, K, V> {", 'fn next_back(&mut self)'):
+  'unsafe{letc=self.state.take::<true>(true)?;Some((&*node::key(c.node,c.index()),&mut*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<'a, K, V> Iterator for Range<'a, K, V> {", 'fn next(&mut self)'):
+  'unsafe{letc=self.0.state.take::<false>(false)?;Some((&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<K, V> DoubleEndedIterator for Range<'_, K, V> {", 'fn next_back(&mut self)'):
+  'unsafe{letc=self.0.state.take::<false>(true)?;Some((&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<'a, K, V> Iterator for RangeMut<'a, K, V> {", 'fn next(&mut self)'):
+  'unsafe{letc=self.0.state.take::<false>(false)?;Some((&*node::key(c.node,c.index()),&mut*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<K, V> DoubleEndedIterator for RangeMut<'_, K, V> {", 'fn next_back(&mut self)'):
+  'unsafe{letc=self.0.state.take::<false>(true)?;Some((&*node::key(c.node,c.index()),&mut*node::val(c.node,c.index()),))}',
+ ('iter.rs', "impl<K, V> Clone for Iter<'_, K, V> {", 'fn clone(&self)'):
+  'Self{state:self.state.clone(),marker:PhantomData,}',
+ ('iter.rs', "impl<K, V> Default for Iter<'_, K, V> {", 'fn default()'):
+  'Self{state:BorrowState::empty(),marker:PhantomData,}',
+ ('iter.rs', "impl<K, V> Default for IterMut<'_, K, V> {", 'fn default()'):
+  'Self{state:BorrowState::empty(),marker:PhantomData,}',
+ ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for IterMut<'_, K, V> {", 'fn fmt('):
+  'f.debug_list().entries(Iter{state:self.state.clone(),marker:PhantomData,}).finish()',
+ ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for RangeMut<'_, K, V> {", 'fn fmt('):
+  'f.debug_list().entries(Range(Iter{state:self.0.state.clone(),marker:PhantomData,})).finish()',
+ ('iter.rs', "impl<K, V: core::fmt::Debug> core::fmt::Debug for ValuesMut<'_, K, V> {", 'fn fmt('):
+  'f.debug_list().entries(Iter{state:self.0.state.clone(),marker:PhantomData,}.map(|(_,v)|v),).finish()',
+ ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with('):
+  'Self::take_state(&mutself.state,back,retire)',
  # Cursor literals (btree_cursor_literals): the empty map of new_in.
  ('btree_map.rs', '', 'pub const fn new_in('):
   'Self{root:None,height:Checked::new(0),len:Checked::new(0),policy,marker:PhantomData,}',

@@ -264,7 +264,25 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('btree_map.rs', '', 'pub fn root_view('), ('view.rs', VIEW, 'pub fn keys('),
              ('view.rs', VIEW, 'pub fn values('), ('view.rs', '', 'pub fn child('),
              # Search model (part I): the physical order of two range endpoints.
-             ('operations.rs', '', 'fn ordered<')]
+             ('operations.rs', '', 'fn ordered<'),
+             # A-iterator (coordinator decision of 2026-12-19, (b)): the eight borrowed take steps, and
+             # every other builder of an Iter/IterMut and borrower of an IntoIter state (the
+             # iterator-state closure, owner_closure.iter_state_report).
+             ('iter.rs', "impl<'a, K, V> Iterator for Iter<'a, K, V> {", 'fn next(&mut self)'),
+             ('iter.rs', "impl<K, V> DoubleEndedIterator for Iter<'_, K, V> {", 'fn next_back(&mut self)'),
+             ('iter.rs', "impl<'a, K, V> Iterator for IterMut<'a, K, V> {", 'fn next(&mut self)'),
+             ('iter.rs', "impl<K, V> DoubleEndedIterator for IterMut<'_, K, V> {", 'fn next_back(&mut self)'),
+             ('iter.rs', "impl<'a, K, V> Iterator for Range<'a, K, V> {", 'fn next(&mut self)'),
+             ('iter.rs', "impl<K, V> DoubleEndedIterator for Range<'_, K, V> {", 'fn next_back(&mut self)'),
+             ('iter.rs', "impl<'a, K, V> Iterator for RangeMut<'a, K, V> {", 'fn next(&mut self)'),
+             ('iter.rs', "impl<K, V> DoubleEndedIterator for RangeMut<'_, K, V> {", 'fn next_back(&mut self)'),
+             ('iter.rs', "impl<K, V> Clone for Iter<'_, K, V> {", 'fn clone(&self)'),
+             ('iter.rs', "impl<K, V> Default for Iter<'_, K, V> {", 'fn default()'),
+             ('iter.rs', "impl<K, V> Default for IterMut<'_, K, V> {", 'fn default()'),
+             ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for IterMut<'_, K, V> {", 'fn fmt('),
+             ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for RangeMut<'_, K, V> {", 'fn fmt('),
+             ('iter.rs', "impl<K, V: core::fmt::Debug> core::fmt::Debug for ValuesMut<'_, K, V> {", 'fn fmt('),
+             ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -606,6 +624,49 @@ def text_controls(root=ROOT):
              '                an = p;\n                ai = add(i, add(i, 1));')
         return PINS, STATEMENTS
     refused('projected-ordered-body-changed', ordered_changed)
+
+    # A-iterator (coordinator decision of 2026-12-19, (b)): one body-changed control per new pinned body,
+    # each edit made inside its own impl (the eight take steps share their text across impls).
+    def edit_after(path, anchor, old, new):
+        text = path.read_text()
+        assert text.count(anchor) == 1, (path, anchor)
+        start = text.index(anchor)
+        at = text.index(old, start)
+        path.write_text(text[:at] + new + text[at + len(old):])
+
+    iter_rs = 'src/collections/btree_map/iter.rs'
+    a_iterator = []
+    for ty in ('Iter', 'IterMut', 'Range', 'RangeMut'):
+        exact = 'true' if ty in ('Iter', 'IterMut') else 'false'
+        other = 'false' if exact == 'true' else 'true'
+        a_iterator.append((f'projected-{ty.lower()}-next-body-changed', f"impl<'a, K, V> Iterator for {ty}<'a, K, V> {{",
+                           f'take::<{exact}>(false)', f'take::<{other}>(false)'))
+        a_iterator.append((f'projected-{ty.lower()}-next-back-body-changed',
+                           f"impl<K, V> DoubleEndedIterator for {ty}<'_, K, V> {{",
+                           f'take::<{exact}>(true)', f'take::<{other}>(true)'))
+    a_iterator += [
+        ('projected-iter-clone-body-changed', "impl<K, V> Clone for Iter<'_, K, V> {",
+         'state: self.state.clone(),', 'state: BorrowState::empty(),'),
+        ('projected-iter-default-body-changed', "impl<K, V> Default for Iter<'_, K, V> {",
+         'state: BorrowState::empty(),', 'state: BorrowState::empty().clone(),'),
+        ('projected-itermut-default-body-changed', "impl<K, V> Default for IterMut<'_, K, V> {",
+         'state: BorrowState::empty(),', 'state: BorrowState::empty().clone(),'),
+        ('projected-itermut-fmt-body-changed',
+         "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for IterMut<'_, K, V> {",
+         'state: self.state.clone(),', 'state: BorrowState::empty(),'),
+        ('projected-rangemut-fmt-body-changed',
+         "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for RangeMut<'_, K, V> {",
+         'state: self.0.state.clone(),', 'state: BorrowState::empty(),'),
+        ('projected-valuesmut-fmt-body-changed', "impl<K, V: core::fmt::Debug> core::fmt::Debug for ValuesMut<'_, K, V> {",
+         'state: self.0.state.clone(),', 'state: BorrowState::empty(),'),
+        ('projected-take-with-body-changed', 'pub(super) fn take_with(',
+         'Self::take_state(&mut self.state, back, retire)', 'Self::take_state(&mut self.state, !back, retire)'),
+    ]
+    for name, anchor, old, new in a_iterator:
+        def changed(work, anchor=anchor, old=old, new=new):
+            edit_after(work / iter_rs, anchor, old, new)
+            return PINS, STATEMENTS
+        refused(name, changed)
     def other_stub(work):
         edit(work / HARNESSES, '#[kani::stub_verified(node::edges)]\nfn sample_merge_internal_deletion_underflow',
              '#[kani::stub_verified(node::fix)]\nfn sample_merge_internal_deletion_underflow')

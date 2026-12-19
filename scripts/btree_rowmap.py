@@ -101,13 +101,13 @@ ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the pro
 
 
 def row(status, kernels=(), theorem=None, callers=(), projection=(), local_step=(), model=(), map_words=False,
-        caller=None, pins_needed=(), labels=(), view_builders=False):
+        caller=None, pins_needed=(), labels=(), view_builders=False, iter_states=False):
     """One contract. `projection`: new reviewed projections (each a new trust item, owner);
     `local_step`: Kani local steps not built; `model`: models or theorem uses that do not exist."""
     blockers = dict(projection=list(projection), local_step=list(local_step), model=list(model))
     return dict(status=status, kernels=list(kernels), caller=caller, theorem=theorem, callers=list(callers),
                 pins_needed=list(pins_needed), blockers=blockers, map_words=map_words, labels=list(labels),
-                view_builders=view_builders,
+                view_builders=view_builders, iter_states=iter_states,
                 missing=[f'{kind}: {item}' for kind, items in (('new projection', projection),
                                                                ('local step', local_step), ('model', model))
                          for item in items])
@@ -142,8 +142,9 @@ MAP = {
                                     'rem_leaf_is_remove_leaf, ' + REMOVAL + ', ' + REMOVAL_PATHS + ', ' + ITER,
                                     ['remove_at'], labels=[ITER_LABEL]),
     'btree_actual_leaf_edge': row('candidate', [], RANK, callers=['BorrowState'], map_words=True,
-                                  labels=[RANK_LABEL]),
+                                  labels=[RANK_LABEL], iter_states=True),
     'btree_actual_drop_skip': row('candidate', [], RANK, callers=['IntoIter::drop_next'], map_words=True,
+                                  iter_states=True,
                                   labels=[RANK_LABEL, 'held back (coordinator, 2026-12-18): the needs_drop block '
                                           'of drop_next; drop_pair on a possibly deferred node is not modelled '
                                           '(btree_rowcheck.UNMODELLED)']),
@@ -195,11 +196,11 @@ MAP = {
     'btree_cursor_literals': row('candidate', [], LITERALS, callers=['State::new', 'State::empty', 'State::clone',
                                                                     'range_state', 'try_retain', 'ExtractIf::fmt',
                                                                     'new_in', 'into_iter'],
-                                 map_words=True, labels=[LITERAL_LABEL]),
+                                 map_words=True, labels=[LITERAL_LABEL], iter_states=True),
     # Range and view model (part H): interval of a range state; views of the borrowed tree.
     'btree_borrow_interval_caller': row('candidate', [], INTERVAL, caller='btree_borrow_interval_caller',
                                         callers=['BorrowState::interval', 'try_range', 'try_range_mut'],
-                                        labels=[INTERVAL_LABEL]),
+                                        labels=[INTERVAL_LABEL], iter_states=True),
     'btree_shrink_caller': row('candidate', [], 'shrink_root_words, rem_props, border_props, ' + REMOVAL_PATHS
                                + ', split_off_valid, ' + ITER, caller='btree_shrink_caller', callers=['shrink_root'],
                                map_words=True, labels=[ITER_LABEL]),

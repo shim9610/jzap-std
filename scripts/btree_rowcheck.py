@@ -149,7 +149,7 @@ def entry_calls(root, names):
         text = owner_closure.strip_comments((Path(root) / file).read_text())
         skip = owner_closure.btree_kani_regions(text)
         for name in names:
-            for m in re.finditer(r'(?<![\w.])' + name + r'\b', text):
+            for m in re.finditer(r'(?<!\w)' + re.escape(name) + r'\b', text):
                 if text[max(0, m.start() - 3):m.start()] == 'fn ':
                     continue
                 line = text.count('\n', 0, m.start()) + 1
@@ -178,6 +178,23 @@ def projected_spans(root=ROOT):
 
 def inside_projected(spans, file, line):
     return line is not None and any(a <= line <= b for a, b in spans.get(file, ()))
+
+
+def twin_sites(spans, names, bindings):
+    """Sites in a function that shares its name with a pinned body of the same file but lies
+    outside every pinned span. When the source has none (every same-named body is pinned), the
+    controls use a synthetic one: a real binding line outside the pinned spans of a file with a
+    pinned body, renamed to that body's function, so the same defect is still checked."""
+    twins = [b['site'] for b in bindings if (b['site']['file'], b['site']['function']) in names
+             and not inside_projected(spans, b['site']['file'], b['site'].get('line'))]
+    if twins:
+        return twins
+    for file, function in sorted(names):
+        for b in bindings:
+            site = b['site']
+            if site['file'] == file and not inside_projected(spans, file, site.get('line')):
+                return [dict(site, function=function, synthetic=True)]
+    return []
 
 
 def projected_functions():
@@ -444,14 +461,16 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
     # not that body (e.g. `Pool::next` beside the pinned `PlanningStream::next`).
     spans = projected_spans()
     names = projected_functions()
-    twins = [b['site'] for b in bindings if (b['site']['file'], b['site']['function']) in names
-             and not inside_projected(spans, b['site']['file'], b['site'].get('line'))]
+    twins = twin_sites(spans, names, bindings)
     if twins:
         twin = twins[0]
         moved = [(b['contract'], premise_status.premise(b['contract'])['status'],
                   dict(b['site'], file=twin['file'], function=twin['function'], line=twin['line'])
                   if b['contract'] == target else b['site']) for b in bindings]
         refused('row-in-a-same-named-unpinned-body', rows=moved)
+        # The receipt names the twin used: natural (in the source) or synthetic (no natural twin).
+        results[-1]['twin'] = dict(kind='synthetic' if twin.get('synthetic') else 'natural',
+                                   file=twin['file'], function=twin['function'], line=twin['line'])
     else:
         results.append(dict(name='row-in-a-same-named-unpinned-body', detected=False,
                             status='not run: no same-named unpinned body in the source'))
@@ -494,8 +513,7 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
     _spans = projected_spans()
     _names = projected_functions()
     _covered = {f for _, functions in WRITERS.values() for f in functions}
-    _twins = [b['site'] for b in _bindings if (b['site']['file'], b['site']['function']) in _names
-              and not inside_projected(_spans, b['site']['file'], b['site'].get('line'))]
+    _twins = twin_sites(_spans, _names, _bindings)
     if _twins:
         twin = _twins[0]
         writer = sorted(_covered)[0]
@@ -503,6 +521,9 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
                      [dict(disposition='model-theorem', function=writer, file=twin['file'], line=twin['line'],
                            context='BTreeMap')])
         refused('map-word-store-in-a-same-named-unpinned-writer', map_words=stray)
+        # The receipt names the twin used: natural (in the source) or synthetic (no natural twin).
+        results[-1]['twin'] = dict(kind='synthetic' if twin.get('synthetic') else 'natural',
+                                   file=twin['file'], function=twin['function'], line=twin['line'])
     else:
         results.append(dict(name='map-word-store-in-a-same-named-unpinned-writer', detected=False,
                             status='not run: no unpinned line in a file with a pinned body'))
@@ -523,18 +544,37 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
         shutil.rmtree(work)
     # Entries (group A, bytes): a use of an entry outside the pinned bodies, as a call and as a
     # function item, refuses every contract that names the entry.
-    entry_rows = [c for c in moving if btree_rowmap.MAP[c].get('entries')]
     plan = '        let (mut left, mut right) = (PlanningStream::new(self), PlanningStream::new(other));\n'
     entry_defects = [
-        ('unpinned-call-of-an-entry',
+        ('unpinned-call-of-an-entry', 'allocated_bytes',
          '        if let Some(n) = other.root {\n'
          '            let _ = unsafe { Self::allocated_bytes(n, 0) };\n        }\n'),
-        ('unpinned-entry-as-a-function-item',
+        ('unpinned-entry-as-a-function-item', 'allocated_bytes',
          '        let _walk: unsafe fn(_, usize) -> Result<usize, Error> = Self::allocated_bytes;\n'),
+        ('unpinned-call-of-take-with', 'take_with',
+         '        let _ = |s: &mut IntoIter<K, V, P>| s.take_with(false, |_, _| {});\n'),
+        ('unpinned-call-of-advance-owned', 'advance_owned',
+         '        if let Some(c) = left.state.front {\n'
+         '            unsafe { left.state.advance_owned(c, false, |_, _| {}) };\n        }\n'),
+        ('unpinned-call-of-take-state', 'take_state',
+         '        let _ = |s: &mut IntoIter<K, V, P>| IntoIter::take_state(&mut s.state, false, |_, _| {});\n'),
+        # Descend (coordinator decision of 2026-12-20): a descent from an unpinned place.
+        ('unpinned-call-of-cursor-first', 'Cursor::first',
+         '        if let Some(r) = self.root {\n            let _ = unsafe { Cursor::first(r, 0) };\n        }\n'),
+        ('unpinned-call-of-cursor-last', 'Cursor::last',
+         '        if let Some(r) = self.root {\n            let _ = unsafe { Cursor::last(r, 0) };\n        }\n'),
+        ('unpinned-call-of-self-first', 'Self::first',
+         '        let _ = |r| unsafe { Self::first(r, 0) };\n'),
+        ('unpinned-call-of-self-last', 'Self::last',
+         '        let _ = |r| unsafe { Self::last(r, 0) };\n'),
+        ('unpinned-call-of-self-edge', 'Self::edge',
+         '        let _ = |r| unsafe { Self::edge(r, 0, false) };\n'),
     ]
-    for name, extra in entry_defects:
+    for name, entry, extra in entry_defects:
+        entry_rows = [c for c in moving if entry in btree_rowmap.MAP[c].get('entries', [])]
         if not entry_rows:
-            results.append(dict(name=name, detected=False, status='not run: no entry row would move at baseline'))
+            results.append(dict(name=name, detected=False,
+                                status=f'not run: no row naming the entry {entry} would move at baseline'))
             continue
         work = Path(tempfile.mkdtemp(prefix='btree-rowcheck-', dir=ROOT / 'target/verification'))
         shutil.copytree(ROOT / 'src', work / 'src')

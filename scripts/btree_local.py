@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: 'a110e8db7d353b8b4806c40b84dbba1afe256fdedb874dd6e6f0308c1c95d59a',
+    MODEL: '1b3449fd9836185bac5e306fc39de1afc9ee4213d174b27054aa79bff1105030',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -211,6 +211,7 @@ ITER = "impl<'a, K, V> Iter<'a, K, V> {"
 ITERMUT = "impl<'a, K, V> IterMut<'a, K, V> {"
 PLAN = "impl<'a, K, V> PlanningStream<'a, K, V> {"
 DEBUG = "core::fmt::Debug\n    for ExtractIf<'_, K, V, P, F, E>\n{"
+POOL = 'impl<K, V, P: AllocationPolicy, const ALLOCATE: bool> Pool<K, V, P, ALLOCATE> {'
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
              ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
@@ -302,9 +303,15 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('view/bplus/fixed/range.rs', '', 'fn open_leaf('),
              # Bytes walk (group A, bytes): the source-tree walk of try_append, read with the view
              # model (each call names a node of the valid tree at the height left below it).
-             ('bulk.rs', '', 'unsafe fn allocated_bytes(')]
+             ('bulk.rs', '', 'unsafe fn allocated_bytes('),
+             # retire_chain (coordinator decision of 2026-12-20): the retire sinks of try_append's pool
+             # (the only caller of take_with, and the recycle by layout kind).
+             ('bulk.rs', POOL, 'unsafe fn retire(&mut self, n: Link<K, V>, h: usize)'),
+             ('bulk.rs', POOL, 'fn next(&mut self, stream: &mut IntoIter<K, V, P>)'),
+             # Descend (coordinator decision of 2026-12-20): the first and last pair reads.
+             ('btree_map.rs', '', 'pub fn first_key_value('), ('btree_map.rs', '', 'pub fn last_key_value(')]
 # Theorems of part B that must be present in the verified model.
-THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
+THEOREMS = ['retire_front', 'retire_back', 'retire_last', 'walk_height', 'merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
             'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
             'split_refines', 'insert_refines', 'node_ok_is_model_node',
@@ -336,7 +343,7 @@ MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 270
+MINIMUM_VERIFIED = 274
 
 
 def strip(text):
@@ -721,6 +728,14 @@ def text_controls(root=ROOT):
          'fn open_leaf(', 'self.more_leaves = limit == N;', 'self.more_leaves = true;'),
         ('projected-allocated-bytes-body-changed', 'src/collections/btree_map/bulk.rs',
          'unsafe fn allocated_bytes(', 'for i in 0..=node::len(n) {', 'for i in 0..=node::len(n).wrapping_add(1) {'),
+        ('projected-pool-retire-body-changed', 'src/collections/btree_map/bulk.rs', POOL,
+         'if h == 0 {\n                self.leaves.recycle(n, h)', 'if h <= 1 {\n                self.leaves.recycle(n, h)'),
+        ('projected-pool-next-body-changed', 'src/collections/btree_map/bulk.rs', POOL,
+         'stream.take_with(false, |n, h| {', 'stream.take_with(true, |n, h| {'),
+        ('projected-first-key-value-body-changed', 'src/collections/btree_map.rs', 'pub fn first_key_value(',
+         'let c = self.first_cursor()?;', 'let c = self.last_cursor()?;'),
+        ('projected-last-key-value-body-changed', 'src/collections/btree_map.rs', 'pub fn last_key_value(',
+         'let c = self.last_cursor()?;', 'let c = self.first_cursor()?;'),
     ]
     for name, file, anchor, old, new in found_slot:
         def changed(work, file=file, anchor=anchor, old=old, new=new):
@@ -954,6 +969,26 @@ VERUS_CONTROLS = [
     ('first-names-above-the-leaf', MODEL,
      "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 0 }, d) && at(t, d).count <= 11,",
      "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 1 }, d) && at(t, d).count <= 11,"),
+    # Retire model (part K, retire_chain): each defect re-reads or re-retires a node of the
+    # retired set, or passes a retire walk a height other than the node's own.
+    ('front-walk-retires-the-stop-node', MODEL,
+     "q2.len() < p.len() <= qf.len() && p == qf.subrange(0, p.len() as int)",
+     "q2.len() <= p.len() <= qf.len() && p == qf.subrange(0, p.len() as int)"),
+    ('back-walk-retires-the-stop-node', MODEL,
+     "q2.len() < p.len() <= qb.len() && p == qb.subrange(0, p.len() as int)",
+     "q2.len() <= p.len() <= qb.len() && p == qb.subrange(0, p.len() as int)"),
+    ('front-step-reads-a-stale-retired-set', MODEL,
+     "rem > 1, dead_ok(t, h, r, prank(t, h, qf, i), prank(t, h, qb, j)),",
+     "rem > 1, dead_ok(t, h, r, prank(t, h, qf, i) + 1, prank(t, h, qb, j)),"),
+    ('back-step-reads-a-stale-retired-set', MODEL,
+     "1 < rem, dead_ok(t, h, r, prank(t, h, qf, i), prank(t, h, qb, j)),",
+     "1 < rem, dead_ok(t, h, r, prank(t, h, qf, i), (prank(t, h, qb, j) - 1) as nat),"),
+    ('last-walk-with-a-stale-retired-set', MODEL,
+     "        dead_ok(t, h, r, prank(t, h, q, i), prank(t, h, q, i)),",
+     "        dead_ok(t, h, r, prank(t, h, q, i) + 1, prank(t, h, q, i) + 1),"),
+    ('retire-height-from-the-leaf', MODEL,
+     "pub open spec fn walk_ht(h: nat, q: Seq<nat>, k: nat) -> nat { ((h - q.len()) as nat + k) as nat }",
+     "pub open spec fn walk_ht(h: nat, q: Seq<nat>, k: nat) -> nat { k }"),
     ('insert-cursor-at-the-pair-count', MODEL,
      "        npath(u, h2, q) && q.len() == h2 && at(u, q) == p && i < p.count",
      "        npath(u, h2, q) && q.len() == h2 && at(u, q) == p && i + 1 < p.count"),

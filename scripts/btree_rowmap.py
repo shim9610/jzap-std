@@ -89,6 +89,14 @@ INTERVAL = 'range_start, bounds_ok, ends_ok, linked_inj, interval_words, bor_int
 INTERVAL_LABEL = ('range model: each endpoint of range_state names a pair of the valid tree (index below a count '
                   'of at most 11); interval reads the child next to an internal pair, which exists')
 VIEW = 'root_view_ok, view_count_ok, view_child_ok'
+RETIRE = ('retire_front, retire_back, retire_last, walk_height, own_start, own_front, own_back, own_inv_step, '
+          'own_last, next_ok, prev_ok, climb_front, climb_back, contains, enames_unique, linked_inj')
+RETIRE_LABEL = ('retire model (part K): a ghost set of retired paths stays outside the live ranks; each step reads and '
+                'retires only nodes that meet the live ranks before it (none read after its retirement, none retired '
+                'twice), and the walk passes each node its own height (layout kind); the ledger side of '
+                'deallocate/recycle and the needs_drop branch of drop_next stay stated')
+RETIRE_ENTRIES = ['advance_owned', 'take_state', 'take_with']
+DESCEND_ENTRIES = ['Cursor::first', 'Cursor::last', 'Self::first', 'Self::last', 'Self::edge']
 SEARCH_LABEL = ('search model: each node the search, a bound or a parent walk reads is a node of the valid tree on a '
                 'path (count <= 11, edge index <= count); a parent link is the edge one level up (linked)')
 INSERT_CURSOR_LABEL = ('insert-cursor model: the cursor commit_fit / commit_insert return names the leaf piece that '
@@ -258,6 +266,23 @@ MAP = {
     # A-iterator (coordinator decisions of 2026-12-19): the cursor steps, the owning and ExtractIf state
     # steps, the borrowed take steps and BorrowState::remaining. Each enclosing body is pinned; every
     # state read comes from a builder under the iterator-state closure.
+    # retire_chain (coordinator decision of 2026-12-20): the retire walk of advance_owned and the
+    # deallocate of IntoIter::take, on the retired-set theorems of part K. The callers of
+    # advance_owned, take_state and take_with (the only places a retire closure is given) are
+    # scanned by the checker and must lie inside pinned bodies.
+    'btree_retire_chain_caller': row('candidate', [], RETIRE, caller='btree_retire_chain_caller',
+                                     callers=['IntoIter::take_state', 'IntoIter::drop_next', 'PlanningStream::next'],
+                                     map_words=True, iter_states=True, labels=[RANK_LABEL, RETIRE_LABEL],
+                                     entries=RETIRE_ENTRIES),
+    # Coordinator decision of 2026-12-20, option (A): the row stays stated.
+    'btree_cursor': row('needs-model', [], RETIRE, callers=['IntoIter::take'], map_words=True, iter_states=True,
+                        labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES,
+                        model=['deallocate caller: ledger side (policy handoff iter.rs:870, charge token '
+                               'Tracked::assume_new) not proved; tree words covered by retire_front/back/last, '
+                               'dead_ok, walk_height']),
+    'btree_descend_caller': row('candidate', [], RETIRE + ', root_view_ok, first_names, bor_new, bor_step',
+                                caller='btree_descend_caller', map_words=True, iter_states=True,
+                                labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES + DESCEND_ENTRIES),
     'btree_cursor_step_caller': row('candidate', [], 'next_ok, prev_ok, extract_step, extract_start, own_start, '
                                     'own_front, own_back, own_inv_step, own_last, linked_inj',
                                     caller='btree_cursor_step_caller',

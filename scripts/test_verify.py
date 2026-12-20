@@ -3924,6 +3924,10 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-traversal-requested-node-body-changed',
                           'projected-fixed-open-leaf-body-changed',
                           'projected-allocated-bytes-body-changed',
+                          'projected-pool-retire-body-changed',
+                          'projected-pool-next-body-changed',
+                          'projected-first-key-value-body-changed',
+                          'projected-last-key-value-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4098,8 +4102,10 @@ class BTreeRowCheckTests(unittest.TestCase):
 
     def test_a_row_must_lie_inside_a_pinned_body_not_beside_a_namesake(self):
         # A pinned body is located by its anchor and head, so a function of the same name in
-        # another impl of the same file (Pool::next beside the pinned PlanningStream::next) is not
-        # a projected body; the checker refuses a row there by line, not by name.
+        # another impl of the same file is not a projected body unless it is pinned under its own
+        # anchor; the checker refuses a row there by line, not by name. Pool::next, beside the
+        # pinned PlanningStream::next, is pinned under the Pool anchor since retire_chain
+        # (2026-12-20); each `next` lies in its own span.
         import btree_bindings
         import btree_rowcheck as rc
         spans = rc.projected_spans(ROOT)
@@ -4110,7 +4116,9 @@ class BTreeRowCheckTests(unittest.TestCase):
                  if b['site']['file'] == bulk and b['site']['function'] == 'next'}
         self.assertIn((bulk, 'next'), names)
         self.assertTrue(rc.inside_projected(spans, bulk, nexts['PlanningStream']['line']))
-        self.assertFalse(rc.inside_projected(spans, bulk, nexts['Pool']['line']))
+        self.assertTrue(rc.inside_projected(spans, bulk, nexts['Pool']['line']))
+        own = [[s for s in spans[bulk] if s[0] <= nexts[k]['line'] <= s[1]] for k in ('PlanningStream', 'Pool')]
+        self.assertTrue(own[0] and own[1] and not set(own[0]) & set(own[1]))
         self.assertFalse(rc.inside_projected(spans, bulk, None))
 
     def test_the_node_view_builders_are_pinned(self):
@@ -4167,9 +4175,9 @@ class BTreeRowCheckTests(unittest.TestCase):
         flagged = sorted(c for c, r in btree_rowmap.MAP.items() if r.get('iter_states'))
         self.assertEqual(flagged, ['btree_actual_drop_skip', 'btree_actual_leaf_edge',
                                    'btree_borrow_interval_caller', 'btree_borrow_remaining_caller',
-                                   'btree_borrow_take_caller', 'btree_cursor_literals',
-                                   'btree_cursor_step_caller', 'btree_found_slot_caller',
-                                   'btree_state_take_caller'])
+                                   'btree_borrow_take_caller', 'btree_cursor', 'btree_cursor_literals',
+                                   'btree_cursor_step_caller', 'btree_descend_caller', 'btree_found_slot_caller',
+                                   'btree_retire_chain_caller', 'btree_state_take_caller'])
         out = ROOT / 'target/verification/test-iter-states'
         words = owner_closure.map_word_report(ROOT, out / 'map-words')
         report = owner_closure.iter_state_report(ROOT, out, words)
@@ -4236,6 +4244,69 @@ class BTreeRowCheckTests(unittest.TestCase):
             self.assertEqual(sum(not rc.inside_projected(spans, f, line) for f, line in uses), 1)
         finally:
             shutil.rmtree(work)
+
+    def test_every_use_of_a_retire_entry_lies_in_a_pinned_body(self):
+        # retire_chain: every use of `take_with`, `take_state` and `advance_owned` is found by the
+        # scanner and lies inside a pinned projected body (`take_with` only in `Pool::next` among the
+        # bulk bodies); an unpinned call elsewhere is found and lies outside.
+        import btree_rowcheck as rc
+        import btree_rowmap
+        names = ['advance_owned', 'take_state', 'take_with']
+        for contract in ('btree_retire_chain_caller', 'btree_cursor'):
+            self.assertEqual(btree_rowmap.MAP[contract]['entries'], names)
+        spans = rc.projected_spans(ROOT)
+        uses = rc.entry_calls(ROOT, names)
+        self.assertEqual({name: len(uses[name]) for name in names},
+                         dict(advance_owned=4, take_state=2, take_with=1))
+        self.assertTrue(all(rc.inside_projected(spans, f, line) for name in names for f, line in uses[name]))
+        work = Path(tempfile.mkdtemp(prefix='retire-entry-', dir=ROOT / 'target/verification'))
+        try:
+            shutil.copytree(ROOT / 'src', work / 'src')
+            path = work / 'src/collections/btree_map/bulk.rs'
+            anchor = '        let (mut left, mut right) = (PlanningStream::new(self), PlanningStream::new(other));\n'
+            text = path.read_text()
+            self.assertEqual(text.count(anchor), 1)
+            path.write_text(text.replace(anchor, anchor + '        let _ = |s: &mut IntoIter<K, V, P>| '
+                                         's.take_with(false, |_, _| {});\n'))
+            spans = rc.projected_spans(work)
+            uses = rc.entry_calls(work, ['take_with'])['take_with']
+            self.assertEqual(len(uses), 2)
+            self.assertEqual(sum(not rc.inside_projected(spans, f, line) for f, line in uses), 1)
+        finally:
+            shutil.rmtree(work)
+
+    def test_every_use_of_a_descend_entry_lies_in_a_pinned_body(self):
+        # Descend: every use of the descent entries is found by the scanner and lies inside a pinned
+        # projected body; `first_key_value` and `last_key_value` are pinned bodies.
+        import btree_rowcheck as rc
+        import btree_rowmap
+        names = ['Cursor::first', 'Cursor::last', 'Self::first', 'Self::last', 'Self::edge']
+        self.assertEqual(btree_rowmap.MAP['btree_descend_caller']['entries'],
+                         ['advance_owned', 'take_state', 'take_with'] + names)
+        self.assertNotIn('pins_needed', {k for k, v in btree_rowmap.MAP['btree_descend_caller'].items() if v})
+        self.assertIn(('src/collections/btree_map.rs', 'first_key_value'), rc.projected_functions())
+        self.assertIn(('src/collections/btree_map.rs', 'last_key_value'), rc.projected_functions())
+        spans = rc.projected_spans(ROOT)
+        uses = rc.entry_calls(ROOT, names)
+        self.assertEqual({name: len(uses[name]) for name in names},
+                         {'Cursor::first': 2, 'Cursor::last': 3, 'Self::first': 1, 'Self::last': 1, 'Self::edge': 6})
+        self.assertTrue(all(rc.inside_projected(spans, f, line) for name in names for f, line in uses[name]))
+
+    def test_a_synthetic_twin_stands_in_when_every_same_named_body_is_pinned(self):
+        # With `Pool::next` pinned there is no same-named unpinned body left; the twin controls then
+        # use a real binding line outside the pinned spans, renamed to a pinned function.
+        import btree_bindings
+        import btree_rowcheck as rc
+        _, bindings = btree_bindings.check()
+        spans, names = rc.projected_spans(), rc.projected_functions()
+        twins = rc.twin_sites(spans, names, bindings)
+        self.assertEqual(len(twins), 1)
+        twin = twins[0]
+        self.assertTrue(twin.get('synthetic'))
+        self.assertIn((twin['file'], twin['function']), names)
+        self.assertFalse(rc.inside_projected(spans, twin['file'], twin['line']))
+        natural = [dict(contract='x', site=dict(file='src/collections/btree_map/bulk.rs', function='next', line=1))]
+        self.assertEqual(rc.twin_sites(spans, names, natural), [natural[0]['site']])
 
     def test_a_map_word_store_is_covered_only_inside_its_pinned_writer(self):
         import btree_rowcheck as rc

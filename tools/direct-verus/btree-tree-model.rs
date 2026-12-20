@@ -5334,3 +5334,143 @@ pub proof fn insert_returns_the_pair(t: Tree, h: nat, path: Seq<nat>)
 
 }
 }
+
+pub mod retire_model {
+use vstd::prelude::*;
+use super::*;
+use super::iter_model::*;
+use super::rank_model::*;
+verus! {
+
+// Part K: the retire history of an owning iterator (coordinator decision of 2026-12-20,
+// retire_chain). The model tree is the tree at `IntoIter` creation; the product frees or
+// reuses a node when `advance_owned` retires it. `r` is a ghost set of the paths retired so
+// far. `dead_ok` says each of them lies outside the live ranks `[a, b]`, so a node that meets
+// the live ranks was never retired. Every step reads and retires only nodes that meet the
+// live ranks before it, and leaves every retired node outside the live ranks after it: no
+// node is read after it is retired, and none is retired twice.
+pub open spec fn dead_ok(t: Tree, h: nat, r: ISet<Seq<nat>>, a: nat, b: nat) -> bool {
+    forall|q: Seq<nat>| #[trigger] r.contains(q) ==> npath(t, h, q) && !meets(t, h, q, a, b + 1)
+}
+
+/// The nodes the parent walk of a front step retires: the prefixes of the taken pair's path
+/// longer than the path of the next pair (none when the step descends or stays in the leaf).
+pub open spec fn front_walk(qf: Seq<nat>, q2: Seq<nat>) -> ISet<Seq<nat>> {
+    ISet::new(|p: Seq<nat>| q2.len() < p.len() <= qf.len() && p == qf.subrange(0, p.len() as int))
+}
+
+/// The nodes the parent walk of a back step retires (mirror of `front_walk`).
+pub open spec fn back_walk(qb: Seq<nat>, q2: Seq<nat>) -> ISet<Seq<nat>> {
+    ISet::new(|p: Seq<nat>| q2.len() < p.len() <= qb.len() && p == qb.subrange(0, p.len() as int))
+}
+
+/// `advance_owned` (front, `remaining > 1`): the step reads the prefixes of the taken pair's
+/// path and of the next pair's path, none of them retired; it retires `front_walk`, none of
+/// them retired before; afterwards every retired node is outside the new live ranks.
+pub proof fn retire_front(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat, rem: nat, r: ISet<Seq<nat>>)
+    requires own_inv(t, h, qf, i, qb, j, rem), rem > 1, dead_ok(t, h, r, prank(t, h, qf, i), prank(t, h, qb, j)),
+    ensures match m_next(t, h, qf, i) {
+        Some((q2, i2)) =>
+            (forall|n: int| 0 <= n <= qf.len() ==> !r.contains(#[trigger] qf.subrange(0, n)))
+            && (forall|n: int| 0 <= n <= q2.len() ==> !r.contains(#[trigger] q2.subrange(0, n)))
+            && dead_ok(t, h, r.union(front_walk(qf, q2)), prank(t, h, q2, i2), prank(t, h, qb, j)),
+        None => false,
+    },
+{
+    valid_is_loose(t, h, true);
+    own_front(t, h, qf, i, qb, j);
+    let a = prank(t, h, qf, i);
+    let b = prank(t, h, qb, j);
+    match m_next(t, h, qf, i) {
+        Some((q2, i2)) => {
+            assert forall|n: int| 0 <= n <= qf.len() implies !r.contains(#[trigger] qf.subrange(0, n)) by {
+                contains(t, h, qf, i, n as nat);
+            }
+            assert forall|n: int| 0 <= n <= q2.len() implies !r.contains(#[trigger] q2.subrange(0, n)) by {
+                contains(t, h, q2, i2, n as nat);
+            }
+            let w = front_walk(qf, q2);
+            assert forall|q: Seq<nat>| #[trigger] r.union(w).contains(q)
+                implies npath(t, h, q) && !meets(t, h, q, a + 1, b + 1) by {
+                if w.contains(q) {
+                    contains(t, h, qf, i, q.len());
+                    assert(off(t, h, qf.subrange(0, q.len() as int)) + sz(t, h, qf.subrange(0, q.len() as int)) == a + 1);
+                }
+            }
+        },
+        None => {},
+    }
+}
+
+/// `advance_owned` (back, `remaining > 1`): the mirror of `retire_front`.
+pub proof fn retire_back(t: Tree, h: nat, qf: Seq<nat>, i: nat, qb: Seq<nat>, j: nat, rem: nat, r: ISet<Seq<nat>>)
+    requires own_inv(t, h, qf, i, qb, j, rem), 1 < rem, dead_ok(t, h, r, prank(t, h, qf, i), prank(t, h, qb, j)),
+    ensures match m_prev(t, h, qb, j) {
+        Some((q2, j2)) =>
+            (forall|n: int| 0 <= n <= qb.len() ==> !r.contains(#[trigger] qb.subrange(0, n)))
+            && (forall|n: int| 0 <= n <= q2.len() ==> !r.contains(#[trigger] q2.subrange(0, n)))
+            && dead_ok(t, h, r.union(back_walk(qb, q2)), prank(t, h, qf, i), prank(t, h, q2, j2)),
+        None => false,
+    },
+{
+    valid_is_loose(t, h, true);
+    own_back(t, h, qf, i, qb, j);
+    let a = prank(t, h, qf, i);
+    let b = prank(t, h, qb, j);
+    match m_prev(t, h, qb, j) {
+        Some((q2, j2)) => {
+            assert forall|n: int| 0 <= n <= qb.len() implies !r.contains(#[trigger] qb.subrange(0, n)) by {
+                contains(t, h, qb, j, n as nat);
+            }
+            assert forall|n: int| 0 <= n <= q2.len() implies !r.contains(#[trigger] q2.subrange(0, n)) by {
+                contains(t, h, q2, j2, n as nat);
+            }
+            let w = back_walk(qb, q2);
+            assert forall|q: Seq<nat>| #[trigger] r.union(w).contains(q)
+                implies npath(t, h, q) && !meets(t, h, q, a, b) by {
+                if w.contains(q) {
+                    contains(t, h, qb, j, q.len());
+                    assert(off(t, h, qb.subrange(0, q.len() as int)) == b);
+                }
+            }
+        },
+        None => {},
+    }
+}
+
+/// `advance_owned` with `remaining == 1`: the final walk reads and retires every prefix of the
+/// last pair's path (front and back name the same rank), none of them retired before.
+pub proof fn retire_last(t: Tree, h: nat, q: Seq<nat>, i: nat, r: ISet<Seq<nat>>)
+    requires valid(t, h, true), npath(t, h, q), i < at(t, q).count,
+        dead_ok(t, h, r, prank(t, h, q, i), prank(t, h, q, i)),
+    ensures forall|n: int| 0 <= n <= q.len() ==> !r.contains(#[trigger] q.subrange(0, n)),
+{
+    valid_is_loose(t, h, true);
+    assert forall|n: int| 0 <= n <= q.len() implies !r.contains(#[trigger] q.subrange(0, n)) by {
+        contains(t, h, q, i, n as nat);
+    }
+}
+
+/// The height a retire walk passes with its `k`-th node: the walk starts at the cursor's
+/// height `h - q.len()` and adds one per parent step, so the `k`-th node `q[..len - k]` gets
+/// `h - q.len() + k`, its own height; the height is 0 exactly for a leaf, the layout kind
+/// `node::layout` selects.
+pub open spec fn walk_ht(h: nat, q: Seq<nat>, k: nat) -> nat { ((h - q.len()) as nat + k) as nat }
+
+pub proof fn walk_height(t: Tree, h: nat, q: Seq<nat>, k: nat)
+    requires valid(t, h, true), npath(t, h, q), k <= q.len(),
+    ensures ({
+        let p = q.subrange(0, q.len() - k);
+        npath(t, h, p) && walk_ht(h, q, k) + p.len() == h
+            && (walk_ht(h, q, k) == 0 <==> at(t, p).kids.len() == 0)
+    }),
+{
+    valid_is_loose(t, h, true);
+    at_loose(t, h, q);
+    let p = q.subrange(0, q.len() - k);
+    prefix_in(t, h, q, (q.len() - k) as nat);
+    at_loose(t, h, p);
+}
+
+}
+}

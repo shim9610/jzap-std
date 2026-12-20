@@ -18416,3 +18416,111 @@ enforced inside `btree_rowcheck.run()` with the two controls above.
 link profiles, and `verify_btree.py --kani --mutations`. The counts above come
 from the checker and the certificate's own disposition, not from a full
 certificate run.
+
+### Unit 3 checkpoint 3: the retire chain and the descend rows (2026-12-20)
+
+**Contract `btree_retire_chain_caller`** (6 rows, `local-induction@projection`). These are the rows of
+`advance_owned` in `iter.rs` (193, 201, 217, 218, 249, 251): the owned walk reads a node, then retires it
+through the closure its caller gives. The premise is that no node is read after it is retired, that no
+node is retired twice, and that each retire is passed the node's own height (the layout kind). The callers
+that give a retire closure are `IntoIter::take_state`, `IntoIter::drop_next` and `PlanningStream::next`.
+
+**Contract `btree_descend_caller`** (13 rows, `local-induction@projection`). These are the rows of the edge
+descents in `btree_map.rs` (95, 100, 106, 117) and `iter.rs` (49, 51, 66, 68, 416, 418, 434, 436, 437). They
+are discharged by the view model (`root_view_ok`, `first_names`, `bor_new`, `bor_step`) together with the
+retired-set theorems below, since an owned iterator descends over a tree that is partly retired.
+
+**Retire model (part K of `tools/direct-verus/btree-tree-model.rs`).** A ghost set of retired paths
+(`ISet<Seq<nat>>`; in this vstd `Set` is finite and `Set::new` returns an `Option`, so the infinite ghost set
+uses `ISet::new`) stays outside the live ranks. `dead_ok(t, h, r, a, b)` states that every retired path is a tree path
+that does not meet the live ranks `[a, b]`, so a node that meets the live ranks was never retired. The new lemmas:
+
+| Lemma | Statement |
+| --- | --- |
+| `retire_front` | a front step (`remaining > 1`) reads the prefixes of the taken pair's path and of the next pair's path, none of them retired; it retires `front_walk`, none of them retired before; afterwards `dead_ok` holds for the new live ranks |
+| `retire_back` | the mirror for a back step (`back_walk`) |
+| `retire_last` | the final walk (`remaining == 1`) reads and retires every prefix of the last pair's path, none of them retired before |
+| `walk_height` | the `k`-th node of a retire walk gets `walk_ht(h, q, k) = h - q.len() + k`, its own height; the height is 0 exactly for a leaf, the layout kind `node::layout` selects |
+
+Each lemma has its own Verus control, run alone and detected with one error in the targeted lemma:
+
+| Control | Defect |
+| --- | --- |
+| `front-walk-retires-the-stop-node` | the front walk's retired span includes the node it stops on (`<` weakened to `<=`) |
+| `back-walk-retires-the-stop-node` | the back walk's retired span includes the node it stops on (`<` weakened to `<=`) |
+| `front-step-reads-a-stale-retired-set` | the front step's `dead_ok` premise starts one rank late, so the retired set may hold the front rank |
+| `back-step-reads-a-stale-retired-set` | the back step's `dead_ok` premise ends one rank early, so the retired set may hold the back rank |
+| `last-walk-with-a-stale-retired-set` | the last walk's `dead_ok` premise is shifted one rank, so the retired set may hold the live rank |
+| `retire-height-from-the-leaf` | `walk_ht` returns `k` (the height counted from the leaf) instead of `h - q.len() + k` |
+
+**What the model covers, and what stays stated.** The model covers the tree words of every memory access of
+the walk: pointer liveness (`dead_ok`, `retire_front`, `retire_back`, `retire_last`) and the layout height
+(`walk_height`). It does not cover the ledger side of `deallocate`/`recycle` (the policy handoff and the
+charge token) or the `needs_drop` branch of `drop_next`. Those stay stated, as follows.
+
+- **`btree_cursor` (`iter.rs:902`, `IntoIter::take`) stays stated.** This is the `deallocate` call with
+  `node::layout::<K, V>(h)`, the accounting and `Tracked::assume_new()`. Its tree words (pointer liveness and
+  height) are covered by `retire_front`/`retire_back`/`retire_last`, `dead_ok` and `walk_height`; its ledger
+  side (the policy handoff at `iter.rs:870` and the charge token `Tracked::assume_new`) is not proved. The row
+  map records this as `needs-model` with that reason (coordinator decision of 2026-12-20, option A).
+- The ledger-side premise of `deallocate`/`recycle` stays stated in these rows: `btree_cursor` (`iter.rs:902`)
+  itself; `btree_into_iter_handoff` (`iter.rs` 864, `node::free` of the root; 870, `ptr::read(&owner.policy)`);
+  `btree_layout_slot` (`node.rs` 61/63, `node::free` → `deallocate`); `btree_planned_allocation` (`bulk.rs`
+  97/99, `Pool::retire` → `recycle`; also 110, 409, 438, 440; blocked by the append planning credit model).
+- The `needs_drop` branch stays in `btree_actual_drop_skip`, held at `iter.rs:973`.
+
+**Pinned bodies.** Four new projected bodies, each with a text control (63 text controls in all):
+
+| Body | Text control | Defect |
+| --- | --- | --- |
+| `Pool::retire` (`bulk.rs`) | `projected-pool-retire-body-changed` | the leaf test `h == 0` becomes `h <= 1` |
+| `Pool::next` (`bulk.rs`) | `projected-pool-next-body-changed` | `take_with(false, ...)` becomes `take_with(true, ...)` |
+| `first_key_value` (`btree_map.rs`) | `projected-first-key-value-body-changed` | `first_cursor` replaced by `last_cursor` |
+| `last_key_value` (`btree_map.rs`) | `projected-last-key-value-body-changed` | `last_cursor` replaced by `first_cursor` |
+
+`first_key_value` and `last_key_value` are pinned under the widened-projection exception (`4544dd6`).
+
+**Entry-use scan.** The retire contracts name the entries `advance_owned`, `take_state` and `take_with`
+(the only places a retire closure is given); the descend contract also names `Cursor::first`,
+`Cursor::last`, `Self::first`, `Self::last` and `Self::edge`. The entry regex is now `(?<!\w)name\b`, so a
+qualified name does not match inside a longer name. On the current source every use lies inside a pinned
+body (`advance_owned` 4, `take_state` 2, `take_with` 1; `Cursor::first` 2, `Cursor::last` 3, `Self::first` 1,
+`Self::last` 1, `Self::edge` 6). New checker controls, each inserting an unpinned use in `append_plan`:
+
+| Control | Defect |
+| --- | --- |
+| `unpinned-call-of-advance-owned` | an unpinned call of `advance_owned` |
+| `unpinned-call-of-take-state` | an unpinned call of `take_state` |
+| `unpinned-call-of-take-with` | an unpinned call of `take_with` |
+| `unpinned-call-of-cursor-first` | an unpinned call of `Cursor::first` |
+| `unpinned-call-of-cursor-last` | an unpinned call of `Cursor::last` |
+| `unpinned-call-of-self-first` | an unpinned call of `Self::first` |
+| `unpinned-call-of-self-last` | an unpinned call of `Self::last` |
+| `unpinned-call-of-self-edge` | an unpinned call of `Self::edge` |
+
+**Synthetic twin fallback.** The two twin controls (a namesake of a pinned function outside its span must not
+be taken for the pinned body) used `PlanningStream::next` as the natural twin of `Pool::next`. With
+`Pool::next` pinned, every same-named body is pinned, so no natural twin remains. `twin_sites()` then uses a
+synthetic twin: a real binding line outside the pinned spans, renamed to a pinned function (on the current
+source `btree_map.rs:41`, renamed `commit_fit`). It is the same defect, detected on every contract where the
+natural twin was used, and it is used only when no natural twin exists. Each twin control records the twin it
+used in the receipt as `twin = {kind: 'synthetic' | 'natural', file, function, line}`. No control was removed
+or turned into "not run".
+
+**Receipts (git checkout, not counted).** Chain 26 ran the local and sample steps at `d2d005a`; chain 27 ran
+the later steps at `dd83ba7`, which changes only `scripts/btree_rowmap.py` (the `btree_cursor` row), so the
+inputs of `btree_local.py` are the same and its receipts are reused.
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` (chain 26, `d2d005a`) | exit 0; Verus model 274 verified, 0 errors; 9/9 local Kani harnesses pass; 72/72 solver controls detected; 63/63 text controls refused; complete |
+| `btree_local.py --samples` (chain 26) | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` (chain 27, `dd83ba7`) | exit 0; iterator-state closure closed; map-word closure closed; view builders closed; 155 rows in 37 contracts would move (136 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 66 stay, including `btree_cursor` with the reason above; 157/157 controls detected; both twin controls record `kind: synthetic`, `btree_map.rs:41` as `commit_fit` |
+| `btree_rowcheck.run()` (chain 27) | certificate rows 155 = checker rows 155; 38 tokens |
+| `test_verify.py` (chain 27) | 171 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`, chain 27) | PASS (replay `20261220-132527`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+If the certificate counts this checkpoint, `premise-stated-not-proved` would go 287 → 268 and
+`local-induction@projection` 117 → 136 (computed from the checker and the certificate's own disposition,
+not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

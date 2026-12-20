@@ -3915,6 +3915,14 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-occupied-get-body-changed',
                           'projected-occupied-get-mut-body-changed',
                           'projected-occupied-into-mut-body-changed',
+                          'projected-range-clone-body-changed',
+                          'projected-range-size-hint-body-changed',
+                          'projected-range-mut-size-hint-body-changed',
+                          'projected-range-default-body-changed',
+                          'projected-range-mut-default-body-changed',
+                          'projected-node-len-body-changed',
+                          'projected-traversal-requested-node-body-changed',
+                          'projected-fixed-open-leaf-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4174,6 +4182,33 @@ class BTreeRowCheckTests(unittest.TestCase):
                 reasons = result['contracts'][contract]['reasons']
                 self.assertTrue(any('iterator-state builder closure' in r or 'iterator states' in r
                                     for r in reasons), reasons)
+
+    def test_a_range_wrapper_field_leaves_its_wrapper_only_inside_a_pinned_body(self):
+        # Coordinator decision of 2026-12-20, option (ii): tuple field 0 of Range/RangeMut is enforced by
+        # the scanner in the checker run; an unpinned `.0` on an interval state is refused.
+        import btree_rowcheck as rc
+        import owner_closure as oc
+        spans = rc.projected_spans(ROOT)
+        pinned = lambda f, line: rc.inside_projected(spans, f, line)
+        reasons, resolved = oc.range_wrapper_report(ROOT, pinned)
+        self.assertEqual(reasons, [])
+        self.assertTrue(any('local bound to Cleanup' in why for _, why in resolved))
+        self.assertTrue(any('every definition returns a tuple' in why for _, why in resolved))
+        work = Path(tempfile.mkdtemp(prefix='range-wrapper-', dir=ROOT / 'target/verification'))
+        try:
+            shutil.copytree(ROOT / 'src', work / 'src')
+            path = work / 'src/collections/btree_map.rs'
+            anchor = "    pub fn root_view(&self) -> Option<view::NodeView<'_, K, V>> {\n"
+            text = path.read_text()
+            self.assertEqual(text.count(anchor), 1)
+            path.write_text(text.replace(anchor, '    fn probe(&self) -> Option<(&K, &V)>\n    where\n        K: Ord,\n'
+                                         '    {\n        let mut r = self.try_range::<K, _>(..).ok()?;\n'
+                                         '        r.0.next()\n    }\n' + anchor))
+            spans = rc.projected_spans(work)
+            reasons, _ = oc.range_wrapper_report(work, lambda f, line: rc.inside_projected(spans, f, line))
+            self.assertTrue(any('btree_map.rs' in r and 'r.0' in r for r in reasons), reasons)
+        finally:
+            shutil.rmtree(work)
 
     def test_a_map_word_store_is_covered_only_inside_its_pinned_writer(self):
         import btree_rowcheck as rc

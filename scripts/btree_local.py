@@ -288,7 +288,18 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('btree_map.rs', '', 'pub fn get<Q: ?Sized + Ord>('), ('btree_map.rs', '', 'pub fn get_key_value<'),
              ('btree_map.rs', '', 'pub fn get_mut<Q'), ('entry.rs', OCCUPIED, 'pub fn key(&self)'),
              ('entry.rs', OCCUPIED, 'pub fn get(&self)'), ('entry.rs', OCCUPIED, 'pub fn get_mut(&mut self)'),
-             ('entry.rs', OCCUPIED, 'pub fn into_mut(self)')]
+             ('entry.rs', OCCUPIED, 'pub fn into_mut(self)'),
+             # Range-wrapper field closure (coordinator decision of 2026-12-20, option (ii)): the wrapper
+             # bodies that read field 0 or build through Self, and the field-0 reads the scanner cannot
+             # resolve to a tuple struct other than the wrappers (owner_closure.range_wrapper_report).
+             ('iter.rs', "impl<K, V> Clone for Range<'_, K, V> {", 'fn clone(&self)'),
+             ('iter.rs', "impl<'a, K, V> Iterator for Range<'a, K, V> {", 'fn size_hint('),
+             ('iter.rs', "impl<'a, K, V> Iterator for RangeMut<'a, K, V> {", 'fn size_hint('),
+             ('iter.rs', "impl<K, V> Default for Range<'_, K, V> {", 'fn default()'),
+             ('iter.rs', "impl<K, V> Default for RangeMut<'_, K, V> {", 'fn default()'),
+             ('node.rs', '', 'pub(super) unsafe fn len<K, V>('),
+             ('view.rs', "impl<'q, 'a, K: Ord + Borrow<Q>, V, I: Copy + Eq, Q: ?Sized + Ord> Traversal<'q, 'a, K, V, I, Q> {", 'pub fn requested_node('),
+             ('view/bplus/fixed/range.rs', '', 'fn open_leaf(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -462,7 +473,9 @@ def text_controls(root=ROOT):
             for part in (FACTS, HARNESSES, MODEL, PROOFS):
                 (work / part).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(Path(root) / part, work / part)
-            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs', 'iter.rs', 'view.rs'):
+            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs', 'iter.rs', 'view.rs',
+                         'view/bplus/fixed/range.rs'):
+                (work / 'src/collections/btree_map' / file).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(Path(root) / 'src/collections/btree_map' / file, work / 'src/collections/btree_map' / file)
             shutil.copyfile(Path(root) / 'src/collections/btree_map.rs', work / 'src/collections/btree_map.rs')
             pins, statements = change(work)
@@ -686,6 +699,24 @@ def text_controls(root=ROOT):
           'self.at.index()', 'add(self.at.index(), 1)')
          for n, head in (('key', "OccupiedEntry<'a, K, V, P> {\n    pub fn key(&self)"), ('get', 'pub fn get(&self)'),
                          ('get_mut', 'pub fn get_mut(&mut self)'), ('into_mut', 'pub fn into_mut(self)'))]
+    found_slot += [
+        ('projected-range-clone-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<K, V> Clone for Range<'_, K, V> {", 'Self(self.0.clone())', 'Self(Iter::default())'),
+        ('projected-range-size-hint-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<'a, K, V> Iterator for Range<'a, K, V> {", '(0, Some(self.0.state.remaining.get()))', '(0, None)'),
+        ('projected-range-mut-size-hint-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<'a, K, V> Iterator for RangeMut<'a, K, V> {", '(0, Some(self.0.state.remaining.get()))', '(0, None)'),
+        ('projected-range-default-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<K, V> Default for Range<'_, K, V> {", 'Self(Iter::default())', 'Self(Iter::default().clone())'),
+        ('projected-range-mut-default-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<K, V> Default for RangeMut<'_, K, V> {", 'Self(IterMut::default())', 'Self(Default::default())'),
+        ('projected-node-len-body-changed', 'src/collections/btree_map/node.rs', 'pub(super) unsafe fn len<K, V>(',
+         'usize::from((*node.as_ptr()).len.0)', 'usize::from((*node.as_ptr()).len.0) + 1'),
+        ('projected-traversal-requested-node-body-changed', 'src/collections/btree_map/view.rs',
+         "impl<'q, 'a, K: Ord + Borrow<Q>, V, I: Copy + Eq, Q: ?Sized + Ord> Traversal<'q, 'a, K, V, I, Q> {", 'self.pending.map(|x| x.0)', 'self.pending.map(|_| None).flatten()'),
+        ('projected-fixed-open-leaf-body-changed', 'src/collections/btree_map/view/bplus/fixed/range.rs',
+         'fn open_leaf(', 'self.more_leaves = limit == N;', 'self.more_leaves = true;'),
+    ]
     for name, file, anchor, old, new in found_slot:
         def changed(work, file=file, anchor=anchor, old=old, new=new):
             edit_after(work / file, anchor, old, new)

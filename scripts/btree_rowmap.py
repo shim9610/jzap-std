@@ -274,8 +274,12 @@ MAP = {
                                      callers=['IntoIter::take_state', 'IntoIter::drop_next', 'PlanningStream::next'],
                                      map_words=True, iter_states=True, labels=[RANK_LABEL, RETIRE_LABEL],
                                      entries=RETIRE_ENTRIES),
-    'btree_cursor': row('candidate', [], RETIRE, callers=['IntoIter::take'], map_words=True, iter_states=True,
-                        labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES),
+    # Coordinator decision of 2026-12-20, option (A): the row stays stated.
+    'btree_cursor': row('needs-model', [], RETIRE, callers=['IntoIter::take'], map_words=True, iter_states=True,
+                        labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES,
+                        model=['deallocate caller: ledger side (policy handoff iter.rs:870, charge token '
+                               'Tracked::assume_new) not proved; tree words covered by retire_front/back/last, '
+                               'dead_ok, walk_height']),
     'btree_descend_caller': row('candidate', [], RETIRE + ', root_view_ok, first_names, bor_new, bor_step',
                                 caller='btree_descend_caller', map_words=True, iter_states=True,
                                 labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES + DESCEND_ENTRIES),

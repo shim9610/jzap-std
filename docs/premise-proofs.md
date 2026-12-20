@@ -18041,3 +18041,97 @@ The flagged contracts (c) keep their rows under the closure: the same 99 rows as
 certificate counts this checkpoint, `premise-stated-not-proved` stays at 324 against the chain-21
 checkpoint (computed from the checker and the certificate's own disposition, not from a full
 `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+### B-tree group A, A-iterator checkpoint 2: the iterator rows and found_slot (2026-12-20), unverified draft
+
+**Scope.** 35 rows in 5 contracts, under `local-induction@projection` only. Every contract carries
+`iter_states=True` (iterator-state closure) and `map_words=True`. No `src/` change. `btree_cursor`
+(iter.rs 902) is held with `retire_chain` (coordinator decision (d)): its `deallocate(n, layout(h))`
+takes `(n, h)` from the retire walk of `advance_owned`.
+
+| Contract | Rows | Sites | Enclosing bodies (all pinned) |
+| --- | --- | --- | --- |
+| `btree_cursor_step_caller` | 6 | iter.rs 83, 85 (`Cursor::next`), 109, 111 (`Cursor::prev`), 933 (`IntoIter::take_state`); operations.rs 402 (`ExtractIf::try_next`) | `Cursor::next`, `Cursor::prev`, `take_state`, `try_next` |
+| `btree_state_take_caller` | 7 | iter.rs 163, 170, 171, 175, 177, 179 (`State::take`); bulk.rs 69 (`PlanningStream::next`) | `State::take`, `PlanningStream::next` |
+| `btree_borrow_take_caller` | 12 | iter.rs 488, 502, 548, 550 (`BorrowState::take`); `next` / `next_back` of `Iter`, `IterMut`, `Range`, `RangeMut` (583, 600, 645, 661, 768, 783, 808, 823) | `BorrowState::take` and the eight take steps |
+| `btree_borrow_remaining_caller` | 2 | iter.rs 446, 450 (`BorrowState::remaining`) | `BorrowState::remaining` |
+| `btree_found_slot_caller` | 8 | btree_map.rs 317, 329, 346 (`get`, `get_key_value`, `get_mut`), 603 (`try_insert`); entry.rs 58, 62, 66, 70 (`OccupiedEntry::key`, `get`, `get_mut`, `into_mut`) | the seven new found-slot bodies and `try_insert` |
+
+**Premises, per row group, and the theorems that hold them.** The stated premise of every row is the
+tree premise (counts at most 11, cursor and parent indices, heights, node shape).
+
+- `Cursor::next` / `prev`: a cursor that names a pair steps to a pair of the tree, or to none
+  (`next_ok`, `prev_ok`; the climb through `node::parent` is `climb`, the reviewed `linked`
+  projection). Their callers are `State::take`, `lower` and `upper`. Each passes a cursor that names
+  a pair: `state_ok` / `extract_step`, and `search_found_ok` for `lower`/`upper` (moved in the search
+  sub-group).
+- `State::take` and `ExtractIf::try_next`: the ExtractIf state is `state_ok`, from `extract_start` /
+  `range_start` at the start and from `extract_step` after each take and removal. The `remaining`
+  write `sub(remaining, 1)` follows the check `remaining != 0`.
+- `IntoIter::take_state`, `PlanningStream::next`: the owning state is `own_inv`, from `own_start` at
+  `State::new`, kept by `own_inv_step` (and `own_skip` in `drop_next`). The pair read at the frontier
+  is a pair of the tree. `own_last` covers the last pair. The retire walk of `advance_owned` is not
+  part of these rows (`retire_chain`, held).
+- `BorrowState::take` and the eight take steps:
+  - an exact state (`Iter`, `IterMut`: `BorrowState::new`, `remaining`, `clone`, `empty`) keeps
+    `bor_inv` (`bor_new`, `bor_from_owned`, `bor_empty`, `bor_inv_step`);
+  - a range state (`Range`, `RangeMut`: `interval`) has edges of the whole live tree (`bor_interval`,
+    `bor_any_step`);
+  - the taken edge names a pair (`ci < count`), so the key/value reads are in the node.
+- `BorrowState::remaining`: the edges of an owning state (`as_iter`) or the one-pair state of
+  `ExtractIf::fmt` (`bor_from_owned`), and of a range state (`bor_interval`). The leaf back index
+  `j + 1` is at most the count (at most 11).
+- found_slot: `get` / `get_key_value` / `get_mut` / `try_insert` read the slot of
+  `Search::Found(c)` (`search_found_ok`). An `OccupiedEntry`'s cursor comes from one of:
+  - `entry` (found: `search_found_ok`);
+  - `first_entry` / `last_entry` (the end cursors: `ends_ok`, `first_names`);
+  - the insert paths `VacantEntry::try_insert_entry` (`try_insert_at`: `commit_fit`, or
+    `plan_insert` + `commit_insert`) and `try_insert_with`. The leaf step is
+    `place_returns_the_pair`; the steps above it are the new part J, `insert_returns_the_pair`.
+
+  The entry holds the exclusive map borrow. The closure tracks `map`, so no change of the tree
+  through it lies outside a pinned body.
+
+**Part J of the tree model (`insert_cursor_model`).**
+
+- `piece(t, h, path)`: the leaf (or its right half after a leaf split) that holds the inserted pair,
+  and the pair's index in it.
+- `ins_q` / `root_q`: the path of that piece in the tree `ins` / `insert_root` gives.
+- `ins_piece` (induction on the height): at every level, a fit replaces one child, and a split moves
+  whole children into the halves (left half `kids[0..=mid]`, right half `kids[mid+1..]`, the new right
+  child after the edge). So the piece stands, unchanged, at `ins_q` in the half the path names.
+- `insert_returns_the_pair`: `npath(u, h2, root_q)`, `root_q.len() == h2` (a leaf),
+  `at(u, root_q) == piece` and the index is below the piece's count.
+
+The leaf address is the product's `target` node (`cur.node` or the spare `right`); that it stands at
+that path is the reviewed `linked` projection, as in parts E to I.
+
+**Not tracked by the closure** (stated in the closure's comment): the tuple wrappers `Range(Iter)`,
+`RangeMut(IterMut)` and the key/value adapters. Their only field is an `Iter`/`IterMut` value built
+under the closure. The interval state that `try_range` / `try_range_mut` builds is wrapped in
+`Range` / `RangeMut` at once, and their pinned take steps use the range take (`bor_any_step`). That no
+unpinned code takes `range.0` and runs the exact take on an interval state is not scanner-checked
+(tuple field `0`): this is the remaining limit of the closure. The one state over a partially freed
+tree, that of `as_iter`, is exact and built in the pinned `as_iter`.
+
+**Part J alone.** The model with part J, run alone: 270 verified, 0 errors (265 before). The new
+control `insert-cursor-at-the-pair-count` (`i < p.count` changed to `i + 1 < p.count` in
+`insert_returns_the_pair`), run alone: 1 error, 269 verified, no VIR error (detected).
+`MINIMUM_VERIFIED` is 270 and the model pin is updated.
+
+**Receipts (chain 23, git checkout at `3840b1d`, not counted).**
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 270 verified, 0 errors; 9/9 local Kani harnesses pass; 66/66 solver controls detected; 50/50 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; iterator-state closure closed; 134 rows in 34 contracts would move (115 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 87 stay; 77/77 controls detected |
+| `btree_rowcheck.run()` | certificate rows 134 = checker rows 134; 35 tokens |
+| `test_verify.py` (in the chain, git checkout) | 166 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`, same checkout) | PASS (replay `20261220-020250`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+Against checkpoint 1 (99 rows), the 35 rows above are added. If the certificate counts this
+checkpoint, `premise-stated-not-proved` would go 324 → 289 and `local-induction@projection` 80 → 115
+(computed from the checker and the certificate's own disposition, not from a full
+`source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

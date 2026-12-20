@@ -18025,3 +18025,81 @@ With the closure closed they still move.
 | `qualified-literal-beside-a-namesake-struct` | a copy where `fixed/range.rs` defines its own `struct Iter` and builds a path-qualified B-tree `Iter` |
 
 RECEIPTS_PLACEHOLDER_22
+
+### Coordinator verification of the B-tree search sub-group and the pinned-span checker with the iterator-state closure (merge `9412ca1`)
+
+The coordinator merged the B-tree search sub-group `d0a4a51` as `6eb1daf`,
+then the checker checkpoint `de0689c` (pinned-span checker and
+iterator-state closure) as `9412ca1`. The later WIP commits on the session
+branch (`149df9f`, `6c80f2e` and after) are not merged. Neither merge has a
+`src` change, so rule F was not rerun. The coordinator reran the checks
+itself, one at a time, without reusing the session's receipts.
+
+**First tree (`6eb1daf`), stopped before the row checks.**
+
+| Check | Result |
+|---|---|
+| `btree_local.py --kani --verus --controls` | exit 0; `complete: true` |
+| `btree_local.py --samples` | exit 0 |
+| `verify_btree.py` (default options) | exit 0; six Verus groups PASS; `complete= False` (partial run) |
+| Row checks, tests, quick, recount | not run on this tree, on purpose |
+
+The row checks were not run on `6eb1daf`. The session had found that the
+row checker matched rows to pinned bodies by (file, function name), so a
+row moved into a same-named unpinned function would still have been
+granted. The coordinator ordered the fix by pinned span, for rows, kernel
+callers and the map-word writers (`writer_reasons`), and verified the
+fixed checker on the second tree instead. Nothing was counted from
+`6eb1daf`.
+
+**Second tree (`9412ca1`), full chain.**
+
+| Check | Result |
+|---|---|
+| `btree_local.py --kani --verus --controls` | exit 0; receipt `status: pass`, `complete: true`; Verus 265 verified, 0 errors; Kani 9 of 9 harnesses pass; solver controls 65 of 65 detected; text controls 43 of 43 refused |
+| `btree_local.py --samples` | exit 0 |
+| `verify_btree.py` (default options) | exit 0; six Verus groups PASS (original Rust); `complete= False` because `--kani` and `--mutations` were not passed. Partial run. |
+| `btree_rowcheck.py --controls` | exit 0; 29 contracts, 99 rows would move (80 `local-induction@projection`, 19 `model-projection@sampled-kani`); 122 stay; map-word closure closed; 43 of 43 checker controls detected, including `row-in-a-same-named-unpinned-body`, `map-word-store-in-a-same-named-unpinned-writer`, `iter-state-closure-not-run`, `new-iterator-state-builder`, `iterator-state-field-write`, `iterator-state-field-borrow` and `qualified-literal-beside-a-namesake-struct` |
+| `test_verify.py` (git checkout) | 166 tests OK |
+| `check_unsafe_inventory.py` | exit 0 |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261220-021020`) |
+| Recount (`count.py bt10`) | `premise-stated-not-proved` 324; `local-induction@projection` 80; `model-projection@sampled-kani` 19; `unproved` 0 |
+
+The first run of the row-check batch on this tree was cut off by a
+container restart before the recount. Its logs were set aside and not
+counted. The whole batch was rerun from the start; the table gives the
+rerun.
+
+Counted: `premise-stated-not-proved` 331 → 324, all under
+`local-induction@projection`:
+
+| Contract | Rows |
+|---|---|
+| `btree_search_node_caller` | 1 |
+| `btree_replace_key_caller` | 1 |
+| `btree_bound_caller` | 2 |
+| `btree_ordered_caller` | 1 |
+| `btree_count_caller` | 2 |
+
+The four contracts flagged with the iterator-state closure
+(`btree_actual_leaf_edge`, `btree_actual_drop_skip`, `btree_cursor_literals`,
+`btree_borrow_interval_caller`) keep their rows: the closure is run inside
+`btree_rowcheck.run()` and is closed. The row checker reports 122 B-tree
+rows still stated; `iter.rs:973` stays held.
+
+Limits of the 7 moved rows: they rest on the reviewed projection under the
+temporary non-blocking exception (owner, 2026-12-09), with `K = V = ()` and
+free height; `ordered` is a newly projected and pinned body under the
+widened-projection exception (`4544dd6`); the campaign is not run. The
+closures (map words, `NodeView` builders, iterator states) are source scans
+checked by controls, not solver proofs. The iterator-state closure does not
+yet follow tuple field 0 of `Range` and `RangeMut`. No row in this merge
+depends on that; the coordinator has held `btree_borrow_take_caller` from the
+next checkpoint until the closure covers it. The line
+`RECEIPTS_PLACEHOLDER_22` above is the session's unfilled placeholder from
+`de0689c`. The receipts it stands for are the session's own. This section is
+the coordinator's record for this tree.
+
+Not run on this merged tree: `verify_btree.py --kani --mutations`, the full
+`source_certificate.py`, Miri, Loom, the link profiles, and any coordinator
+probe.

@@ -160,6 +160,10 @@ BODIES={
   'ifself.state.remaining.get()==0{returnNone;}letc=self.state.front?;unsafe{letkey=&*node::key(c.node,c.index());self.state.advance_owned(c,false,|_,h|{retired.record_retired(h);});Some(key)}',
  ('bulk.rs', '', 'fn pillar_from_pool<'):
   'letmutmap=BTreeMap::new_in(policy);map.root=Some(pool.take(0)?);whilemap.height.get()<height{letn=pool.take(1)?;ifletSome(child)=map.root{unsafe{node::set_child(n,0,child)};}map.root=Some(n);map.height=Checked::new(add(map.height.get(),1));}Ok(map)',
+ ('bulk.rs', 'impl<K, V, P: AllocationPolicy, const ALLOCATE: bool> Pool<K, V, P, ALLOCATE> {', 'unsafe fn retire(&mut self, n: Link<K, V>, h: usize)'):
+  'unsafe{ifh==0{self.leaves.recycle(n,h)}else{self.branches.recycle(n,h)}};',
+ ('bulk.rs', 'impl<K, V, P: AllocationPolicy, const ALLOCATE: bool> Pool<K, V, P, ALLOCATE> {', 'fn next(&mut self, stream: &mut IntoIter<K, V, P>)'):
+  'stream.take_with(false,|n,h|{unsafe{self.retire(n,h)};})',
  ('bulk.rs', '', 'unsafe fn allocated_bytes('):
   'letmutbytes=node::layout::<K,V>(h).size();unsafe{ifh>0{foriin0..=node::len(n){bytes=bytes.checked_add(Self::allocated_bytes(node::child(n,i),sub(h,1))?).ok_or(Error::Capacity)?;}}}Ok(bytes)',
  ('bulk.rs', '', 'fn bulk_push<'):

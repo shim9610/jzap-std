@@ -3924,6 +3924,8 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-traversal-requested-node-body-changed',
                           'projected-fixed-open-leaf-body-changed',
                           'projected-allocated-bytes-body-changed',
+                          'projected-pool-retire-body-changed',
+                          'projected-pool-next-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4236,6 +4238,52 @@ class BTreeRowCheckTests(unittest.TestCase):
             self.assertEqual(sum(not rc.inside_projected(spans, f, line) for f, line in uses), 1)
         finally:
             shutil.rmtree(work)
+
+    def test_every_use_of_a_retire_entry_lies_in_a_pinned_body(self):
+        # retire_chain: every use of `take_with`, `take_state` and `advance_owned` is found by the
+        # scanner and lies inside a pinned projected body (`take_with` only in `Pool::next` among the
+        # bulk bodies); an unpinned call elsewhere is found and lies outside.
+        import btree_rowcheck as rc
+        import btree_rowmap
+        names = ['advance_owned', 'take_state', 'take_with']
+        for contract in ('btree_retire_chain_caller', 'btree_cursor'):
+            self.assertEqual(btree_rowmap.MAP[contract]['entries'], names)
+        spans = rc.projected_spans(ROOT)
+        uses = rc.entry_calls(ROOT, names)
+        self.assertEqual({name: len(uses[name]) for name in names},
+                         dict(advance_owned=4, take_state=2, take_with=1))
+        self.assertTrue(all(rc.inside_projected(spans, f, line) for name in names for f, line in uses[name]))
+        work = Path(tempfile.mkdtemp(prefix='retire-entry-', dir=ROOT / 'target/verification'))
+        try:
+            shutil.copytree(ROOT / 'src', work / 'src')
+            path = work / 'src/collections/btree_map/bulk.rs'
+            anchor = '        let (mut left, mut right) = (PlanningStream::new(self), PlanningStream::new(other));\n'
+            text = path.read_text()
+            self.assertEqual(text.count(anchor), 1)
+            path.write_text(text.replace(anchor, anchor + '        let _ = |s: &mut IntoIter<K, V, P>| '
+                                         's.take_with(false, |_, _| {});\n'))
+            spans = rc.projected_spans(work)
+            uses = rc.entry_calls(work, ['take_with'])['take_with']
+            self.assertEqual(len(uses), 2)
+            self.assertEqual(sum(not rc.inside_projected(spans, f, line) for f, line in uses), 1)
+        finally:
+            shutil.rmtree(work)
+
+    def test_a_synthetic_twin_stands_in_when_every_same_named_body_is_pinned(self):
+        # With `Pool::next` pinned there is no same-named unpinned body left; the twin controls then
+        # use a real binding line outside the pinned spans, renamed to a pinned function.
+        import btree_bindings
+        import btree_rowcheck as rc
+        _, bindings = btree_bindings.check()
+        spans, names = rc.projected_spans(), rc.projected_functions()
+        twins = rc.twin_sites(spans, names, bindings)
+        self.assertEqual(len(twins), 1)
+        twin = twins[0]
+        self.assertTrue(twin.get('synthetic'))
+        self.assertIn((twin['file'], twin['function']), names)
+        self.assertFalse(rc.inside_projected(spans, twin['file'], twin['line']))
+        natural = [dict(contract='x', site=dict(file='src/collections/btree_map/bulk.rs', function='next', line=1))]
+        self.assertEqual(rc.twin_sites(spans, names, natural), [natural[0]['site']])
 
     def test_a_map_word_store_is_covered_only_inside_its_pinned_writer(self):
         import btree_rowcheck as rc

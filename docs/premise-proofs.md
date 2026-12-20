@@ -18286,3 +18286,61 @@ With the closure in place, the 12 rows of `btree_borrow_take_caller` are counted
 checkpoint 2 rows. If the certificate counts this checkpoint, `premise-stated-not-proved` would go
 324 → 289 and `local-induction@projection` 80 → 115 (computed from the checker and the certificate's own
 disposition, not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+### Coordinator verification of the B-tree iterator rows, `found_slot` and the range-wrapper closure (merge `72970a1`)
+
+The coordinator merged the B-tree checkpoint `e52c4c4` as `72970a1`. That
+merge brings in `6c80f2e`, `3840b1d`, `cffbbd6`, `8ee5761` and `e52c4c4`. It
+has no `src` change, so rule F was not rerun. The only conflict was in this
+file: the session's chain-22 receipts replaced the placeholder line, and the
+coordinator's section for `9412ca1` was kept. The coordinator reran every
+check itself on the merged tree, one at a time, without reusing the
+session's receipts.
+
+Before this merge the coordinator refused to count `btree_borrow_take_caller`
+with the range-wrapper limit only stated. The claim that no unpinned code
+takes `.0` of `Range` or `RangeMut` and runs the exact take on an interval
+state was not checked by any scanner. The session then added
+`owner_closure.range_wrapper_report`, which runs inside
+`btree_rowcheck.run()`, together with controls (`8ee5761`).
+
+| Check | Result |
+|---|---|
+| `btree_local.py --kani --verus --controls` | first attempt stopped at the coordinator's 30-minute job limit (not counted; log set aside); rerun exit 0; receipt `status: pass`, `complete: true`; Verus 270 verified, 0 errors; Kani 9 of 9 pass; solver controls 66 of 66 detected; text controls 58 of 58 refused |
+| `btree_local.py --samples` | exit 0 |
+| `verify_btree.py` (default options) | exit 0; six Verus groups PASS (original Rust); `complete= False` because `--kani` and `--mutations` were not passed. Partial run. |
+| `btree_rowcheck.py --controls` | exit 0; 34 contracts, 134 rows would move (115 `local-induction@projection`, 19 `model-projection@sampled-kani`); 87 stay; map-word closure closed; 122 of 122 checker controls detected, including `range-field-exact-take-outside-pinned`, `range-pattern-outside-the-pinned-bodies`, `range-field-in-a-wrapper-impl`, `range-field-through-a-shadowed-local` and `range-wrapper-through-a-macro-impl` |
+| `test_verify.py` (git checkout) | 167 tests OK |
+| `check_unsafe_inventory.py` | exit 0 |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`) | PASS (replay `20261220-071609`) |
+| Recount (`count.py bt11`) | `premise-stated-not-proved` 289; `local-induction@projection` 115; `model-projection@sampled-kani` 19; `unproved` 0; 35 B-tree tokens |
+
+Counted: `premise-stated-not-proved` 324 → 289, all under
+`local-induction@projection`:
+
+| Contract | Rows |
+|---|---|
+| `btree_cursor_step_caller` | 6 |
+| `btree_state_take_caller` | 7 |
+| `btree_borrow_take_caller` | 12 |
+| `btree_borrow_remaining_caller` | 2 |
+| `btree_found_slot_caller` | 8 |
+
+`btree_cursor` (`iter.rs:902`) is not among the moved contracts and stays
+held with the `retire_chain` check. `iter.rs:973` stays held. The row
+checker reports 87 B-tree rows still stated.
+
+Limits of the 35 moved rows:
+
+- They rest on the reviewed projection under the temporary non-blocking
+  exception (owner, 2026-12-09), with `K = V = ()` and free height.
+- `found_slot` uses the insert-cursor theorem (part J of the model).
+- The new pinned bodies come under the widened-projection exception
+  (`4544dd6`). Each has a body-changed text control.
+- The iterator-state and range-wrapper closures are source scans checked by
+  controls, not solver proofs.
+- The campaign is not run.
+
+Not run on this merged tree: `verify_btree.py --kani --mutations`, the full
+`source_certificate.py`, Miri, Loom, the link profiles, and any coordinator
+probe.

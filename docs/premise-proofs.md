@@ -18524,3 +18524,55 @@ inputs of `btree_local.py` are the same and its receipts are reused.
 If the certificate counts this checkpoint, `premise-stated-not-proved` would go 287 → 268 and
 `local-induction@projection` 117 → 136 (computed from the checker and the certificate's own disposition,
 not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+### Coordinator verification of the B-tree retire-chain and descend rows (merge `496e1ac`)
+
+The coordinator merged the B-tree checkpoint `d1642e4` as `496e1ac`. It has no
+`src` change against `0b26da0`, so rule F was not rerun. The only conflict was
+an append conflict in this file; both sides were kept (the coordinator's
+section for `0b26da0` first, then the session's checkpoint-3 section). The
+session reused its chain-26 `btree_local.py` receipts for chain 27 and said
+so; the coordinator reused nothing and reran every check on the merged tree,
+one at a time.
+
+The first run of the local and sample steps was combined in one background
+job and was stopped at the two-hour job limit after the local step had
+finished and before the sample step wrote any output. The empty sample log was
+moved to `coord-bt13/killed/` and is not counted; the sample and
+`verify_btree.py` steps were then run again on their own.
+
+| Check (tree `496e1ac`, `RUSTUP_TOOLCHAIN=1.95.0`) | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 274 verified, 0 errors; 9/9 local Kani harnesses pass; 72/72 solver controls detected; 63/63 text controls refused; complete |
+| `btree_local.py --samples` (rerun) | exit 0; sampled, not complete, as before |
+| `verify_btree.py` (default options, rerun) | exit 0; six PASS; `complete= False`, a partial run (no `--kani`, no `--mutations`) |
+| `btree_rowcheck.py --controls` | exit 0; 155 rows in 37 contracts would move (136 `local-induction@projection`, 19 `model-projection@sampled-kani`); 66 stay; 157/157 checker controls detected |
+| `test_verify.py` | 171 tests OK |
+| `check_unsafe_inventory.py` | exit 0 |
+| `bash scripts/verify.sh` (quick) | PASS (replay `20261220-172531`) |
+| recount (`count.py`) | `premise-stated-not-proved` 287 → 268; `local-induction@projection` 117 → 136; `unproved` 0; 38 B-tree tokens |
+
+**Rows moved.** `btree_retire_chain_caller` 6 rows and `btree_descend_caller`
+13 rows, on the same reviewed-projection basis under the temporary
+non-blocking exception (owner, 2026-12-09), K = V = ().
+
+**Rows kept stated by the coordinator's decision.** `btree_cursor`
+(`iter.rs:902`) stays stated. It is a deallocate caller: the tree words are
+covered (`retire_front`/`retire_back`/`retire_last`, `dead_ok`,
+`walk_height`), but the ledger side (the policy handoff at `iter.rs:870` and
+the charge token from `Tracked::assume_new`) is not proved, and moving the row
+would leave no stated premise for it. The needs_drop branch at `iter.rs:973`
+stays held.
+
+**Synthetic twin fallback, checked by the coordinator.** On the merged tree
+`twin_sites()` returns no natural twin and one synthetic twin
+(`src/collections/btree_map.rs:41`, renamed `commit_fit`, `synthetic: True`).
+The code takes the synthetic branch only when the natural list is empty, and
+it records `detected=False` (not a skip) when neither exists. The command-line
+receipt prints controls as name and verdict only; the `twin` field is in the
+in-process result of `run()`.
+
+**Not run on this tree.** The full `source_certificate.py`, Miri, Loom, the
+link profiles, and `verify_btree.py --kani --mutations`. The counts above come
+from the checker and the certificate's own disposition, not from a full
+certificate run.

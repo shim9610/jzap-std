@@ -64,6 +64,10 @@ BODIES={
   'letc=self.first_cursor()?;Some(unsafe{(&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),)})',
  ('btree_map.rs', '', 'pub fn last_key_value('):
   'letc=self.last_cursor()?;Some(unsafe{(&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),)})',
+ ('btree_map.rs', '', 'pub fn first_key_value('):
+  'letc=self.first_cursor()?;Some(unsafe{(&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),)})',
+ ('btree_map.rs', '', 'pub fn last_key_value('):
+  'letc=self.last_cursor()?;Some(unsafe{(&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),)})',
  ('btree_map.rs', '', 'fn search<'):
   'letSome(mutn)=self.rootelse{returnSearch::Vacant(None);};letmuth=self.height.get();loop{unsafe{letmuti=0;letcount=node::len(n);whilei<count{matchkey.cmp((&*node::key(n,i)).borrow()){Ordering::Equal=>returnSearch::Found(Cursor::new(n,i,h)),Ordering::Less=>break,Ordering::Greater=>i=add(i,1),}}ifh==0{returnSearch::Vacant(Some(Cursor::new(n,i,0)));}n=node::child(n,i);h=sub(h,1);}}',
  ('btree_map.rs', '', 'pub fn get<'):

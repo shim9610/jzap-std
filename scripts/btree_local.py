@@ -307,7 +307,9 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              # retire_chain (coordinator decision of 2026-12-20): the retire sinks of try_append's pool
              # (the only caller of take_with, and the recycle by layout kind).
              ('bulk.rs', POOL, 'unsafe fn retire(&mut self, n: Link<K, V>, h: usize)'),
-             ('bulk.rs', POOL, 'fn next(&mut self, stream: &mut IntoIter<K, V, P>)')]
+             ('bulk.rs', POOL, 'fn next(&mut self, stream: &mut IntoIter<K, V, P>)'),
+             # Descend (coordinator decision of 2026-12-20): the first and last pair reads.
+             ('btree_map.rs', '', 'pub fn first_key_value('), ('btree_map.rs', '', 'pub fn last_key_value(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['retire_front', 'retire_back', 'retire_last', 'walk_height', 'merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -730,6 +732,10 @@ def text_controls(root=ROOT):
          'if h == 0 {\n                self.leaves.recycle(n, h)', 'if h <= 1 {\n                self.leaves.recycle(n, h)'),
         ('projected-pool-next-body-changed', 'src/collections/btree_map/bulk.rs', POOL,
          'stream.take_with(false, |n, h| {', 'stream.take_with(true, |n, h| {'),
+        ('projected-first-key-value-body-changed', 'src/collections/btree_map.rs', 'pub fn first_key_value(',
+         'let c = self.first_cursor()?;', 'let c = self.last_cursor()?;'),
+        ('projected-last-key-value-body-changed', 'src/collections/btree_map.rs', 'pub fn last_key_value(',
+         'let c = self.last_cursor()?;', 'let c = self.first_cursor()?;'),
     ]
     for name, file, anchor, old, new in found_slot:
         def changed(work, file=file, anchor=anchor, old=old, new=new):

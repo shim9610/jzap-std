@@ -278,9 +278,7 @@ MAP = {
                         labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES),
     'btree_descend_caller': row('candidate', [], RETIRE + ', root_view_ok, first_names, bor_new, bor_step',
                                 caller='btree_descend_caller', map_words=True, iter_states=True,
-                                labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES + DESCEND_ENTRIES,
-                                pins_needed=['BTreeMap::first_key_value (btree_map.rs 106)',
-                                             'BTreeMap::last_key_value (btree_map.rs 117)']),
+                                labels=[RANK_LABEL, RETIRE_LABEL], entries=RETIRE_ENTRIES + DESCEND_ENTRIES),
     'btree_cursor_step_caller': row('candidate', [], 'next_ok, prev_ok, extract_step, extract_start, own_start, '
                                     'own_front, own_back, own_inv_step, own_last, linked_inj',
                                     caller='btree_cursor_step_caller',

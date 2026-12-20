@@ -552,6 +552,17 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
          '            unsafe { left.state.advance_owned(c, false, |_, _| {}) };\n        }\n'),
         ('unpinned-call-of-take-state', 'take_state',
          '        let _ = |s: &mut IntoIter<K, V, P>| IntoIter::take_state(&mut s.state, false, |_, _| {});\n'),
+        # Descend (coordinator decision of 2026-12-20): a descent from an unpinned place.
+        ('unpinned-call-of-cursor-first', 'Cursor::first',
+         '        if let Some(r) = self.root {\n            let _ = unsafe { Cursor::first(r, 0) };\n        }\n'),
+        ('unpinned-call-of-cursor-last', 'Cursor::last',
+         '        if let Some(r) = self.root {\n            let _ = unsafe { Cursor::last(r, 0) };\n        }\n'),
+        ('unpinned-call-of-self-first', 'Self::first',
+         '        let _ = |r| unsafe { Self::first(r, 0) };\n'),
+        ('unpinned-call-of-self-last', 'Self::last',
+         '        let _ = |r| unsafe { Self::last(r, 0) };\n'),
+        ('unpinned-call-of-self-edge', 'Self::edge',
+         '        let _ = |r| unsafe { Self::edge(r, 0, false) };\n'),
     ]
     for name, entry, extra in entry_defects:
         entry_rows = [c for c in moving if entry in btree_rowmap.MAP[c].get('entries', [])]

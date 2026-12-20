@@ -3926,6 +3926,8 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-allocated-bytes-body-changed',
                           'projected-pool-retire-body-changed',
                           'projected-pool-next-body-changed',
+                          'projected-first-key-value-body-changed',
+                          'projected-last-key-value-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4268,6 +4270,23 @@ class BTreeRowCheckTests(unittest.TestCase):
             self.assertEqual(sum(not rc.inside_projected(spans, f, line) for f, line in uses), 1)
         finally:
             shutil.rmtree(work)
+
+    def test_every_use_of_a_descend_entry_lies_in_a_pinned_body(self):
+        # Descend: every use of the descent entries is found by the scanner and lies inside a pinned
+        # projected body; `first_key_value` and `last_key_value` are pinned bodies.
+        import btree_rowcheck as rc
+        import btree_rowmap
+        names = ['Cursor::first', 'Cursor::last', 'Self::first', 'Self::last', 'Self::edge']
+        self.assertEqual(btree_rowmap.MAP['btree_descend_caller']['entries'],
+                         ['advance_owned', 'take_state', 'take_with'] + names)
+        self.assertNotIn('pins_needed', {k for k, v in btree_rowmap.MAP['btree_descend_caller'].items() if v})
+        self.assertIn(('src/collections/btree_map.rs', 'first_key_value'), rc.projected_functions())
+        self.assertIn(('src/collections/btree_map.rs', 'last_key_value'), rc.projected_functions())
+        spans = rc.projected_spans(ROOT)
+        uses = rc.entry_calls(ROOT, names)
+        self.assertEqual({name: len(uses[name]) for name in names},
+                         {'Cursor::first': 2, 'Cursor::last': 3, 'Self::first': 1, 'Self::last': 1, 'Self::edge': 6})
+        self.assertTrue(all(rc.inside_projected(spans, f, line) for name in names for f, line in uses[name]))
 
     def test_a_synthetic_twin_stands_in_when_every_same_named_body_is_pinned(self):
         # With `Pool::next` pinned there is no same-named unpinned body left; the twin controls then

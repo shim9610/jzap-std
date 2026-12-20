@@ -4102,8 +4102,10 @@ class BTreeRowCheckTests(unittest.TestCase):
 
     def test_a_row_must_lie_inside_a_pinned_body_not_beside_a_namesake(self):
         # A pinned body is located by its anchor and head, so a function of the same name in
-        # another impl of the same file (Pool::next beside the pinned PlanningStream::next) is not
-        # a projected body; the checker refuses a row there by line, not by name.
+        # another impl of the same file is not a projected body unless it is pinned under its own
+        # anchor; the checker refuses a row there by line, not by name. Pool::next, beside the
+        # pinned PlanningStream::next, is pinned under the Pool anchor since retire_chain
+        # (2026-12-20); each `next` lies in its own span.
         import btree_bindings
         import btree_rowcheck as rc
         spans = rc.projected_spans(ROOT)
@@ -4114,7 +4116,9 @@ class BTreeRowCheckTests(unittest.TestCase):
                  if b['site']['file'] == bulk and b['site']['function'] == 'next'}
         self.assertIn((bulk, 'next'), names)
         self.assertTrue(rc.inside_projected(spans, bulk, nexts['PlanningStream']['line']))
-        self.assertFalse(rc.inside_projected(spans, bulk, nexts['Pool']['line']))
+        self.assertTrue(rc.inside_projected(spans, bulk, nexts['Pool']['line']))
+        own = [[s for s in spans[bulk] if s[0] <= nexts[k]['line'] <= s[1]] for k in ('PlanningStream', 'Pool')]
+        self.assertTrue(own[0] and own[1] and not set(own[0]) & set(own[1]))
         self.assertFalse(rc.inside_projected(spans, bulk, None))
 
     def test_the_node_view_builders_are_pinned(self):
@@ -4171,9 +4175,9 @@ class BTreeRowCheckTests(unittest.TestCase):
         flagged = sorted(c for c, r in btree_rowmap.MAP.items() if r.get('iter_states'))
         self.assertEqual(flagged, ['btree_actual_drop_skip', 'btree_actual_leaf_edge',
                                    'btree_borrow_interval_caller', 'btree_borrow_remaining_caller',
-                                   'btree_borrow_take_caller', 'btree_cursor_literals',
-                                   'btree_cursor_step_caller', 'btree_found_slot_caller',
-                                   'btree_state_take_caller'])
+                                   'btree_borrow_take_caller', 'btree_cursor', 'btree_cursor_literals',
+                                   'btree_cursor_step_caller', 'btree_descend_caller', 'btree_found_slot_caller',
+                                   'btree_retire_chain_caller', 'btree_state_take_caller'])
         out = ROOT / 'target/verification/test-iter-states'
         words = owner_closure.map_word_report(ROOT, out / 'map-words')
         report = owner_closure.iter_state_report(ROOT, out, words)

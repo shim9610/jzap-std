@@ -3923,6 +3923,7 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-node-len-body-changed',
                           'projected-traversal-requested-node-body-changed',
                           'projected-fixed-open-leaf-body-changed',
+                          'projected-allocated-bytes-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4207,6 +4208,32 @@ class BTreeRowCheckTests(unittest.TestCase):
             spans = rc.projected_spans(work)
             reasons, _ = oc.range_wrapper_report(work, lambda f, line: rc.inside_projected(spans, f, line))
             self.assertTrue(any('btree_map.rs' in r and 'r.0' in r for r in reasons), reasons)
+        finally:
+            shutil.rmtree(work)
+
+    def test_every_use_of_a_bytes_entry_lies_in_a_pinned_body(self):
+        # Group A, bytes: every use of `allocated_bytes` is found by the scanner and must lie inside a
+        # pinned projected body; an unpinned call elsewhere in the module is found and lies outside.
+        import btree_rowcheck as rc
+        import btree_rowmap
+        self.assertEqual(btree_rowmap.MAP['btree_bytes_caller']['entries'], ['allocated_bytes'])
+        spans = rc.projected_spans(ROOT)
+        uses = rc.entry_calls(ROOT, ['allocated_bytes'])['allocated_bytes']
+        self.assertEqual(len(uses), 2)
+        self.assertTrue(all(rc.inside_projected(spans, f, line) for f, line in uses))
+        work = Path(tempfile.mkdtemp(prefix='bytes-entry-', dir=ROOT / 'target/verification'))
+        try:
+            shutil.copytree(ROOT / 'src', work / 'src')
+            path = work / 'src/collections/btree_map/bulk.rs'
+            anchor = '        let (mut left, mut right) = (PlanningStream::new(self), PlanningStream::new(other));\n'
+            text = path.read_text()
+            self.assertEqual(text.count(anchor), 1)
+            path.write_text(text.replace(anchor, anchor + '        if let Some(n) = other.root {\n'
+                                         '            let _ = unsafe { Self::allocated_bytes(n, 0) };\n        }\n'))
+            spans = rc.projected_spans(work)
+            uses = rc.entry_calls(work, ['allocated_bytes'])['allocated_bytes']
+            self.assertEqual(len(uses), 3)
+            self.assertEqual(sum(not rc.inside_projected(spans, f, line) for f, line in uses), 1)
         finally:
             shutil.rmtree(work)
 

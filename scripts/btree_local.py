@@ -299,7 +299,10 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('iter.rs', "impl<K, V> Default for RangeMut<'_, K, V> {", 'fn default()'),
              ('node.rs', '', 'pub(super) unsafe fn len<K, V>('),
              ('view.rs', "impl<'q, 'a, K: Ord + Borrow<Q>, V, I: Copy + Eq, Q: ?Sized + Ord> Traversal<'q, 'a, K, V, I, Q> {", 'pub fn requested_node('),
-             ('view/bplus/fixed/range.rs', '', 'fn open_leaf(')]
+             ('view/bplus/fixed/range.rs', '', 'fn open_leaf('),
+             # Bytes walk (group A, bytes): the source-tree walk of try_append, read with the view
+             # model (each call names a node of the valid tree at the height left below it).
+             ('bulk.rs', '', 'unsafe fn allocated_bytes(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -716,6 +719,8 @@ def text_controls(root=ROOT):
          "impl<'q, 'a, K: Ord + Borrow<Q>, V, I: Copy + Eq, Q: ?Sized + Ord> Traversal<'q, 'a, K, V, I, Q> {", 'self.pending.map(|x| x.0)', 'self.pending.map(|_| None).flatten()'),
         ('projected-fixed-open-leaf-body-changed', 'src/collections/btree_map/view/bplus/fixed/range.rs',
          'fn open_leaf(', 'self.more_leaves = limit == N;', 'self.more_leaves = true;'),
+        ('projected-allocated-bytes-body-changed', 'src/collections/btree_map/bulk.rs',
+         'unsafe fn allocated_bytes(', 'for i in 0..=node::len(n) {', 'for i in 0..=node::len(n).wrapping_add(1) {'),
     ]
     for name, file, anchor, old, new in found_slot:
         def changed(work, file=file, anchor=anchor, old=old, new=new):

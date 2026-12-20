@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: '26b7c0610d4f076ad58c8106302955ae22504f26325ab7d0bcf6a357111850e5',
+    MODEL: 'a110e8db7d353b8b4806c40b84dbba1afe256fdedb874dd6e6f0308c1c95d59a',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -322,7 +322,7 @@ MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 265
+MINIMUM_VERIFIED = 270
 
 
 def strip(text):
@@ -684,7 +684,7 @@ def text_controls(root=ROOT):
          'node::val(c.node, c.index())', 'node::val(c.node, add(c.index(), 1))'),
     ] + [('projected-occupied-' + n.replace('_', '-') + '-body-changed', 'src/collections/btree_map/entry.rs', head,
           'self.at.index()', 'add(self.at.index(), 1)')
-         for n, head in (('key', 'pub fn key(&self)'), ('get', 'pub fn get(&self)'),
+         for n, head in (('key', "OccupiedEntry<'a, K, V, P> {\n    pub fn key(&self)"), ('get', 'pub fn get(&self)'),
                          ('get_mut', 'pub fn get_mut(&mut self)'), ('into_mut', 'pub fn into_mut(self)'))]
     for name, file, anchor, old, new in found_slot:
         def changed(work, file=file, anchor=anchor, old=old, new=new):

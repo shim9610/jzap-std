@@ -468,6 +468,9 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
                   dict(b['site'], file=twin['file'], function=twin['function'], line=twin['line'])
                   if b['contract'] == target else b['site']) for b in bindings]
         refused('row-in-a-same-named-unpinned-body', rows=moved)
+        # The receipt names the twin used: natural (in the source) or synthetic (no natural twin).
+        results[-1]['twin'] = dict(kind='synthetic' if twin.get('synthetic') else 'natural',
+                                   file=twin['file'], function=twin['function'], line=twin['line'])
     else:
         results.append(dict(name='row-in-a-same-named-unpinned-body', detected=False,
                             status='not run: no same-named unpinned body in the source'))
@@ -518,6 +521,9 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
                      [dict(disposition='model-theorem', function=writer, file=twin['file'], line=twin['line'],
                            context='BTreeMap')])
         refused('map-word-store-in-a-same-named-unpinned-writer', map_words=stray)
+        # The receipt names the twin used: natural (in the source) or synthetic (no natural twin).
+        results[-1]['twin'] = dict(kind='synthetic' if twin.get('synthetic') else 'natural',
+                                   file=twin['file'], function=twin['function'], line=twin['line'])
     else:
         results.append(dict(name='map-word-store-in-a-same-named-unpinned-writer', detected=False,
                             status='not run: no unpinned line in a file with a pinned body'))

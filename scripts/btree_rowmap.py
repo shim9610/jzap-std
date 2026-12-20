@@ -89,6 +89,9 @@ INTERVAL_LABEL = ('range model: each endpoint of range_state names a pair of the
 VIEW = 'root_view_ok, view_count_ok, view_child_ok'
 SEARCH_LABEL = ('search model: each node the search, a bound or a parent walk reads is a node of the valid tree on a '
                 'path (count <= 11, edge index <= count); a parent link is the edge one level up (linked)')
+INSERT_CURSOR_LABEL = ('insert-cursor model: the cursor commit_fit / commit_insert return names the leaf piece that '
+                       'holds the inserted pair, at a leaf path of the tree after every split (part J); the leaf '
+                       'address by the reviewed projection of the node condition (linked)')
 VIEW_LABEL = ('view model: root_view and NodeView::child are the only builders of a NodeView; each names a node of '
               'the borrowed valid tree at the height left below it; the map height word is bounded by the '
               'map-word closure')
@@ -245,6 +248,38 @@ MAP = {
     'btree_count_caller': row('candidate', [], 'count_ok, split_off_words, split_off_valid',
                               caller='btree_count_caller', callers=['try_split_off', 'count_subtree'],
                               map_words=True, labels=[SEARCH_LABEL]),
+    # A-iterator (coordinator decisions of 2026-12-19): the cursor steps, the owning and ExtractIf state
+    # steps, the borrowed take steps and BorrowState::remaining. Each enclosing body is pinned; every
+    # state read comes from a builder under the iterator-state closure.
+    'btree_cursor_step_caller': row('candidate', [], 'next_ok, prev_ok, extract_step, extract_start, own_start, '
+                                    'own_front, own_back, own_inv_step, own_last, linked_inj',
+                                    caller='btree_cursor_step_caller',
+                                    callers=['Cursor::next', 'Cursor::prev', 'State::take', 'lower', 'upper',
+                                             'IntoIter::take_state', 'ExtractIf::try_next'],
+                                    map_words=True, iter_states=True, labels=[ITER_LABEL, RANK_LABEL]),
+    'btree_state_take_caller': row('candidate', [], 'extract_step, extract_start, range_start, next_ok, prev_ok, '
+                                   'own_start, own_front, own_inv_step, own_last, linked_inj',
+                                   caller='btree_state_take_caller',
+                                   callers=['State::take', 'ExtractIf::try_next', 'PlanningStream::next'],
+                                   map_words=True, iter_states=True, labels=[ITER_LABEL, RANK_LABEL]),
+    'btree_borrow_take_caller': row('candidate', [], 'bor_step, bor_inv_step, bor_any_step, bor_new, '
+                                    'bor_from_owned, bor_interval, bor_empty, enames_unique, linked_inj',
+                                    caller='btree_borrow_take_caller',
+                                    callers=['BorrowState::take', 'Iter', 'IterMut', 'Range', 'RangeMut'],
+                                    map_words=True, iter_states=True, labels=[RANK_LABEL]),
+    'btree_borrow_remaining_caller': row('candidate', [], 'bor_from_owned, bor_interval, bor_empty, own_inv_step, '
+                                         'range_start, linked_inj', caller='btree_borrow_remaining_caller',
+                                         callers=['IntoIter::as_iter', 'BorrowState::interval', 'ExtractIf::fmt'],
+                                         map_words=True, iter_states=True, labels=[RANK_LABEL]),
+    # A-search found_slot (coordinator decision of 2026-12-19): the found-slot reads of get, get_key_value,
+    # get_mut and try_insert, and the accessors of an OccupiedEntry, whose cursor comes from entry (found),
+    # first_entry / last_entry (the end cursors) or the insert paths (the returned cursor, part J).
+    'btree_found_slot_caller': row('candidate', [], 'search_paths_ok, search_found_ok, ends_ok, first_names, '
+                                   'place_returns_the_pair, insert_returns_the_pair, fit_changes_one_leaf, '
+                                   'insert_premises_hold, linked_inj', caller='btree_found_slot_caller',
+                                   callers=['get', 'get_key_value', 'get_mut', 'try_insert', 'OccupiedEntry::key',
+                                            'OccupiedEntry::get', 'OccupiedEntry::get_mut', 'OccupiedEntry::into_mut'],
+                                   map_words=True, iter_states=True, labels=[SEARCH_LABEL, INSERT_CURSOR_LABEL]),
 }
 MODEL_FILE = ROOT / 'tools/direct-verus/btree-tree-model.rs'
 

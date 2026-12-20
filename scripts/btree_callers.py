@@ -234,7 +234,23 @@ BODIES={
   'unsafe{letc=self.0.state.take::<false>(true)?;Some((&*node::key(c.node,c.index()),&mut*node::val(c.node,c.index()),))}',
  ('iter.rs', "impl<K, V> Clone for Iter<'_, K, V> {", 'fn clone(&self)'):
   'Self{state:self.state.clone(),marker:PhantomData,}',
- ('iter.rs', "impl<K, V> Default for Iter<'_, K, V> {", 'fn default()'):
+  ('iter.rs', "impl<K, V> Clone for Range<'_, K, V> {", 'fn clone(&self)'):
+  'Self(self.0.clone())',
+ ('iter.rs', "impl<'a, K, V> Iterator for Range<'a, K, V> {", 'fn size_hint('):
+  '(0,Some(self.0.state.remaining.get()))',
+ ('iter.rs', "impl<'a, K, V> Iterator for RangeMut<'a, K, V> {", 'fn size_hint('):
+  '(0,Some(self.0.state.remaining.get()))',
+ ('iter.rs', "impl<K, V> Default for Range<'_, K, V> {", 'fn default()'):
+  'Self(Iter::default())',
+ ('iter.rs', "impl<K, V> Default for RangeMut<'_, K, V> {", 'fn default()'):
+  'Self(IterMut::default())',
+ ('node.rs', '', 'pub(super) unsafe fn len<K, V>('):
+  'unsafe{usize::from((*node.as_ptr()).len.0)}',
+ ('view.rs', "impl<'q, 'a, K: Ord + Borrow<Q>, V, I: Copy + Eq, Q: ?Sized + Ord> Traversal<'q, 'a, K, V, I, Q> {", 'pub fn requested_node('):
+  'self.pending.map(|x|x.0)',
+ ('view/bplus/fixed/range.rs', '', 'fn open_leaf('):
+  'letleaf=self.tree.leaves.get(id).ok_or(Error::InvalidStructure)?;letkeys=&leaf.0;letfirst=matchstart{Bound::Included(query)=>leaf_prefix(keys,query,false)?,Bound::Excluded(query)=>leaf_prefix(keys,query,true)?,Bound::Unbounded=>0,};letlimit=matchself.end{Bound::Included(query)ifkeys.last().is_some_and(|k|k.borrow()>query)=>{end_slot(keys,first,query,true)?}Bound::Excluded(query)ifkeys.last().is_some_and(|k|k.borrow()>=query)=>{end_slot(keys,first,query,false)?}_=>N,};letkeys=keys.get(first..limit).ok_or(Error::InvalidStructure)?;letvalues=leaf.1.get(first..limit).ok_or(Error::InvalidStructure)?;self.remaining=keys.iter().zip(values.iter());self.more_leaves=limit==N;Ok(())',
+('iter.rs', "impl<K, V> Default for Iter<'_, K, V> {", 'fn default()'):
   'Self{state:BorrowState::empty(),marker:PhantomData,}',
  ('iter.rs', "impl<K, V> Default for IterMut<'_, K, V> {", 'fn default()'):
   'Self{state:BorrowState::empty(),marker:PhantomData,}',
@@ -246,6 +262,21 @@ BODIES={
   'f.debug_list().entries(Iter{state:self.0.state.clone(),marker:PhantomData,}.map(|(_,v)|v),).finish()',
  ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with('):
   'Self::take_state(&mutself.state,back,retire)',
+ # A-search found_slot: the found-slot reads and the occupied-entry accessors.
+ ('btree_map.rs', '', 'pub fn get<Q: ?Sized + Ord>('):
+  'matchself.search(key){Search::Found(c)=>{Some(unsafe{&*node::val(c.node,c.index())})}_=>None,}',
+ ('btree_map.rs', '', 'pub fn get_key_value<'):
+  'matchself.search(key){Search::Found(c)=>{Some(unsafe{(&*node::key(c.node,c.index()),&*node::val(c.node,c.index()),)})}_=>None,}',
+ ('btree_map.rs', '', 'pub fn get_mut<Q'):
+  'matchself.search(key){Search::Found(c)=>{Some(unsafe{&mut*node::val(c.node,c.index())})}_=>None,}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn key(&self)'):
+  'unsafe{&*node::key(self.at.node,self.at.index())}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn get(&self)'):
+  'unsafe{&*node::val(self.at.node,self.at.index())}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn get_mut(&mut self)'):
+  'unsafe{&mut*node::val(self.at.node,self.at.index())}',
+ ('entry.rs', "impl<'a, K, V, P: AllocationPolicy> OccupiedEntry<'a, K, V, P> {", 'pub fn into_mut(self)'):
+  'unsafe{&mut*node::val(self.at.node,self.at.index())}',
  # Cursor literals (btree_cursor_literals): the empty map of new_in.
  ('btree_map.rs', '', 'pub const fn new_in('):
   'Self{root:None,height:Checked::new(0),len:Checked::new(0),policy,marker:PhantomData,}',

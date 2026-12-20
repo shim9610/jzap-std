@@ -2255,8 +2255,8 @@ def view_builder_report(root=ROOT, out=None, map_words=None):
 # - every literal of one of them in the B-tree module (including `Self { .. }` in its own impl)
 #   lies inside a pinned projected body; a struct of the same name defined in another file is a
 #   different type and is left out (FixedTree's own `Range` and `State`-like helpers);
-# - every write to, borrow of or pattern on a field named `state`, `front`, `back`, `remaining`
-#   or `at`, and every mutating method call on such a field, lies inside a pinned projected body,
+# - every write to, borrow of or pattern on a field named `state`, `front`, `back`, `remaining`,
+#   `at` or `map`, and every mutating method call on such a field, lies inside a pinned projected body,
 #   or is `self.f` in an impl whose own struct (defined once in the impl's file, not one of the
 #   listed structs) has the field `f`.
 # Not tracked: the tuple wrappers `Range(Iter)` / `RangeMut(IterMut)` and the key/value
@@ -2273,7 +2273,9 @@ ITER_STATE_STRUCTS = {
     'ExtractIf': ('src/collections/btree_map/operations.rs', ('map', 'state', 'predicate', 'marker')),
     'OccupiedEntry': ('src/collections/btree_map/entry.rs', ('map', 'at')),
 }
-ITER_STATE_FIELDS = ('state', 'front', 'back', 'remaining', 'at')
+# `map`: the exclusive map borrow of ExtractIf and OccupiedEntry; a change of the tree through it outside a
+# pinned body would leave the held cursors stale.
+ITER_STATE_FIELDS = ('state', 'front', 'back', 'remaining', 'at', 'map')
 ITER_STATE_READ_METHODS = BTREE_READ_METHODS | {'height', 'index', 'clone'}
 
 
@@ -2282,6 +2284,249 @@ def struct_field_names(root, file, name):
     text = strip_comments((Path(root) / file).read_text())
     return [re.findall(r'(\w+)\s*:(?!:)', re.sub(r'<[^{}]*?>', '', block(text, m.end() - 1)))
             for m in re.finditer(r'\bstruct\s+' + name + r'\b[^{;(]*\{', text)]
+
+
+# The tuple wrappers of an interval state (coordinator decision of 2026-12-20, option (ii)): the
+# `Range`/`RangeMut` field `0` is `pub(super)` in `iter.rs`, so only the B-tree module can name it.
+# Their pinned take steps run the range take; the exact take of `Iter`/`IterMut` must never run on
+# the interval state they hold. The scanner requires that the inner value leaves a wrapper only
+# inside a pinned body: every `.0` outside the pinned bodies resolves to a tuple struct other than
+# the wrappers, and every wrapper literal or pattern (and `Self(..)`/`Self {..}` in their impls)
+# lies inside a pinned body.
+RANGE_WRAPPERS = {
+    'Range': "pub struct Range<'a, K, V>(pub(super) Iter<'a, K, V>);",
+    'RangeMut': "pub struct RangeMut<'a, K, V>(pub(super) IterMut<'a, K, V>);",
+}
+RANGE_WRAPPER_FILE = 'src/collections/btree_map/iter.rs'
+
+
+def blank_literals(text):
+    """`text` with string and char literal contents blanked (same length and newlines)."""
+    def keep(m):
+        return re.sub(r'[^\n]', ' ', m.group(0))
+    text = re.sub(r'r(#*)"(?:.|\n)*?"\1', keep, text)
+    text = re.sub(r'"(?:\\.|[^"\\])*"', keep, text)
+    return re.sub(r"'(?:\\.|[^'\\\n])'", keep, text)
+
+
+def brace_end(text, opening):
+    depth = 0
+    for at in range(opening, len(text)):
+        depth += (text[at] == '{') - (text[at] == '}')
+        if depth == 0:
+            return at
+    return len(text) - 1
+
+
+def ghost_spans(text):
+    """Character spans of `#[cfg_attr(verus_keep_ghost, ..)]` attributes (not in the product build)."""
+    spans = []
+    for m in re.finditer(r'#\[\s*cfg_attr\s*\(\s*verus_keep_ghost\b', text):
+        depth = 0
+        for at in range(m.start() + 1, len(text)):
+            depth += (text[at] in '([{') - (text[at] in ')]}')
+            if depth == 0:
+                break
+        spans.append((m.start(), at))
+    return spans
+
+
+def impl_self(header):
+    """The self type name of an `impl` header (`$name` for a macro parameter)."""
+    rest = re.sub(r'^\s*(?:unsafe\s+)?impl\s*', '', header)
+    if rest.startswith('<'):
+        depth = 0
+        for at, c in enumerate(rest):
+            depth += (c == '<') - (c == '>')
+            if depth == 0:
+                rest = rest[at + 1:]
+                break
+    rest = re.split(r'\bwhere\b', rest)[0]
+    depth, parts, cur = 0, [], ''
+    for c in rest:
+        depth += (c == '<') - (c == '>')
+        cur += c
+        if depth == 0 and cur.endswith(' for ') or (depth == 0 and re.search(r'\sfor\s$', cur)):
+            parts.append(cur)
+            cur = ''
+    m = re.match(r'\s*(?:[\w:]+::)?(\$?\w+)', cur)
+    return m.group(1) if m else None
+
+
+def kani_only_files(root):
+    """B-tree files compiled only under `cfg(kani)`: `#[cfg(kani)] mod x;` and the `#[path]` modules in them."""
+    base = Path(root) / 'src/collections'
+    out = set()
+    text = (base / 'btree_map.rs').read_text()
+    for m in re.finditer(r'#\[cfg\(kani\)\]\s*mod\s+(\w+)\s*;', text):
+        rel = 'src/collections/btree_map/' + m.group(1) + '.rs'
+        out.add(rel)
+        inner = (Path(root) / rel).read_text()
+        for p in re.findall(r'#\[path\s*=\s*"([^"]+)"\]', inner):
+            out.add('src/collections/btree_map/' + p)
+    return out
+
+
+_TUPLE_RETURNS = {}
+
+
+def tuple_returns(root, name, module=None):
+    """For every `fn name` in `src/` (in every file of module `module` when the call names one): does
+    its declared return type start with `(` (a tuple)?"""
+    key = (str(root), name, module)
+    if key not in _TUPLE_RETURNS:
+        found = []
+        for path in sorted((Path(root) / 'src').rglob('*.rs')):
+            if module and not (path.stem == module or (path.stem == 'mod' and path.parent.name == module)):
+                continue
+            text = blank_literals(strip_comments(path.read_text()))
+            for m in re.finditer(r'\bfn\s+' + re.escape(name) + r'\b', text):
+                end = min([x for x in (text.find('{', m.end()), text.find(';', m.end())) if x >= 0] or [len(text)])
+                sig = text[m.end():end]
+                found.append(bool(re.search(r'->\s*\(', sig)))
+        _TUPLE_RETURNS[key] = found
+    return _TUPLE_RETURNS[key]
+
+
+def range_wrapper_report(root, pinned):
+    """Reasons the `Range`/`RangeMut` field-`0` closure does not hold, and the `.0` sites it resolved."""
+    root = Path(root)
+    reasons, resolved = [], []
+    home = strip_comments((root / RANGE_WRAPPER_FILE).read_text())
+    for name, definition in RANGE_WRAPPERS.items():
+        if home.count(definition) != 1 or len(re.findall(r'\bstruct\s+' + name + r'\b', home)) != 1:
+            reasons.append(f'{name} definition changed in {RANGE_WRAPPER_FILE}')
+    skip_files = kani_only_files(root)
+    files = ['src/collections/btree_map.rs'] + sorted(
+        str(p.relative_to(root)) for p in (root / 'src/collections/btree_map').rglob('*.rs'))
+    for file in files:
+        if file in skip_files:
+            continue
+        raw = strip_comments((root / file).read_text())
+        text = blank_literals(raw)
+        kani = btree_kani_regions(text)
+        ghosts = ghost_spans(text)
+
+        def line_of(at):
+            return text.count('\n', 0, at) + 1
+
+        def skipped(at):
+            line = line_of(at)
+            return (any(a <= line <= b for a, b in kani) or any(a <= at <= b for a, b in ghosts)
+                    or pinned(file, line))
+
+        impls = []
+        for m in re.finditer(r'(?m)^[ \t]*(?:unsafe\s+)?impl\b', text):
+            opening = text.find('{', m.end())
+            if opening < 0:
+                continue
+            impls.append((opening, brace_end(text, opening), impl_self(text[m.start():opening])))
+        fns = []
+        for m in re.finditer(r'\bfn\s+\w+', text):
+            semi, opening = text.find(';', m.end()), text.find('{', m.end())
+            if opening < 0 or (0 <= semi < opening):
+                continue
+            fns.append((opening, brace_end(text, opening)))
+        macros = []
+        for m in re.finditer(r'\bmacro_rules!\s*(\w+)\s*\{', text):
+            macros.append((m.end() - 1, brace_end(text, m.end() - 1), m.group(1)))
+
+        def innermost(spans, at):
+            inside = [s for s in spans if s[0] <= at <= s[1]]
+            return min(inside, key=lambda s: s[1] - s[0]) if inside else None
+
+        def tuple_struct(name):
+            if re.search(r'\bstruct\s+' + re.escape(name) + r'\b\s*(?:<[^;{(]*>)?\s*\(', text):
+                return True
+            # A tuple struct that a macro of this file defines from its first parameter.
+            for opening, close, macro in macros:
+                d = re.search(r'\bstruct\s+\$(\w+)\b\s*(?:<[^;{(]*>)?\s*\(', text[opening:close])
+                first = re.search(r'\(\s*\$(\w+)\s*:\s*ident', text[opening:close])
+                if d and first and d.group(1) == first.group(1) and re.search(
+                        r'\b' + macro + r'!\s*\(\s*' + re.escape(name) + r'\b', text):
+                    return True
+            return False
+
+        def plain_tuple(name, at):
+            """`name` is a tuple struct of this file other than the wrappers (a macro parameter is
+            resolved through every invocation of its macro in this file)."""
+            if name is None:
+                return False
+            if not name.startswith('$'):
+                return name not in RANGE_WRAPPERS and tuple_struct(name)
+            macro = innermost(macros, at)
+            if macro is None:
+                return False
+            calls = re.findall(r'\b' + macro[2] + r'!\s*\(\s*(\w+)', text)
+            return bool(calls) and all(c not in RANGE_WRAPPERS and (tuple_struct(c) or re.search(
+                r'\bstruct\s+\$' + name[1:] + r'\b', text[macro[0]:macro[1]])) for c in calls)
+
+        def tuple_call(before):
+            """The free function whose call ends `before`, when every function of that name in `src/`
+            returns a tuple type (a tuple's field 0 is never a wrapper's)."""
+            depth, at = 0, len(before) - 1
+            while at >= 0:
+                depth += (before[at] == ')') - (before[at] == '(')
+                if depth == 0:
+                    break
+                at -= 1
+            m = re.search(r'((?:\w+::)*)(\w+)\s*$', before[:at])
+            if not m or before[:m.start()].rstrip().endswith('.'):
+                return None
+            module = m.group(1).rstrip(':').split('::')[-1] if m.group(1) else None
+            defs = tuple_returns(root, m.group(2), module if module not in (None, 'self', 'super', 'crate') else None)
+            return m.group(2) if defs and all(defs) else None
+
+        for m in re.finditer(r'\.0\b', text):
+            at = m.start()
+            if at == 0 or skipped(at):
+                continue
+            before = text[:at]
+            if re.search(r'(?<![\w.])\d+$', before) or before.endswith('.'):
+                continue  # a float literal or a range `..0`
+            chain = re.search(r'[\w.]*$', before).group(0)
+            prev = before[len(before) - len(chain) - 1] if len(before) > len(chain) else ''
+            site = f'{file}:{line_of(at)} {(chain or before[-12:].strip()) + ".0"}'
+            if not chain and before.endswith(')'):
+                callee = tuple_call(before)
+                if callee:
+                    resolved.append((site, f'call of {callee}, every definition returns a tuple'))
+                    continue
+            if chain and '.' not in chain and prev not in '.)]' and not re.match(r'\d', chain):
+                if chain == 'self':
+                    imp = innermost(impls, at)
+                    if imp and plain_tuple(imp[2], at):
+                        resolved.append((site, f'self of {imp[2]}'))
+                        continue
+                else:
+                    body = innermost(fns, at)
+                    if body:
+                        btext = text[body[0]:body[1]]
+                        uses = list(re.finditer(r'\b' + re.escape(chain) + r'\b', btext))
+                        lets = re.findall(r'\blet\s+(?:mut\s+)?' + re.escape(chain) + r'\s*=\s*(\w+)\s*\(', btext)
+                        others = [u for u in uses if not btext[u.end():u.end() + 1] == '.'
+                                  and not re.search(r'\blet\s+(?:mut\s+)?$', btext[:u.start()])]
+                        if len(lets) == 1 and len(re.findall(r'\blet\s+(?:mut\s+)?' + re.escape(chain) + r'\b', btext)) == 1 \
+                                and not others and plain_tuple(lets[0], at):
+                            resolved.append((site, f'local bound to {lets[0]}'))
+                            continue
+            reasons.append(f'tuple field 0 outside the pinned bodies, not resolved to a tuple struct other '
+                           f'than the range wrappers: {site}')
+        own = {n for n in RANGE_WRAPPERS if file != RANGE_WRAPPER_FILE and re.search(r'\bstruct\s+' + n + r'\b', text)}
+        for m in re.finditer(r'(::\s*)?\b(Range|RangeMut)\s*[({]', text):
+            if skipped(m.start()):
+                continue
+            if m.group(2) in own and not m.group(1):
+                continue  # this file's own struct of that name
+            reasons.append(f'{m.group(2)} literal or pattern outside the pinned bodies: {file}:{line_of(m.start())}')
+        for m in re.finditer(r'\bSelf\s*[({]', text):
+            if re.search(r'->\s*$', text[:m.start()]):
+                continue  # a return type
+            imp = innermost(impls, m.start())
+            if imp and imp[2] in RANGE_WRAPPERS and file == RANGE_WRAPPER_FILE and not skipped(m.start()):
+                reasons.append(f'{imp[2]} built or destructured through Self outside the pinned bodies: '
+                               f'{file}:{line_of(m.start())}')
+    return reasons, resolved
 
 
 def iter_state_report(root=ROOT, out=None, map_words=None):
@@ -2375,8 +2620,11 @@ def iter_state_report(root=ROOT, out=None, map_words=None):
                     continue
             reasons.append(f'mutating method call on an iterator-state field name outside the pinned bodies: '
                            f'{file}:{line} {compact(m.group(0))})')
+    wrapper_reasons, wrapper_sites = range_wrapper_report(root, pinned)
+    reasons.extend(wrapper_reasons)
     result = dict(owner='iterator states', structs=sorted(ITER_STATE_STRUCTS), fields=list(ITER_STATE_FIELDS),
-                  closed=not reasons, reasons=reasons, builders=sorted(builders), writes=writes,
-                  separated=sorted(set(separated)), grants='nothing by itself')
+                  wrappers=sorted(RANGE_WRAPPERS), closed=not reasons, reasons=reasons, builders=sorted(builders),
+                  writes=writes, wrapper_fields=wrapper_sites, separated=sorted(set(separated)),
+                  grants='nothing by itself')
     (out / 'iter-states.json').write_text(json.dumps(result, indent=2) + '\n')
     return result

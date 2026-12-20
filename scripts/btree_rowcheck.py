@@ -544,9 +544,35 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
         ('iterator-state-field-borrow', 'src/collections/btree_map/iter.rs', size_hint,
          size_hint.replace('        let n = self.state.remaining.get();\n',
                            '        let _front = &mut self.state.front;\n        let n = self.state.remaining.get();\n')),
+        ('occupied-entry-map-mutation', 'src/collections/btree_map/entry.rs',
+         '        core::mem::replace(self.get_mut(), value)\n',
+         '        let _ = self.map.pop_first();\n        core::mem::replace(self.get_mut(), value)\n'),
         ('qualified-literal-beside-a-namesake-struct', range_rs, None,
          '\nstruct Iter {\n    x: u8,\n}\nfn stray<K, V>(s: crate::collections::btree_map::iter::BorrowState<K, V>) {\n'
          '    let _ = crate::collections::btree_map::iter::Iter { state: s, marker: core::marker::PhantomData };\n}\n'),
+        # Range-wrapper field closure (coordinator decision of 2026-12-20, option (ii)): the inner Iter of an
+        # interval state taken out of its wrapper outside the pinned bodies, so that the exact take could run.
+        ('range-field-exact-take-outside-pinned', 'src/collections/btree_map.rs',
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n',
+         '    fn range_exact_probe(&self) -> Option<(&K, &V)>\n    where\n        K: Ord,\n    {\n'
+         '        let mut r = self.try_range::<K, _>(..).ok()?;\n        r.0.next()\n    }\n'
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n'),
+        ('range-pattern-outside-the-pinned-bodies', 'src/collections/btree_map.rs',
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n',
+         '    fn range_pattern_probe(&self) -> Option<(&K, &V)>\n    where\n        K: Ord,\n    {\n'
+         '        let Range(mut it) = self.try_range::<K, _>(..).ok()?;\n        it.next()\n    }\n'
+         '    pub fn root_view(&self) -> Option<view::NodeView<\'_, K, V>> {\n'),
+        ('range-field-in-a-wrapper-impl', 'src/collections/btree_map/iter.rs',
+         "for Range<'_, K, V> {\n    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n"
+         "        f.debug_list().entries(self.clone()).finish()",
+         "for Range<'_, K, V> {\n    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {\n"
+         "        f.debug_list().entries(self.0.clone()).finish()"),
+        ('range-field-through-a-shadowed-local', 'src/collections/btree_map/iter.rs',
+         '        let guard = Cleanup(self);\n        while guard.0.drop_next() {}\n',
+         '        let guard = Cleanup(self);\n        let guard = guard;\n        while guard.0.drop_next() {}\n'),
+        ('range-wrapper-through-a-macro-impl', 'src/collections/btree_map/iter.rs',
+         'owned_projection!(IntoValues,V,(k,v)=>{drop(k);v});\n',
+         'owned_projection!(IntoValues,V,(k,v)=>{drop(k);v});\nowned_projection!(Range,V,(k,v)=>{drop(k);v});\n'),
     ]
     for name, file, old, new in state_defects:
         if not flagged:

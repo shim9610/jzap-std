@@ -5179,3 +5179,158 @@ pub proof fn first_names(t: Tree, h: nat, ids: spec_fn(Seq<nat>) -> int, last: b
 
 }
 }
+
+/// Part J: the cursor an insert returns (issue #16 unit 3, group A, found_slot; coordinator decision of
+/// 2026-12-19). `commit_fit` and `commit_insert` return the leaf (or its new right half) that holds the
+/// inserted pair, at the inserted index. The model names that leaf piece (`piece`) and gives the path
+/// at which it stands in the tree after every split above it (`root_q`); a split above the leaf moves
+/// whole subtrees, so the piece itself is unchanged.
+pub mod insert_cursor_model {
+use vstd::prelude::*;
+use super::*;
+use super::iter_model::*;
+verus! {
+
+/// The leaf piece holding the inserted pair, and the pair's index in it (`place` at the leaf).
+pub open spec fn piece(t: Tree, h: nat, path: Seq<nat>) -> (Tree, nat)
+    decreases h,
+{
+    if h == 0 {
+        let e = path[0];
+        match place(t, e, None) {
+            Ins::Fit(n) => (n, e),
+            Ins::Split(l, r) => if e <= splitpoint(e) { (l, e) } else { (r, (e - (splitpoint(e) + 1)) as nat) },
+        }
+    } else {
+        piece(t.kids[path[0] as int], (h - 1) as nat, path.subrange(1, path.len() as int))
+    }
+}
+
+/// Where the piece stands in the result of `ins`: on the right half of a split (`true`) or not, and
+/// the path below that half.
+pub open spec fn ins_q(t: Tree, h: nat, path: Seq<nat>) -> (bool, Seq<nat>)
+    decreases h,
+{
+    let e = path[0];
+    if h == 0 {
+        if t.count < 11 { (false, Seq::empty()) } else { (e > splitpoint(e), Seq::empty()) }
+    } else {
+        let rest = path.subrange(1, path.len() as int);
+        let (s, qc) = ins_q(t.kids[e as int], (h - 1) as nat, rest);
+        match ins(t.kids[e as int], (h - 1) as nat, rest) {
+            Ins::Fit(_) => (false, seq![e] + qc),
+            Ins::Split(_, _) => {
+                let j: nat = if s { e + 1 } else { e };
+                if t.count < 11 { (false, seq![j] + qc) }
+                else if e <= splitpoint(e) { (false, seq![j] + qc) }
+                else { (true, seq![(j - (splitpoint(e) + 1)) as nat] + qc) }
+            },
+        }
+    }
+}
+
+/// The path of the piece in the tree `insert_root` gives.
+pub open spec fn root_q(t: Tree, h: nat, path: Seq<nat>) -> Seq<nat> {
+    let (s, q) = ins_q(t, h, path);
+    match ins(t, h, path) {
+        Ins::Fit(_) => q,
+        Ins::Split(_, _) => seq![if s { 1nat } else { 0nat }] + q,
+    }
+}
+
+proof fn npath_cons(t: Tree, h: nat, j: nat, q: Seq<nat>)
+    requires h > 0, j < t.kids.len(), npath(t.kids[j as int], (h - 1) as nat, q),
+    ensures npath(t, h, seq![j] + q), at(t, seq![j] + q) == at(t.kids[j as int], q), (seq![j] + q).len() == q.len() + 1,
+{
+    let p = seq![j] + q;
+    assert(p.subrange(1, p.len() as int) =~= q);
+    assert(p[0] == j);
+}
+
+/// One level of `ins`: the piece stands at `ins_q` in the half it names, at the leaf level below it.
+pub proof fn ins_piece(t: Tree, h: nat, root: bool, path: Seq<nat>)
+    requires valid(t, h, root), path_ok(t, h, path),
+    ensures ({
+        let (s, q) = ins_q(t, h, path);
+        let (p, i) = piece(t, h, path);
+        &&& q.len() == h && i < p.count
+        &&& match ins(t, h, path) {
+            Ins::Fit(c) => !s && npath(c, h, q) && at(c, q) == p,
+            Ins::Split(l, r) => if s { npath(r, h, q) && at(r, q) == p } else { npath(l, h, q) && at(l, q) == p },
+        }
+    }),
+    decreases h,
+{
+    let e = path[0];
+    if h == 0 {
+        place_returns_the_pair(t, e, None);
+    } else {
+        let rest = path.subrange(1, path.len() as int);
+        let c = t.kids[e as int];
+        assert(t.kids.len() == t.count + 1);
+        assert(valid(c, (h - 1) as nat, false));
+        ins_piece(c, (h - 1) as nat, false, rest);
+        let (s, qc) = ins_q(c, (h - 1) as nat, rest);
+        match ins(c, (h - 1) as nat, rest) {
+            Ins::Fit(cc) => {
+                let u = Tree { count: t.count, kids: t.kids.update(e as int, cc) };
+                assert(u.kids[e as int] == cc);
+                npath_cons(u, h, e, qc);
+            },
+            Ins::Split(l, r) => {
+                let pp = Tree { count: t.count, kids: t.kids.update(e as int, l) };
+                let half = if s { r } else { l };
+                let j: nat = if s { e + 1 } else { e };
+                if t.count < 11 {
+                    let u = m_insert(pp, e, Some(r));
+                    assert(u.kids[j as int] == half);
+                    npath_cons(u, h, j, qc);
+                } else {
+                    let mid = splitpoint(e);
+                    let (lo, hi) = m_split(pp, mid);
+                    if e <= mid {
+                        let u = m_insert(lo, e, Some(r));
+                        assert(lo.kids[e as int] == l);
+                        assert(u.kids[j as int] == half);
+                        npath_cons(u, h, j, qc);
+                    } else {
+                        let e2 = (e - (mid + 1)) as nat;
+                        let u = m_insert(hi, e2, Some(r));
+                        assert(hi.kids[e2 as int] == l);
+                        let j2 = (j - (mid + 1)) as nat;
+                        assert(u.kids[j2 as int] == half);
+                        npath_cons(u, h, j2, qc);
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// `commit_fit` / `commit_insert` return a cursor that names the inserted pair: the returned leaf
+/// piece stands at a leaf path of the tree `insert_root` gives (every split above it moves it whole),
+/// and the returned index is below its count.
+pub proof fn insert_returns_the_pair(t: Tree, h: nat, path: Seq<nat>)
+    requires valid(t, h, true), path_ok(t, h, path),
+    ensures ({
+        let (u, h2) = insert_root(t, h, path);
+        let q = root_q(t, h, path);
+        let (p, i) = piece(t, h, path);
+        npath(u, h2, q) && q.len() == h2 && at(u, q) == p && i < p.count
+    }),
+{
+    ins_piece(t, h, true, path);
+    let (s, q) = ins_q(t, h, path);
+    match ins(t, h, path) {
+        Ins::Fit(_) => {},
+        Ins::Split(l, r) => {
+            let u = m_insert(Tree { count: 0, kids: seq![l] }, 0, Some(r));
+            let j: nat = if s { 1 } else { 0 };
+            assert(u.kids[0] == l && u.kids[1] == r);
+            npath_cons(u, h + 1, j, q);
+        },
+    }
+}
+
+}
+}

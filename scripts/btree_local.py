@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: '26b7c0610d4f076ad58c8106302955ae22504f26325ab7d0bcf6a357111850e5',
+    MODEL: 'a110e8db7d353b8b4806c40b84dbba1afe256fdedb874dd6e6f0308c1c95d59a',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -282,7 +282,24 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for IterMut<'_, K, V> {", 'fn fmt('),
              ('iter.rs', "impl<K: core::fmt::Debug, V: core::fmt::Debug> core::fmt::Debug for RangeMut<'_, K, V> {", 'fn fmt('),
              ('iter.rs', "impl<K, V: core::fmt::Debug> core::fmt::Debug for ValuesMut<'_, K, V> {", 'fn fmt('),
-             ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with(')]
+             ('iter.rs', 'impl<K, V, P: AllocationPolicy> IntoIter<K, V, P> {', 'pub(super) fn take_with('),
+             # A-search found_slot (coordinator decision of 2026-12-19): the found-slot reads of the map and
+             # the accessors of an occupied entry.
+             ('btree_map.rs', '', 'pub fn get<Q: ?Sized + Ord>('), ('btree_map.rs', '', 'pub fn get_key_value<'),
+             ('btree_map.rs', '', 'pub fn get_mut<Q'), ('entry.rs', OCCUPIED, 'pub fn key(&self)'),
+             ('entry.rs', OCCUPIED, 'pub fn get(&self)'), ('entry.rs', OCCUPIED, 'pub fn get_mut(&mut self)'),
+             ('entry.rs', OCCUPIED, 'pub fn into_mut(self)'),
+             # Range-wrapper field closure (coordinator decision of 2026-12-20, option (ii)): the wrapper
+             # bodies that read field 0 or build through Self, and the field-0 reads the scanner cannot
+             # resolve to a tuple struct other than the wrappers (owner_closure.range_wrapper_report).
+             ('iter.rs', "impl<K, V> Clone for Range<'_, K, V> {", 'fn clone(&self)'),
+             ('iter.rs', "impl<'a, K, V> Iterator for Range<'a, K, V> {", 'fn size_hint('),
+             ('iter.rs', "impl<'a, K, V> Iterator for RangeMut<'a, K, V> {", 'fn size_hint('),
+             ('iter.rs', "impl<K, V> Default for Range<'_, K, V> {", 'fn default()'),
+             ('iter.rs', "impl<K, V> Default for RangeMut<'_, K, V> {", 'fn default()'),
+             ('node.rs', '', 'pub(super) unsafe fn len<K, V>('),
+             ('view.rs', "impl<'q, 'a, K: Ord + Borrow<Q>, V, I: Copy + Eq, Q: ?Sized + Ord> Traversal<'q, 'a, K, V, I, Q> {", 'pub fn requested_node('),
+             ('view/bplus/fixed/range.rs', '', 'fn open_leaf(')]
 # Theorems of part B that must be present in the verified model.
 THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
@@ -307,14 +324,16 @@ THEOREMS = ['merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'ste
             # Range and view model (part H).
             'interval_words', 'root_view_ok', 'view_count_ok', 'view_child_ok',
             # Search model (part I).
-            'npath_prefix', 'search_level_ok', 'search_found_ok', 'parent_up', 'count_ok', 'first_names']
+            'npath_prefix', 'search_level_ok', 'search_found_ok', 'parent_up', 'count_ok', 'first_names',
+            # Part J: the cursor an insert returns (found_slot).
+            'ins_piece', 'insert_returns_the_pair']
 # Owner decision of 2026-12-09 (item 5, option (a)): the map-word theorems the
 # `model-theorem` disposition of scripts/owner_closure.py names.
 MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words', 'insert_height_below',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 265
+MINIMUM_VERIFIED = 270
 
 
 def strip(text):
@@ -454,7 +473,9 @@ def text_controls(root=ROOT):
             for part in (FACTS, HARNESSES, MODEL, PROOFS):
                 (work / part).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(Path(root) / part, work / part)
-            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs', 'iter.rs', 'view.rs'):
+            for file in ('node.rs', 'bulk.rs', 'entry.rs', 'operations.rs', 'iter.rs', 'view.rs',
+                         'view/bplus/fixed/range.rs'):
+                (work / 'src/collections/btree_map' / file).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(Path(root) / 'src/collections/btree_map' / file, work / 'src/collections/btree_map' / file)
             shutil.copyfile(Path(root) / 'src/collections/btree_map.rs', work / 'src/collections/btree_map.rs')
             pins, statements = change(work)
@@ -665,6 +686,40 @@ def text_controls(root=ROOT):
     for name, anchor, old, new in a_iterator:
         def changed(work, anchor=anchor, old=old, new=new):
             edit_after(work / iter_rs, anchor, old, new)
+            return PINS, STATEMENTS
+        refused(name, changed)
+    found_slot = [
+        ('projected-get-body-changed', 'src/collections/btree_map.rs', 'pub fn get<Q: ?Sized + Ord>(',
+         'node::val(c.node, c.index())', 'node::val(c.node, add(c.index(), 1))'),
+        ('projected-get-key-value-body-changed', 'src/collections/btree_map.rs', 'pub fn get_key_value<',
+         'node::key(c.node, c.index())', 'node::key(c.node, add(c.index(), 1))'),
+        ('projected-get-mut-body-changed', 'src/collections/btree_map.rs', 'pub fn get_mut<Q',
+         'node::val(c.node, c.index())', 'node::val(c.node, add(c.index(), 1))'),
+    ] + [('projected-occupied-' + n.replace('_', '-') + '-body-changed', 'src/collections/btree_map/entry.rs', head,
+          'self.at.index()', 'add(self.at.index(), 1)')
+         for n, head in (('key', "OccupiedEntry<'a, K, V, P> {\n    pub fn key(&self)"), ('get', 'pub fn get(&self)'),
+                         ('get_mut', 'pub fn get_mut(&mut self)'), ('into_mut', 'pub fn into_mut(self)'))]
+    found_slot += [
+        ('projected-range-clone-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<K, V> Clone for Range<'_, K, V> {", 'Self(self.0.clone())', 'Self(Iter::default())'),
+        ('projected-range-size-hint-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<'a, K, V> Iterator for Range<'a, K, V> {", '(0, Some(self.0.state.remaining.get()))', '(0, None)'),
+        ('projected-range-mut-size-hint-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<'a, K, V> Iterator for RangeMut<'a, K, V> {", '(0, Some(self.0.state.remaining.get()))', '(0, None)'),
+        ('projected-range-default-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<K, V> Default for Range<'_, K, V> {", 'Self(Iter::default())', 'Self(Iter::default().clone())'),
+        ('projected-range-mut-default-body-changed', 'src/collections/btree_map/iter.rs',
+         "impl<K, V> Default for RangeMut<'_, K, V> {", 'Self(IterMut::default())', 'Self(Default::default())'),
+        ('projected-node-len-body-changed', 'src/collections/btree_map/node.rs', 'pub(super) unsafe fn len<K, V>(',
+         'usize::from((*node.as_ptr()).len.0)', 'usize::from((*node.as_ptr()).len.0) + 1'),
+        ('projected-traversal-requested-node-body-changed', 'src/collections/btree_map/view.rs',
+         "impl<'q, 'a, K: Ord + Borrow<Q>, V, I: Copy + Eq, Q: ?Sized + Ord> Traversal<'q, 'a, K, V, I, Q> {", 'self.pending.map(|x| x.0)', 'self.pending.map(|_| None).flatten()'),
+        ('projected-fixed-open-leaf-body-changed', 'src/collections/btree_map/view/bplus/fixed/range.rs',
+         'fn open_leaf(', 'self.more_leaves = limit == N;', 'self.more_leaves = true;'),
+    ]
+    for name, file, anchor, old, new in found_slot:
+        def changed(work, file=file, anchor=anchor, old=old, new=new):
+            edit_after(work / file, anchor, old, new)
             return PINS, STATEMENTS
         refused(name, changed)
     def other_stub(work):
@@ -894,6 +949,9 @@ VERUS_CONTROLS = [
     ('first-names-above-the-leaf', MODEL,
      "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 0 }, d) && at(t, d).count <= 11,",
      "        Some((d, j)) => names(t, h, ids, Cur { id: ids(d), idx: j, ht: 1 }, d) && at(t, d).count <= 11,"),
+    ('insert-cursor-at-the-pair-count', MODEL,
+     "        npath(u, h2, q) && q.len() == h2 && at(u, q) == p && i < p.count",
+     "        npath(u, h2, q) && q.len() == h2 && at(u, q) == p && i + 1 < p.count"),
     ('border-repair-stops-at-five', MODEL, "        if n.count >= 6 { p }", "        if n.count >= 5 { p }"),
     ('packed-steals-stop-at-four', MODEL, "    if k == 0 || p.kids[i + 1 as int].count >= 5 { p } else",
      "    if k == 0 || p.kids[i + 1 as int].count >= 4 { p } else"),

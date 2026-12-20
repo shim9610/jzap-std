@@ -23,7 +23,9 @@ A contract of `btree_rowmap.MAP` would move only when all of these hold:
 4. Projection. Every product function that calls one of the row's kernels
    (found by a scan of the B-tree sources, not taken from the mapping) is a
    pinned projected body (`btree_local.PROJECTED`), or is itself a kernel
-   with a local step.
+   with a local step. Every use of an entry the mapping names (a private
+   `unsafe fn` whose premise the contract's theorems give at its calls) lies
+   inside a pinned projected body, found by the same scan.
 5. Controls: as in 1, plus the controls of this checker (`--controls`).
 6. Coverage: as in 4; and the mapping lists nothing as missing or as a pin
    still needed.
@@ -135,6 +137,27 @@ def kernel_callers(root, kernels):
     return found
 
 
+def entry_calls(root, names):
+    """name -> [(file, line)] of every call of a private `unsafe fn` named in a mapping's
+    `entries`, in the B-tree sources outside the `cfg(kani)` regions (scanner, not the mapping)."""
+    import owner_closure
+    from caller_bindings import inventory
+    rows = inventory(root, Path(root) / 'target/verification/btree-rowcheck/inventory')
+    files = sorted({r['file'] for r in rows if owner_closure.btree_file(r['file'])})
+    found = collections.defaultdict(list)
+    for file in files:
+        text = owner_closure.strip_comments((Path(root) / file).read_text())
+        skip = owner_closure.btree_kani_regions(text)
+        for name in names:
+            for m in re.finditer(r'(?<![\w.])' + name + r'\b', text):
+                if text[max(0, m.start() - 3):m.start()] == 'fn ':
+                    continue
+                line = text.count('\n', 0, m.start()) + 1
+                if not any(a <= line <= b for a, b in skip):
+                    found[name].append((file, line))
+    return found
+
+
 def projected_spans(root=ROOT):
     """file -> [(first line, last line)] of every pinned projected body, located the way
     `btree_local.check` locates it for its pin (anchor, then the head, then its block)."""
@@ -241,6 +264,7 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
     projected = projected_functions()
     spans = projected_spans(root)
     kernel_functions = {('src/collections/btree_map/node.rs', v[0]) for v in KERNELS.values()}
+    entries = entry_calls(root, sorted({e for r in mapping.values() for e in r.get('entries', [])}))
     status = campaign_status(root)
     writers_open = writer_reasons(theorems, projected, map_words, writers)
     if rows is None:
@@ -297,6 +321,14 @@ def evaluate(root=ROOT, local_receipt=None, samples_receipt=None, map_words=None
         for file, function, line in sorted(enclosing.get(contract, ()), key=str):
             if not inside_projected(spans, file, line) and (file, function) not in kernel_functions:
                 reasons.append(f'row in {function} is not inside a pinned projected body ({file})')
+        # Every use of an entry (a private unsafe fn whose premise this contract's theorems give at
+        # its calls) lies inside a pinned projected body; a use that is not a call is refused too.
+        for name in row.get('entries', []):
+            if not entries.get(name):
+                reasons.append(f'no call of entry {name} found')
+            for file, line in entries.get(name, []):
+                if not inside_projected(spans, file, line):
+                    reasons.append(f'use of entry {name} outside a pinned projected body ({file}:{line})')
         reasons += writers_open
         if row.get('missing'):
             reasons += ['missing: ' + m for m in row['missing']]
@@ -489,6 +521,32 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
         refused('unprojected-caller-of-the-kernel', root=work)
     finally:
         shutil.rmtree(work)
+    # Entries (group A, bytes): a use of an entry outside the pinned bodies, as a call and as a
+    # function item, refuses every contract that names the entry.
+    entry_rows = [c for c in moving if btree_rowmap.MAP[c].get('entries')]
+    plan = '        let (mut left, mut right) = (PlanningStream::new(self), PlanningStream::new(other));\n'
+    entry_defects = [
+        ('unpinned-call-of-an-entry',
+         '        if let Some(n) = other.root {\n'
+         '            let _ = unsafe { Self::allocated_bytes(n, 0) };\n        }\n'),
+        ('unpinned-entry-as-a-function-item',
+         '        let _walk: unsafe fn(_, usize) -> Result<usize, Error> = Self::allocated_bytes;\n'),
+    ]
+    for name, extra in entry_defects:
+        if not entry_rows:
+            results.append(dict(name=name, detected=False, status='not run: no entry row would move at baseline'))
+            continue
+        work = Path(tempfile.mkdtemp(prefix='btree-rowcheck-', dir=ROOT / 'target/verification'))
+        shutil.copytree(ROOT / 'src', work / 'src')
+        path = work / 'src/collections/btree_map/bulk.rs'
+        text = path.read_text()
+        assert text.count(plan) == 1, ('control anchor', name)
+        path.write_text(text.replace(plan, plan + extra))
+        try:
+            for contract in entry_rows:
+                refused(name, on=contract, root=work)
+        finally:
+            shutil.rmtree(work)
     # NodeView builder closure (coordinator decision of 2026-12-18): a new builder and a field
     # write, each found by the scanner inventory of a defective copy, refuse every view contract.
     import owner_closure

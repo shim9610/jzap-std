@@ -34,6 +34,8 @@ built) and `model` (models, or node-level model-theorem uses beyond the map
 words root/height/len, that do not exist). `missing` is the flat list of the
 blockers; a contract with any blocker does not move. `map_words` marks a
 premise that also names a map word (it needs the closed map-word closure).
+`entries` names private `unsafe fn`s whose premise the contract's theorems give at
+every call: the checker scans every call of each and requires it inside a pinned body.
 - `auto-trait`: an `unsafe impl Send/Sync` row; its premise is not a tree word
   and it follows the separate owner direction of 2026-12-08 on `Send`/`Sync`.
 A contract can carry more than one blocker; `status` names the first.
@@ -92,6 +94,10 @@ SEARCH_LABEL = ('search model: each node the search, a bound or a parent walk re
 INSERT_CURSOR_LABEL = ('insert-cursor model: the cursor commit_fit / commit_insert return names the leaf piece that '
                        'holds the inserted pair, at a leaf path of the tree after every split (part J); the leaf '
                        'address by the reviewed projection of the node condition (linked)')
+BYTES_LABEL = ('bytes model: allocated_bytes is called only from pinned bodies (try_append with the source root '
+               'and height, and itself with child i <= count at height - 1); each call names a node of the valid '
+               'source tree at the height left below it, read with the view model (root_view_ok, view_count_ok, '
+               'view_child_ok); the map words by the map-word closure')
 VIEW_LABEL = ('view model: root_view and NodeView::child are the only builders of a NodeView; each names a node of '
               'the borrowed valid tree at the height left below it; the map height word is bounded by the '
               'map-word closure')
@@ -104,13 +110,13 @@ ROW_LEVEL = 'node-level use of a model theorem at loop positions outside the pro
 
 
 def row(status, kernels=(), theorem=None, callers=(), projection=(), local_step=(), model=(), map_words=False,
-        caller=None, pins_needed=(), labels=(), view_builders=False, iter_states=False):
+        caller=None, pins_needed=(), labels=(), view_builders=False, iter_states=False, entries=()):
     """One contract. `projection`: new reviewed projections (each a new trust item, owner);
     `local_step`: Kani local steps not built; `model`: models or theorem uses that do not exist."""
     blockers = dict(projection=list(projection), local_step=list(local_step), model=list(model))
     return dict(status=status, kernels=list(kernels), caller=caller, theorem=theorem, callers=list(callers),
                 pins_needed=list(pins_needed), blockers=blockers, map_words=map_words, labels=list(labels),
-                view_builders=view_builders, iter_states=iter_states,
+                view_builders=view_builders, iter_states=iter_states, entries=list(entries),
                 missing=[f'{kind}: {item}' for kind, items in (('new projection', projection),
                                                                ('local step', local_step), ('model', model))
                          for item in items])
@@ -224,8 +230,9 @@ MAP = {
     'btree_planned_allocation': row('needs-model', callers=['Pool', 'try_append'],
                                     model=['append planning credit model (pool credit, not tree shape; move_words '
                                            'covers the map words only)']),
-    'btree_bytes_caller': row('needs-model', caller='btree_bytes_caller', callers=['allocated_bytes'],
-                              model=['traversal model']),
+    'btree_bytes_caller': row('candidate', [], VIEW, caller='btree_bytes_caller',
+                              callers=['try_append', 'allocated_bytes'], map_words=True, labels=[BYTES_LABEL],
+                              entries=['allocated_bytes']),
     'btree_view_index': row('candidate', [], VIEW, callers=['root_view', 'NodeView::keys', 'NodeView::values'],
                             map_words=True, view_builders=True, labels=[VIEW_LABEL]),
     'btree_view_child_caller': row('candidate', [], VIEW, caller='btree_view_child_caller',

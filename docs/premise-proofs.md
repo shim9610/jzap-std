@@ -18344,3 +18344,44 @@ Limits of the 35 moved rows:
 Not run on this merged tree: `verify_btree.py --kani --mutations`, the full
 `source_certificate.py`, Miri, Loom, the link profiles, and any coordinator
 probe.
+
+### Unit 3 checkpoint 2, continued: the bytes rows (2026-12-20)
+
+**Contract `btree_bytes_caller`** (2 rows, `local-induction@projection`). These are the two rows whose block is
+the private `unsafe fn allocated_bytes` in `bulk.rs`. That function walks a source tree to sum its node
+allocations for `try_append`. The premise is that each call names a node of the valid source tree, at the
+height left below it. The rows are discharged by the view model (`root_view_ok`, `view_count_ok`,
+`view_child_ok`). The map words go through the map-word closure, as for the other map-word contracts.
+
+**Pinned body.** `allocated_bytes` is now a projected body, under the widened-projection exception (`4544dd6`).
+Its text control `projected-allocated-bytes-body-changed` changes the child loop bound to
+`node::len(n).wrapping_add(1)` (59 text controls in all).
+
+**Entry-use scan in the checker.** A row map row can now name `entries`: private unsafe functions whose
+callers carry the premise. `btree_rowcheck.entry_calls` scans every use of each entry in the B-tree sources
+outside `cfg(kani)` regions, including uses as a function item. `evaluate` refuses the contract with a reason
+in two cases: no use is found, or a use lies outside a pinned projected body. On the current source the
+scan finds two uses of `allocated_bytes` (`bulk.rs` 253 and 409), both inside pinned bodies.
+
+**New checker controls** (each against the contracts that name the entry):
+
+| Control | Defect |
+| --- | --- |
+| `unpinned-call-of-an-entry` | an unpinned call of `allocated_bytes` inserted in `append_plan` |
+| `unpinned-entry-as-a-function-item` | `allocated_bytes` passed as a function item from the same unpinned place |
+
+**Receipts (chain 25, git checkout at `613b8cb`, not counted).**
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 270 verified, 0 errors; 9/9 local Kani harnesses pass; 66/66 solver controls detected; 59/59 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; iterator-state closure closed; map-word closure closed (49 model-theorem, 5 not-owner-word); view builders closed; 136 rows in 35 contracts would move (117 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 85 stay; 124/124 controls detected |
+| `btree_rowcheck.run()` | certificate rows 136 = checker rows 136; 36 tokens |
+| `test_verify.py` (in the chain, git checkout) | 168 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`, same checkout) | PASS (replay `20261220-100419`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+If the certificate counts this checkpoint, `premise-stated-not-proved` would go 289 → 287 and
+`local-induction@projection` 115 → 117 (computed from the checker and the certificate's own disposition,
+not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

@@ -18135,3 +18135,77 @@ Against checkpoint 1 (99 rows), the 35 rows above are added. If the certificate 
 checkpoint, `premise-stated-not-proved` would go 324 → 289 and `local-induction@projection` 80 → 115
 (computed from the checker and the certificate's own disposition, not from a full
 `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+
+### B-tree group A, A-iterator checkpoint 3: the range-wrapper field closure (2026-12-20), unverified draft
+
+Coordinator decision of 2026-12-20 on the limit stated in checkpoint 2: option (ii), with (iii) until it
+lands. Accepting the limit as stated (i) would be an unchecked claim about which code takes the state. So
+the iterator-state closure now also covers tuple field 0 of `Range` and `RangeMut`. No `src/` change.
+
+**What the closure adds (`owner_closure.range_wrapper_report`, run by `iter_state_report` in the checker).**
+
+- Both wrappers are defined once in `iter.rs`, exactly as `pub struct Range<'a, K, V>(pub(super) Iter<'a, K, V>);`
+  and `pub struct RangeMut<'a, K, V>(pub(super) IterMut<'a, K, V>);`. Because the field is `pub(super)`,
+  only the B-tree module can name it (a compiler fact). The scan covers every file of the module except
+  the `cfg(kani)` files.
+- Every `.0` outside the pinned bodies, outside `cfg(kani)`/`cfg(test)` modules and outside
+  `cfg_attr(verus_keep_ghost, ..)` attributes, must resolve to something other than a wrapper. It counts as
+  resolved only in these cases:
+  - `self.0` where the innermost `impl` is for a tuple struct of the same file other than the wrappers.
+    For a macro `impl` on `$name`, every invocation of that macro in the file must name such a struct, or a
+    tuple struct that the macro itself defines from `$name`;
+  - `x.0` where `x` is bound exactly once in the enclosing function, by `let x = T(..)` with such a `T`, and
+    is used only as `x.`. A second binding or any other use refuses the site;
+  - the result of a free-function call where every function of that name (in the named module, when the
+    call names one) returns a tuple type.
+
+  Every other receiver is refused: a field path, a method-call result, a closure parameter, an indexed
+  value.
+- Every `Range(..)`, `Range {..}`, `RangeMut(..)` and `RangeMut {..}` (literal or pattern), and every
+  `Self(..)` or `Self {..}` in a wrapper `impl`, must lie inside a pinned body. A bare name in a file that
+  defines its own struct of that name is that file's type (the fixed tree's `Range`).
+
+The inner `Iter`/`IterMut` of a wrapper therefore leaves it only inside a pinned body. There, the take
+steps of `Range`/`RangeMut` run the range take. Not covered, as for the other closures: raw-pointer casts
+and `transmute` of a wrapper (none in the module names a wrapper).
+
+**New pinned bodies, under the widened-projection exception (`4544dd6`).** There are eight: the wrapper
+bodies that read field 0 or build through `Self`, and the three field-0 reads the scanner cannot resolve.
+
+- `Range::clone`, `Range::size_hint`, `RangeMut::size_hint`, `Range::default`, `RangeMut::default`;
+- `node::len` (`(*node.as_ptr()).len.0`, a field path);
+- `Traversal::requested_node` in `view.rs` (`x.0` on a closure parameter);
+- the fixed tree's `Range::open_leaf` (`leaf.0`, a local bound by a method call).
+
+Each has a body-changed text control (8 new; 58 in all).
+
+**New checker controls** (each against every flagged contract):
+
+| Control | Defect |
+| --- | --- |
+| `range-field-exact-take-outside-pinned` | an unpinned `fn` in `btree_map.rs` that takes `r.0` of `try_range(..)` and runs the exact `Iter::next` on the interval state |
+| `range-pattern-outside-the-pinned-bodies` | the same through the pattern `let Range(mut it) = ..` |
+| `range-field-in-a-wrapper-impl` | `Range`'s `Debug::fmt` reads `self.0` |
+| `range-field-through-a-shadowed-local` | `let guard = guard;` re-binds the `Cleanup` local of `IntoIter::drop` |
+| `range-wrapper-through-a-macro-impl` | `owned_projection!(Range, ..)` adds a macro `impl` on a wrapper |
+
+On the current source the closure is closed. All 23 field-0 reads outside the pinned bodies resolve: 16 to
+`self` of a non-wrapper tuple struct, 2 to a `Cleanup` local and 5 to tuple-returning `geometry` calls.
+
+**Receipts (chain 24, git checkout at `8ee5761`, not counted).**
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 270 verified, 0 errors; 9/9 local Kani harnesses pass; 66/66 solver controls detected; 58/58 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; iterator-state closure closed (2 wrappers, 23 field-0 reads resolved, 0 reasons); 134 rows in 34 contracts would move (115 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 87 stay; 122/122 controls detected |
+| `btree_rowcheck.run()` | certificate rows 134 = checker rows 134; 35 tokens |
+| `test_verify.py` (in the chain, git checkout) | 167 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`, same checkout) | PASS (replay `20261220-042505`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+With the closure in place, the 12 rows of `btree_borrow_take_caller` are counted with the other
+checkpoint 2 rows. If the certificate counts this checkpoint, `premise-stated-not-proved` would go
+324 → 289 and `local-induction@projection` 80 → 115 (computed from the checker and the certificate's own
+disposition, not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

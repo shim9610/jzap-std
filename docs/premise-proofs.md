@@ -18385,3 +18385,34 @@ scan finds two uses of `allocated_bytes` (`bulk.rs` 253 and 409), both inside pi
 If the certificate counts this checkpoint, `premise-stated-not-proved` would go 289 → 287 and
 `local-induction@projection` 115 → 117 (computed from the checker and the certificate's own disposition,
 not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+### Coordinator verification of the B-tree bytes rows (merge `0b26da0`)
+
+The coordinator merged the B-tree checkpoint `f1d0df8` as `0b26da0`. It has no
+`src` change against `72970a1`, so rule F was not rerun. The only conflict was
+an append conflict in this file; both sides were kept (the coordinator's
+section for `72970a1` first, then the session's bytes section). The
+coordinator reran every check itself on the merged tree, one at a time,
+without reusing the session's chain-25 receipts.
+
+| Check (tree `0b26da0`, `RUSTUP_TOOLCHAIN=1.95.0`) | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 270 verified, 0 errors; 9/9 local Kani harnesses pass; 66/66 solver controls detected; 59/59 text controls refused (including `projected-allocated-bytes-body-changed`); complete |
+| `btree_local.py --samples` | exit 0; sampled, not complete, as before |
+| `verify_btree.py` (default options) | exit 0; six PASS; `complete= False`, a partial run (no `--kani`, no `--mutations`) |
+| `btree_rowcheck.py --controls` | exit 0; 136 rows in 35 contracts would move (117 `local-induction@projection`, 19 `model-projection@sampled-kani`); 85 stay; map-word closure closed; 124/124 checker controls detected, including `unpinned-call-of-an-entry` and `unpinned-entry-as-a-function-item` |
+| `test_verify.py` | 168 tests OK |
+| `check_unsafe_inventory.py` | exit 0 |
+| `bash scripts/verify.sh` (quick) | PASS (replay `20261220-122201`) |
+| recount (`count.py`) | `premise-stated-not-proved` 289 → 287; `local-induction@projection` 115 → 117; `unproved` 0; 36 B-tree tokens |
+
+**Rows moved.** `btree_bytes_caller`, 2 rows. Their basis is the same
+reviewed projection under the temporary non-blocking exception (owner,
+2026-12-09), with K = V = (), plus the entries scan: `allocated_bytes` is used
+only inside pinned projected bodies (`bulk.rs` 253 and 409), and the scan is
+enforced inside `btree_rowcheck.run()` with the two controls above.
+
+**Not run on this tree.** The full `source_certificate.py`, Miri, Loom, the
+link profiles, and `verify_btree.py --kani --mutations`. The counts above come
+from the checker and the certificate's own disposition, not from a full
+certificate run.

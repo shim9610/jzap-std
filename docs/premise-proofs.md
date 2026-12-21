@@ -18711,3 +18711,64 @@ The rows that would move are `btree_destroy_caller` (`btree_map.rs:85`, `btree_m
 label. If the certificate counts this checkpoint, `premise-stated-not-proved` would go 268 → 262 and
 `local-induction@projection` 136 → 142 (computed from the checker and the certificate's own disposition,
 not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.
+
+### Coordinator verification of the B-tree destruction model, group C (merge `43f1a73`)
+
+The coordinator merged the B-tree checkpoint `992185a` as `43f1a73`. It has no
+`src` change against `0dee736`, so rule F was not rerun. The coordinator reused
+none of the session's receipts and reran every check on the merged tree, one
+batch per background job.
+
+| Check (tree `43f1a73`, `RUSTUP_TOOLCHAIN=1.95.0`) | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 283 verified, 0 errors; 9/9 local Kani harnesses pass; 83/83 solver controls detected (including the 11 new destruction-model controls); 67/67 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; sampled, not complete, as before |
+| `verify_btree.py` (default options) | exit 0; six PASS; `complete= False`, a partial run (no `--kani`, no `--mutations`) |
+| `btree_rowcheck.py --controls` | exit 0; 161 rows in 39 contracts would move; 60 stay; 163/163 checker controls detected |
+| `test_verify.py` | 172 tests OK |
+| `check_unsafe_inventory.py` | exit 0 |
+| `bash scripts/verify.sh` (quick) | PASS (replay `20261221-210218`) |
+| recount (`count.py`) | `premise-stated-not-proved` 268 → 262; `local-induction@projection` 136 → 142; `model-projection@sampled-kani` 19; `unproved` 0; 40 B-tree tokens |
+
+**Rows moved (6).** `btree_destroy_caller`: `btree_map.rs:85`,
+`btree_map.rs:89`, `node.rs:532`, `node.rs:538`. `btree_drain_caller`:
+`node.rs:500`, `node.rs:511`. The coordinator checked that both contracts are
+in `would_move` and that `btree_cleanup_prefix` is not.
+
+**These 6 rows trust a language rule.** Each carries the `+lang-unwind` label
+(owner decision of 2026-12-21). They are counted in the
+`local-induction@projection` bucket, but they are not solver-proved on the
+unwind path: that path rests on trusting the Rust language unwind and
+ownership rules, which are not on the fixed trust-boundary list. Readers of
+the 142 `local-induction@projection` rows should subtract these 6 when they
+want only the rows with no trusted language rule.
+
+**Rows that stay stated (4).** `node.rs:484` (`ValueDrop`) stays because it is
+reached from the unmodelled needs_drop branch at `iter.rs:973`, which stays
+held. `node.rs:394`, `node.rs:458` and `node.rs:522` stay because they call
+`free`: the tree words are covered, but the ledger side is not proved (the
+same reason as `btree_cursor`, `iter.rs:902`).
+
+**Control relocation in `214539f`, reviewed by the coordinator.** Pinning
+`clear` made the earlier `unprojected-caller-of-the-kernel` injection site a
+pinned body, so the control failed (162/163) in the session's chain 28. The
+session discarded chain 28 and moved the injection to the unpinned
+`is_empty` (anchor `pub fn is_empty(&self) -> bool {`). It injects the same
+defect (an unprojected caller of the kernel) at an unpinned site, so it tests
+the same property. The session then reran chain 29 fresh.
+
+**Twin control, checked in-process.** On the merged tree `twin_sites()`
+returns natural twins (`node.rs:458`, `Spares::drop`; and `node.rs:484`,
+`ValueDrop::drop`); the synthetic fallback is not used.
+
+**Earlier moved rows whose blocks call `free` (session note, recorded only).**
+The session noted that some rows moved earlier sit in blocks that also call
+`free`: merge `node.rs:323`, shrink `btree_map.rs:256`, and drop_skip
+`iter.rs:953`. Their moved premises are tree words, not the ledger. Nothing
+was changed for this checkpoint. The ledger/deallocate question is open with
+the owner.
+
+**Not run on this tree.** The full `source_certificate.py`, Miri, Loom, the
+link profiles, and `verify_btree.py --kani --mutations`. The counts above come
+from the checker and the certificate's own disposition, not from a full
+certificate run.

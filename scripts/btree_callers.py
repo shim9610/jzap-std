@@ -52,6 +52,12 @@ BODIES={
   'unsafe{letleft=child(parent,i);letright=child(parent,add(i,1));letl=len(left);letr=len(right);key(left,l).write(key(parent,i).read());val(left,l).write(val(parent,i).read());key(parent,i).write(key(right,0).read());val(parent,i).write(val(right,0).read());pairs(right,1,right,0,super::geometry::steal_right_span(l,r).1,);ifheight>0{set_child(left,super::geometry::steal_right_span(l,r).0,child(right,0),);edges(right,1,right,0,r);fix(right,0,super::geometry::steal_right_span(l,r).1);}set_len(left,super::geometry::steal_right_span(l,r).0);set_len(right,super::geometry::steal_right_span(l,r).1);}',
  ('node.rs', '', 'fn drain('):
   'whileself.children>0{self.children=sub(self.children,1);unsafe{destroy(child(self.node,self.children),sub(self.height,1),self.policy,)};}whileself.pairs>0{self.pairs=sub(self.pairs,1);unsafe{drop_pair(self.node,self.pairs)};}',
+ ('btree_map.rs', '', 'pub fn clear(&mut self)'):
+  'letroot=self.root.take();leth=self.height.get();self.len=Checked::new(0);self.height=Checked::new(0);ifletSome(root)=root{unsafe{node::destroy(root,h,&self.policy)};}',
+ ('node.rs', "impl<K, V, P: AllocationPolicy> NodeGuard<'_, K, V, P> {", 'fn drain(&mut self)'):
+  'whileself.children>0{self.children=sub(self.children,1);unsafe{destroy(child(self.node,self.children),sub(self.height,1),self.policy,)};}whileself.pairs>0{self.pairs=sub(self.pairs,1);unsafe{drop_pair(self.node,self.pairs)};}',
+ ('node.rs', "impl<K, V, P: AllocationPolicy> Drop for NodeGuard<'_, K, V, P> {", 'fn drop(&mut self)'):
+  "structCleanup<'a,'p,K,V,P:AllocationPolicy>(&'amutNodeGuard<'p,K,V,P>);impl<K,V,P:AllocationPolicy>DropforCleanup<'_,'_,K,V,P>{fndrop(&mutself){self.0.drain();unsafe{free(self.0.node,self.0.height,self.0.policy)};}}letguard=Cleanup(self);guard.0.drain();",
  ('node.rs', '', 'fn destroy<'):
   'letn=unsafe{len(node)};drop(NodeGuard{node,height,pairs:n,children:ifheight==0{0}else{add(n,1)},policy,});',
  ('node.rs', '', 'fn drop_pair<'):

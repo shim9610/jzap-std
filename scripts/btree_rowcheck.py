@@ -149,7 +149,11 @@ def entry_calls(root, names):
         text = owner_closure.strip_comments((Path(root) / file).read_text())
         skip = owner_closure.btree_kani_regions(text)
         for name in names:
-            for m in re.finditer(r'(?<!\w)' + re.escape(name) + r'\b', text):
+            # A name ending in '{' is a struct literal (group C: `NodeGuard {`): only constructions
+            # count, not type positions such as `NodeGuard<'_, ..>`.
+            pattern = (r'(?<![\w.])' + re.escape(name[:-1].rstrip()) + r'\s*\{' if name.endswith('{')
+                       else r'(?<!\w)' + re.escape(name) + r'\b')
+            for m in re.finditer(pattern, text):
                 if text[max(0, m.start() - 3):m.start()] == 'fn ':
                     continue
                 line = text.count('\n', 0, m.start()) + 1
@@ -569,6 +573,16 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
          '        let _ = |r| unsafe { Self::last(r, 0) };\n'),
         ('unpinned-call-of-self-edge', 'Self::edge',
          '        let _ = |r| unsafe { Self::edge(r, 0, false) };\n'),
+        # Destruction (owner decision of 2026-12-21, group C): a destroy, a drain and a guard built
+        # from an unpinned place.
+        ('unpinned-call-of-destroy', 'destroy',
+         '        if let Some(r) = self.root {\n            unsafe { node::destroy(r, 0, &self.policy) };\n        }\n'),
+        ('unpinned-call-of-drain', 'drain',
+         "        let _ = |g: &mut node::NodeGuard<'_, K, V, P>| g.drain();\n"),
+        ('unpinned-node-guard-construction', 'NodeGuard {',
+         '        if let Some(r) = self.root {\n'
+         '            drop(node::NodeGuard { node: r, height: 0, pairs: 1, children: 0, policy: &self.policy });\n'
+         '        }\n'),
     ]
     for name, entry, extra in entry_defects:
         entry_rows = [c for c in moving if entry in btree_rowmap.MAP[c].get('entries', [])]

@@ -96,6 +96,19 @@ RETIRE_LABEL = ('retire model (part K): a ghost set of retired paths stays outsi
                 'twice), and the walk passes each node its own height (layout kind); the ledger side of '
                 'deallocate/recycle and the needs_drop branch of drop_next stay stated')
 RETIRE_ENTRIES = ['advance_owned', 'take_state', 'take_with']
+DESTROY = 'node_shape, guard_start, drain_child, drain_child_after, drain_pair, cleanup_free'
+DESTROY_LABEL = ('destruction model (part L): a NodeGuard owns exactly the pairs below `pairs` and the children '
+                 'below `children` of its node (a whole node from destroy, a partial one from the error return '
+                 'of clone_node); drain destroys each owned child (a complete subtree one level down) and drops '
+                 'each owned pair once, recording each decrement before the call; Cleanup frees the node after '
+                 'its last pair and child; no double free, no owning past the prefix; the ledger/policy side '
+                 'of free stays stated')
+LANG_UNWIND = ('+lang-unwind (owner decision of 2026-12-21): trusted Rust language unwind and ownership rule, not '
+               'solver-proved and not on the fixed trust-boundary list: a K/V Drop (or clone closure) that '
+               'unwinds has consumed only its own item; the tree is exclusively owned by the destroying code, so '
+               'safe user code cannot reach it; a second panic during unwinding aborts. User unsafe code that '
+               'reaches the tree through raw pointers is outside it (public unsafe caller promise)')
+DESTROY_ENTRIES = ['destroy', 'drain', 'NodeGuard {']
 DESCEND_ENTRIES = ['Cursor::first', 'Cursor::last', 'Self::first', 'Self::last', 'Self::edge']
 SEARCH_LABEL = ('search model: each node the search, a bound or a parent walk reads is a node of the valid tree on a '
                 'path (count <= 11, edge index <= count); a parent link is the edge one level up (linked)')
@@ -171,12 +184,19 @@ MAP = {
                              'fix_packed_border, the bulk entry points, the iterators, the views)'],
                  model=['iterator, range, view, clone (node level) and destruction models'])
        for name in PRIMITIVES},
+    # Group C (owner decision of 2026-12-21): the free calls (btree_map.rs 394, node.rs 458 and 522)
+    # carry the ledger/policy side of free (stays stated, condition (d)); the ValueDrop row
+    # (node.rs 484) lies in drop_pair, which iter.rs:973 also calls (held, not modelled).
     'btree_cleanup_prefix': row('needs-model', callers=['NodeGuard', 'Spares', 'InsertPlan'],
-                                model=['destruction model (destroy recursion, guard prefix)']),
-    'btree_drain_caller': row('needs-model', caller='btree_drain_caller', callers=['NodeGuard::drain'],
-                              model=['destruction model']),
-    'btree_destroy_caller': row('needs-model', caller='btree_destroy_caller', callers=['clear', 'destroy'],
-                                model=['destruction model']),
+                                model=['free callers 394, 458, 522: ledger/policy side of free (owner decision '
+                                       '2026-12-21, condition (d))',
+                                       'ValueDrop 484: drop_pair is also called from iter.rs:973, held as not '
+                                       'modelled (drop_pair on a possibly deferred node)']),
+    'btree_drain_caller': row('candidate', [], DESTROY, caller='btree_drain_caller', callers=['NodeGuard::drain'],
+                              labels=[DESTROY_LABEL, LANG_UNWIND], entries=DESTROY_ENTRIES),
+    'btree_destroy_caller': row('candidate', [], DESTROY + ', valid_is_loose', caller='btree_destroy_caller',
+                                callers=['clear', 'drain'], map_words=True, labels=[DESTROY_LABEL, LANG_UNWIND],
+                                entries=DESTROY_ENTRIES),
     # map-level callers; the map words are closed (item 5), the node-level premises are not
     **{name: row('needs-model', ['(level loop)'], caller=name, map_words=True,
                  projection=['the loop body (not a projected body)'],

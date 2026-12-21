@@ -5474,3 +5474,250 @@ pub proof fn walk_height(t: Tree, h: nat, q: Seq<nat>, k: nat)
 
 }
 }
+pub mod destroy_model {
+use vstd::prelude::*;
+use super::*;
+use super::iter_model::*;
+use super::search_model::npath_prefix;
+verus! {
+
+// Part L: the destruction of an owned subtree (owner decision of 2026-12-21, group C). A
+// `NodeGuard` owns the node at path `q` of the tree `x` being destroyed: the pairs below `p`
+// and the children below `c`. `fr` is a ghost set of the node paths freed so far and `dr` of
+// the pairs `(node path, index)` dropped so far. `drain` destroys the children from `c - 1`
+// down to 0, then drops the pairs from `p - 1` down to 0, recording each decrement before the
+// call; `Cleanup` then frees the node. The top node may be partial (the error return of
+// `clone_node`: its count is the pairs written so far and its children the subtrees attached so
+// far); every child is a complete (`loose`) subtree. On the resume path after a K/V `Drop` or a
+// clone closure unwinds, the item whose call unwound counts as consumed: that is the trusted
+// Rust language unwind and ownership rule (owner decision of 2026-12-21, `+lang-unwind`), not a
+// solver fact; given it, the resume path makes the same transitions as the normal path.
+
+/// `r` is `q` or a path below it.
+pub open spec fn ext(q: Seq<nat>, r: Seq<nat>) -> bool {
+    q.len() <= r.len() && r.subrange(0, q.len() as int) == q
+}
+
+/// The top of an owned subtree: closed count, at most `count + 1` children, children only above
+/// the leaf level, and every child a complete subtree.
+pub open spec fn shape(x: Tree, hx: nat) -> bool {
+    x.count <= 11 && x.kids.len() <= x.count + 1 && (x.kids.len() > 0 ==> hx > 0)
+        && forall|j: int| 0 <= j < x.kids.len() ==> loose(#[trigger] x.kids[j], (hx - 1) as nat)
+}
+
+/// Nothing at or below `q` is freed or dropped.
+pub open spec fn untouched(fr: ISet<Seq<nat>>, dr: ISet<(Seq<nat>, nat)>, q: Seq<nat>) -> bool {
+    (forall|r: Seq<nat>| #[trigger] ext(q, r) ==> !fr.contains(r))
+        && (forall|r: Seq<nat>, i: nat| #[trigger] dr.contains((r, i)) ==> !ext(q, r))
+}
+
+/// Every node at or below `q` is freed and every pair of it dropped.
+pub open spec fn gone(x: Tree, hx: nat, fr: ISet<Seq<nat>>, dr: ISet<(Seq<nat>, nat)>, q: Seq<nat>) -> bool {
+    forall|r: Seq<nat>| #[trigger] ext(q, r) && npath(x, hx, r) ==> fr.contains(r)
+        && forall|i: nat| i < at(x, r).count ==> #[trigger] dr.contains((r, i))
+}
+
+/// The guard of the node at `q` owns exactly the pairs below `p` and the children below `c`;
+/// everything past the prefix is consumed, and the node itself is not freed.
+pub open spec fn gok(x: Tree, hx: nat, q: Seq<nat>, p: nat, c: nat, fr: ISet<Seq<nat>>,
+                     dr: ISet<(Seq<nat>, nat)>) -> bool {
+    npath(x, hx, q) && p <= at(x, q).count && c <= at(x, q).kids.len() && (c > 0 ==> p == at(x, q).count)
+        && !fr.contains(q)
+        && (forall|i: nat| i < p ==> !#[trigger] dr.contains((q, i)))
+        && (forall|i: nat| p <= i < at(x, q).count ==> #[trigger] dr.contains((q, i)))
+        && (forall|j: nat| j < c ==> untouched(fr, dr, #[trigger] q.push(j)))
+        && (forall|j: nat| c <= j < at(x, q).kids.len() ==> gone(x, hx, fr, dr, #[trigger] q.push(j)))
+}
+
+/// `fr2`/`dr2` differ from `fr`/`dr` only at or below `s`.
+pub open spec fn frame(fr: ISet<Seq<nat>>, dr: ISet<(Seq<nat>, nat)>, fr2: ISet<Seq<nat>>,
+                       dr2: ISet<(Seq<nat>, nat)>, s: Seq<nat>) -> bool {
+    (forall|r: Seq<nat>| !ext(s, r) ==> (#[trigger] fr2.contains(r) == fr.contains(r)))
+        && (forall|r: Seq<nat>, i: nat| !ext(s, r) ==> (#[trigger] dr2.contains((r, i)) == dr.contains((r, i))))
+}
+
+proof fn ext_push(q: Seq<nat>, j: nat, k: nat, r: Seq<nat>)
+    requires ext(q.push(j), r), ext(q.push(k), r),
+    ensures j == k,
+{
+    assert(r[q.len() as int] == r.subrange(0, q.len() + 1 as int)[q.len() as int]);
+    assert(q.push(j)[q.len() as int] == j);
+    assert(q.push(k)[q.len() as int] == k);
+}
+
+proof fn ext_trans(q: Seq<nat>, s: Seq<nat>, r: Seq<nat>)
+    requires ext(q, s), ext(s, r),
+    ensures ext(q, r),
+{
+    assert(r.subrange(0, q.len() as int) =~= r.subrange(0, s.len() as int).subrange(0, q.len() as int));
+}
+
+proof fn ext_push_of(q: Seq<nat>, j: nat)
+    ensures ext(q, q.push(j)), !ext(q.push(j), q),
+{
+    assert(q.push(j).subrange(0, q.len() as int) =~= q);
+}
+
+/// The node at `q` of an owned subtree: its shape, and for a node below the top its completeness.
+pub proof fn node_shape(x: Tree, hx: nat, q: Seq<nat>)
+    requires shape(x, hx), npath(x, hx, q),
+    ensures
+        q.len() <= hx,
+        at(x, q).count <= 11,
+        at(x, q).kids.len() <= at(x, q).count + 1,
+        at(x, q).kids.len() > 0 ==> q.len() < hx,
+        forall|j: int| 0 <= j < at(x, q).kids.len() ==> loose(#[trigger] at(x, q).kids[j], (hx - q.len() - 1) as nat),
+        q.len() > 0 ==> loose(at(x, q), (hx - q.len()) as nat),
+{
+    if q.len() > 0 {
+        let s = q.subrange(1, q.len() as int);
+        assert(q =~= seq![q[0]] + s);
+        assert(at(x, q) == at(x.kids[q[0] as int], s));
+        assert(npath(x.kids[q[0] as int], (hx - 1) as nat, s));
+        at_loose(x.kids[q[0] as int], (hx - 1) as nat, s);
+        let y = at(x, q);
+        if y.kids.len() > 0 {
+            assert(y.kids.len() == y.count + 1);
+        }
+        assert forall|j: int| 0 <= j < y.kids.len() implies loose(#[trigger] y.kids[j], (hx - q.len() - 1) as nat) by {
+            assert((hx - q.len() - 1) as nat == ((hx - 1) as nat - s.len() - 1) as nat);
+        }
+    }
+}
+
+/// `destroy` (whole node, `pairs: len`, `children: if height == 0 { 0 } else { len + 1 }`) and
+/// the error return of `clone_node` (`pairs` = the count written, `children` = the children
+/// attached): an untouched node starts its guard owning exactly its pairs and children.
+pub proof fn guard_start(x: Tree, hx: nat, q: Seq<nat>, fr: ISet<Seq<nat>>, dr: ISet<(Seq<nat>, nat)>)
+    requires shape(x, hx), npath(x, hx, q), untouched(fr, dr, q),
+    ensures
+        gok(x, hx, q, at(x, q).count, at(x, q).kids.len(), fr, dr),
+        at(x, q).count <= 11,
+        loose(at(x, q), (hx - q.len()) as nat) ==>
+            at(x, q).kids.len() == (if hx - q.len() == 0 { 0 } else { at(x, q).count + 1 }),
+{
+    node_shape(x, hx, q);
+    let y = at(x, q);
+    assert(ext(q, q)) by { assert(q.subrange(0, q.len() as int) =~= q); }
+    assert forall|i: nat| i < y.count implies !#[trigger] dr.contains((q, i)) by {
+        assert(ext(q, q)) by { assert(q.subrange(0, q.len() as int) =~= q); }
+    }
+    assert forall|j: nat| j < y.kids.len() implies untouched(fr, dr, #[trigger] q.push(j)) by {
+        ext_push_of(q, j);
+        assert forall|r: Seq<nat>| #[trigger] ext(q.push(j), r) implies !fr.contains(r) by {
+            ext_trans(q, q.push(j), r);
+        }
+        assert forall|r: Seq<nat>, i: nat| #[trigger] dr.contains((r, i)) implies !ext(q.push(j), r) by {
+            if ext(q.push(j), r) { ext_trans(q, q.push(j), r); }
+        }
+    }
+}
+
+/// `drain`, child step: with `c > 0` the guarded node is internal, child `c - 1` is an
+/// initialized edge whose subtree is complete at height `h - 1` and untouched, so
+/// `destroy(child(node, c - 1), h - 1)` gets its premise.
+pub proof fn drain_child(x: Tree, hx: nat, q: Seq<nat>, p: nat, c: nat, fr: ISet<Seq<nat>>,
+                         dr: ISet<(Seq<nat>, nat)>)
+    requires shape(x, hx), gok(x, hx, q, p, c, fr, dr), c > 0,
+    ensures
+        q.len() < hx,
+        (c - 1) < at(x, q).kids.len(),
+        npath(x, hx, q.push((c - 1) as nat)),
+        at(x, q.push((c - 1) as nat)) == at(x, q).kids[c - 1],
+        loose(at(x, q.push((c - 1) as nat)), (hx - q.len() - 1) as nat),
+        untouched(fr, dr, q.push((c - 1) as nat)),
+{
+    node_shape(x, hx, q);
+    push_step(x, hx, q, (c - 1) as nat);
+}
+
+/// `drain`, after the child step (returned, or unwound under `+lang-unwind`): the decrement was
+/// recorded before the call, the child's subtree is consumed and nothing outside it changed, so
+/// the guard owns exactly the shorter prefix.
+pub proof fn drain_child_after(x: Tree, hx: nat, q: Seq<nat>, p: nat, c: nat, fr: ISet<Seq<nat>>,
+                               dr: ISet<(Seq<nat>, nat)>, fr2: ISet<Seq<nat>>, dr2: ISet<(Seq<nat>, nat)>)
+    requires shape(x, hx), gok(x, hx, q, p, c, fr, dr), c > 0,
+        frame(fr, dr, fr2, dr2, q.push((c - 1) as nat)),
+        gone(x, hx, fr2, dr2, q.push((c - 1) as nat)),
+    ensures gok(x, hx, q, p, (c - 1) as nat, fr2, dr2),
+{
+    let s = q.push((c - 1) as nat);
+    ext_push_of(q, (c - 1) as nat);
+    assert forall|i: nat| i < p implies !#[trigger] dr2.contains((q, i)) by {}
+    assert forall|i: nat| p <= i < at(x, q).count implies #[trigger] dr2.contains((q, i)) by {}
+    assert forall|j: nat| j < (c - 1) as nat implies untouched(fr2, dr2, #[trigger] q.push(j)) by {
+        assert(untouched(fr, dr, q.push(j)));
+        assert forall|r: Seq<nat>| #[trigger] ext(q.push(j), r) implies !fr2.contains(r) by {
+            if ext(s, r) { ext_push(q, j, (c - 1) as nat, r); }
+        }
+        assert forall|r: Seq<nat>, i: nat| #[trigger] dr2.contains((r, i)) implies !ext(q.push(j), r) by {
+            if ext(q.push(j), r) && ext(s, r) { ext_push(q, j, (c - 1) as nat, r); }
+        }
+    }
+    assert forall|j: nat| (c - 1) as nat <= j < at(x, q).kids.len() implies gone(x, hx, fr2, dr2, #[trigger] q.push(j)) by {
+        if j != (c - 1) as nat {
+            assert(gone(x, hx, fr, dr, q.push(j)));
+            assert forall|r: Seq<nat>| #[trigger] ext(q.push(j), r) && npath(x, hx, r) implies fr2.contains(r)
+                && forall|i: nat| i < at(x, r).count ==> #[trigger] dr2.contains((r, i)) by {
+                if ext(s, r) { ext_push(q, j, (c - 1) as nat, r); }
+            }
+        }
+    }
+}
+
+/// `drain`, pair step: with every child consumed and `p > 0`, pair `p - 1` is an initialized,
+/// undropped pair of a node not yet freed, so `drop_pair(node, p - 1)` gets its premise; the
+/// decrement is recorded before the call and afterwards the guard owns the shorter prefix.
+pub proof fn drain_pair(x: Tree, hx: nat, q: Seq<nat>, p: nat, fr: ISet<Seq<nat>>, dr: ISet<(Seq<nat>, nat)>)
+    requires shape(x, hx), gok(x, hx, q, p, 0, fr, dr), p > 0,
+    ensures
+        (p - 1) < at(x, q).count,
+        at(x, q).count <= 11,
+        !dr.contains((q, (p - 1) as nat)),
+        !fr.contains(q),
+        gok(x, hx, q, (p - 1) as nat, 0, fr, dr.insert((q, (p - 1) as nat))),
+{
+    node_shape(x, hx, q);
+    let d2 = dr.insert((q, (p - 1) as nat));
+    assert forall|i: nat| i < (p - 1) as nat implies !#[trigger] d2.contains((q, i)) by {}
+    assert forall|i: nat| (p - 1) as nat <= i < at(x, q).count implies #[trigger] d2.contains((q, i)) by {}
+    assert forall|j: nat| 0 <= j < at(x, q).kids.len() implies gone(x, hx, fr, d2, #[trigger] q.push(j)) by {
+        assert(gone(x, hx, fr, dr, q.push(j)));
+    }
+}
+
+/// `Cleanup`: once `drain` left no pair and no child, every pair of the node is dropped and every
+/// child consumed, and the node is not yet freed; freeing it consumes its whole subtree exactly once.
+pub proof fn cleanup_free(x: Tree, hx: nat, q: Seq<nat>, fr: ISet<Seq<nat>>, dr: ISet<(Seq<nat>, nat)>)
+    requires shape(x, hx), gok(x, hx, q, 0, 0, fr, dr),
+    ensures
+        !fr.contains(q),
+        forall|i: nat| i < at(x, q).count ==> #[trigger] dr.contains((q, i)),
+        forall|j: nat| j < at(x, q).kids.len() ==> gone(x, hx, fr, dr, #[trigger] q.push(j)),
+        gone(x, hx, fr.insert(q), dr, q),
+{
+    let f2 = fr.insert(q);
+    assert forall|r: Seq<nat>| #[trigger] ext(q, r) && npath(x, hx, r) implies f2.contains(r)
+        && forall|i: nat| i < at(x, r).count ==> #[trigger] dr.contains((r, i)) by {
+        if r != q {
+            assert(r.len() > q.len()) by {
+                if r.len() == q.len() { assert(r =~= r.subrange(0, q.len() as int)); }
+            }
+            let j = r[q.len() as int];
+            assert(ext(q.push(j), r)) by {
+                assert(r.subrange(0, q.len() + 1 as int) =~= q.push(j)) by {
+                    assert(r.subrange(0, q.len() as int) == q);
+                }
+            }
+            npath_prefix(x, hx, r, q.len() + 1);
+            assert(r.subrange(0, q.len() + 1 as int) =~= q.push(j)) by {
+                assert(r.subrange(0, q.len() as int) == q);
+            }
+            push_step(x, hx, q, j);
+            assert(gone(x, hx, fr, dr, q.push(j)));
+        }
+    }
+}
+
+}
+}

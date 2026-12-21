@@ -51,7 +51,7 @@ OUT = ROOT / 'target/verification/btree-local'
 PINS = {
     FACTS: 'be71de59f7a5cbc8c2aea01500f5c0652b42b890aa32be6fd7b1ce794dcd9aa3',
     HARNESSES: 'fae3b855f381c919b74ed7f71fbacc56653b8abbc9fa7da30d041c0075bac835',
-    MODEL: '1b3449fd9836185bac5e306fc39de1afc9ee4213d174b27054aa79bff1105030',
+    MODEL: '68bda188b70537537b15aabeae29ec625a35bf30d9f6e54120f46abb7736d532',
 }
 
 # One entry per node-local statement. `kernel` is the product function the
@@ -212,6 +212,8 @@ ITERMUT = "impl<'a, K, V> IterMut<'a, K, V> {"
 PLAN = "impl<'a, K, V> PlanningStream<'a, K, V> {"
 DEBUG = "core::fmt::Debug\n    for ExtractIf<'_, K, V, P, F, E>\n{"
 POOL = 'impl<K, V, P: AllocationPolicy, const ALLOCATE: bool> Pool<K, V, P, ALLOCATE> {'
+NODE_GUARD = "impl<K, V, P: AllocationPolicy> NodeGuard<'_, K, V, P> {"
+NODE_GUARD_DROP = "impl<K, V, P: AllocationPolicy> Drop for NodeGuard<'_, K, V, P> {"
 PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn plan_insert('),
              ('btree_map.rs', '', 'fn try_insert_at('), ('btree_map.rs', '', 'unsafe fn commit_fit('),
              ('bulk.rs', '', 'fn bulk_push<'), ('bulk.rs', '', 'fn pillar_from_pool<'),
@@ -309,9 +311,14 @@ PROJECTED = [('btree_map.rs', '', 'fn commit_insert('), ('btree_map.rs', '', 'fn
              ('bulk.rs', POOL, 'unsafe fn retire(&mut self, n: Link<K, V>, h: usize)'),
              ('bulk.rs', POOL, 'fn next(&mut self, stream: &mut IntoIter<K, V, P>)'),
              # Descend (coordinator decision of 2026-12-20): the first and last pair reads.
-             ('btree_map.rs', '', 'pub fn first_key_value('), ('btree_map.rs', '', 'pub fn last_key_value(')]
+             ('btree_map.rs', '', 'pub fn first_key_value('), ('btree_map.rs', '', 'pub fn last_key_value('),
+             # Destruction (owner decision of 2026-12-21, group C): clear, destroy and the NodeGuard
+             # drain and drop (Cleanup) bodies.
+             ('btree_map.rs', '', 'pub fn clear(&mut self)'), ('node.rs', '', 'fn destroy<'),
+             ('node.rs', NODE_GUARD, 'fn drain(&mut self)'), ('node.rs', NODE_GUARD_DROP, 'fn drop(&mut self)')]
 # Theorems of part B that must be present in the verified model.
-THEOREMS = ['retire_front', 'retire_back', 'retire_last', 'walk_height', 'merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
+THEOREMS = ['node_shape', 'guard_start', 'drain_child', 'drain_child_after', 'drain_pair', 'cleanup_free',
+            'retire_front', 'retire_back', 'retire_last', 'walk_height', 'merge_keeps_loose', 'merge_refines', 'steal_left_keeps_loose', 'steal_right_keeps_loose',
             'steal_left_refines', 'steal_right_refines', 'ins_keeps_valid', 'insert_root_keeps_valid', 'insert_premises_hold', 'fit_changes_one_leaf',
             'valid_is_loose', 'pillar_is_loose', 'push_keeps_loose', 'push_root_keeps_loose',
             'split_refines', 'insert_refines', 'node_ok_is_model_node',
@@ -343,7 +350,7 @@ MAP_WORD_THEOREMS = ['empty_map_words', 'first_pair_words', 'insert_root_words',
                      'shrink_root_words', 'pillar_words', 'push_root_words', 'clone_words', 'move_words',
                      'push_root_height_below', 'push_root_keeps_packed', 'first_pair_is_packed', 'rem_root_words',
                      'split_off_words']
-MINIMUM_VERIFIED = 274
+MINIMUM_VERIFIED = 283
 
 
 def strip(text):
@@ -736,6 +743,14 @@ def text_controls(root=ROOT):
          'let c = self.first_cursor()?;', 'let c = self.last_cursor()?;'),
         ('projected-last-key-value-body-changed', 'src/collections/btree_map.rs', 'pub fn last_key_value(',
          'let c = self.last_cursor()?;', 'let c = self.first_cursor()?;'),
+        ('projected-clear-body-changed', 'src/collections/btree_map.rs', 'pub fn clear(&mut self)',
+         'let root = self.root.take();', 'let root = self.root;'),
+        ('projected-destroy-body-changed', 'src/collections/btree_map/node.rs', 'pub(super) unsafe fn destroy<',
+         'children: if height == 0 { 0 } else { add(n, 1) },', 'children: if height == 0 { 0 } else { add(n, 2) },'),
+        ('projected-node-guard-drain-body-changed', 'src/collections/btree_map/node.rs', NODE_GUARD,
+         'while self.children > 0 {', 'while self.children > 1 {'),
+        ('projected-node-guard-drop-body-changed', 'src/collections/btree_map/node.rs', NODE_GUARD_DROP,
+         'self.0.drain();', ''),
     ]
     for name, file, anchor, old, new in found_slot:
         def changed(work, file=file, anchor=anchor, old=old, new=new):
@@ -986,6 +1001,41 @@ VERUS_CONTROLS = [
     ('last-walk-with-a-stale-retired-set', MODEL,
      "        dead_ok(t, h, r, prank(t, h, q, i), prank(t, h, q, i)),",
      "        dead_ok(t, h, r, prank(t, h, q, i) + 1, prank(t, h, q, i) + 1),"),
+    # Destruction model (part L, owner decision of 2026-12-21): each defect owns past the prefix,
+    # skips or re-destroys a child, drops the wrong pair, frees before the last pair or frees twice.
+    ('guard-owns-past-the-pairs', MODEL,
+     '        gok(x, hx, q, at(x, q).count, at(x, q).kids.len(), fr, dr),',
+     '        gok(x, hx, q, at(x, q).count + 1, at(x, q).kids.len(), fr, dr),'),
+    ('child-subtree-at-the-parent-height', MODEL,
+     '        forall|j: int| 0 <= j < at(x, q).kids.len() ==> loose(#[trigger] at(x, q).kids[j], (hx - q.len() - 1) as nat),',
+     '        forall|j: int| 0 <= j < at(x, q).kids.len() ==> loose(#[trigger] at(x, q).kids[j], (hx - q.len()) as nat),'),
+    ('disjoint-children-without-the-second-path', MODEL,
+     '    requires ext(q.push(j), r), ext(q.push(k), r),\n    ensures j == k,',
+     '    requires ext(q.push(j), r),\n    ensures j == k,'),
+    ('below-without-the-middle-path', MODEL,
+     '    requires ext(q, s), ext(s, r),\n    ensures ext(q, r),',
+     '    requires ext(q, s),\n    ensures ext(q, r),'),
+    ('child-path-is-its-parent', MODEL,
+     '    ensures ext(q, q.push(j)), !ext(q.push(j), q),',
+     '    ensures ext(q, q.push(j)), ext(q.push(j), q),'),
+    ('destroy-the-wrong-child', MODEL,
+     '        untouched(fr, dr, q.push((c - 1) as nat)),\n{',
+     '        untouched(fr, dr, q.push(c)),\n{'),
+    ('child-destroy-touches-the-parent', MODEL,
+     '        frame(fr, dr, fr2, dr2, q.push((c - 1) as nat)),\n',
+     '        true,\n'),
+    ('drop-the-wrong-pair', MODEL,
+     '        !dr.contains((q, (p - 1) as nat)),\n        !fr.contains(q),',
+     '        !dr.contains((q, p)),\n        !fr.contains(q),'),
+    ('free-before-the-last-pair', MODEL,
+     '    requires shape(x, hx), gok(x, hx, q, 0, 0, fr, dr),',
+     '    requires shape(x, hx), gok(x, hx, q, 1, 0, fr, dr),'),
+    ('guard-node-may-already-be-freed', MODEL,
+     '        && !fr.contains(q)\n        && (forall|i: nat| i < p',
+     '        && (forall|i: nat| i < p'),
+    ('cleanup-with-a-skipped-child', MODEL,
+     '        && (forall|j: nat| c <= j < at(x, q).kids.len() ==> gone(',
+     '        && (forall|j: nat| c < j < at(x, q).kids.len() ==> gone('),
     ('retire-height-from-the-leaf', MODEL,
      "pub open spec fn walk_ht(h: nat, q: Seq<nat>, k: nat) -> nat { ((h - q.len()) as nat + k) as nat }",
      "pub open spec fn walk_ht(h: nat, q: Seq<nat>, k: nat) -> nat { k }"),

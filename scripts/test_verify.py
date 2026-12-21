@@ -3928,6 +3928,10 @@ class BTreeLocalTests(unittest.TestCase):
                           'projected-pool-next-body-changed',
                           'projected-first-key-value-body-changed',
                           'projected-last-key-value-body-changed',
+                          'projected-clear-body-changed',
+                          'projected-destroy-body-changed',
+                          'projected-node-guard-drain-body-changed',
+                          'projected-node-guard-drop-body-changed',
                           'sample-stubs-another-function', 'contract-stub-on-an-unlisted-sample'])
         self.assertTrue(all(row['refused'] for row in controls))
 
@@ -4245,6 +4249,23 @@ class BTreeRowCheckTests(unittest.TestCase):
         finally:
             shutil.rmtree(work)
 
+    def test_every_use_of_a_destroy_entry_lies_in_a_pinned_body(self):
+        # Group C (owner decision of 2026-12-21): `destroy` is called only from `clear` and `drain`,
+        # `drain` only from the NodeGuard drop (and its Cleanup), and a NodeGuard is built only in
+        # `destroy` and `clone_node`; type positions (`NodeGuard<'_, ..>`) are not constructions.
+        import btree_rowcheck as rc
+        import btree_rowmap
+        names = ['destroy', 'drain', 'NodeGuard {']
+        for contract in ('btree_destroy_caller', 'btree_drain_caller'):
+            self.assertEqual(btree_rowmap.MAP[contract]['entries'], names)
+        spans = rc.projected_spans(ROOT)
+        uses = rc.entry_calls(ROOT, names)
+        self.assertEqual({name: sorted((f.rsplit('/', 1)[1], line) for f, line in uses[name]) for name in names},
+                         {'destroy': [('btree_map.rs', 89), ('node.rs', 501)],
+                          'drain': [('node.rs', 520), ('node.rs', 526)],
+                          'NodeGuard {': [('node.rs', 539), ('operations.rs', 437)]})
+        self.assertTrue(all(rc.inside_projected(spans, f, line) for name in names for f, line in uses[name]))
+
     def test_every_use_of_a_retire_entry_lies_in_a_pinned_body(self):
         # retire_chain: every use of `take_with`, `take_state` and `advance_owned` is found by the
         # scanner and lies inside a pinned projected body (`take_with` only in `Pool::next` among the
@@ -4293,18 +4314,29 @@ class BTreeRowCheckTests(unittest.TestCase):
         self.assertTrue(all(rc.inside_projected(spans, f, line) for name in names for f, line in uses[name]))
 
     def test_a_synthetic_twin_stands_in_when_every_same_named_body_is_pinned(self):
-        # With `Pool::next` pinned there is no same-named unpinned body left; the twin controls then
-        # use a real binding line outside the pinned spans, renamed to a pinned function.
+        # Natural twins come first: with `NodeGuard::drop` pinned (group C), `Spares::drop` and
+        # `ValueDrop::drop` in node.rs are unpinned bodies of the same name. Where a pinned function
+        # has no unpinned namesake (`commit_fit`), the controls use a real binding line outside the
+        # pinned spans, renamed to the pinned function.
         import btree_bindings
         import btree_rowcheck as rc
         _, bindings = btree_bindings.check()
         spans, names = rc.projected_spans(), rc.projected_functions()
         twins = rc.twin_sites(spans, names, bindings)
-        self.assertEqual(len(twins), 1)
-        twin = twins[0]
-        self.assertTrue(twin.get('synthetic'))
-        self.assertIn((twin['file'], twin['function']), names)
-        self.assertFalse(rc.inside_projected(spans, twin['file'], twin['line']))
+        self.assertEqual(sorted((t['file'], t['function'], t['line']) for t in twins),
+                         [('src/collections/btree_map/node.rs', 'drop', 458),
+                          ('src/collections/btree_map/node.rs', 'drop', 484)])
+        for twin in twins:
+            self.assertFalse(twin.get('synthetic'))
+            self.assertIn((twin['file'], twin['function']), names)
+            self.assertFalse(rc.inside_projected(spans, twin['file'], twin['line']))
+        only = {('src/collections/btree_map.rs', 'commit_fit')}
+        self.assertLessEqual(only, names)
+        synthetic = rc.twin_sites(spans, only, bindings)
+        self.assertEqual(len(synthetic), 1)
+        self.assertTrue(synthetic[0].get('synthetic'))
+        self.assertEqual((synthetic[0]['file'], synthetic[0]['function']), ('src/collections/btree_map.rs', 'commit_fit'))
+        self.assertFalse(rc.inside_projected(spans, synthetic[0]['file'], synthetic[0]['line']))
         natural = [dict(contract='x', site=dict(file='src/collections/btree_map/bulk.rs', function='next', line=1))]
         self.assertEqual(rc.twin_sites(spans, names, natural), [natural[0]['site']])
 

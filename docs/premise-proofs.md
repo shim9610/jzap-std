@@ -18576,3 +18576,138 @@ in-process result of `run()`.
 link profiles, and `verify_btree.py --kani --mutations`. The counts above come
 from the checker and the certificate's own disposition, not from a full
 certificate run.
+
+
+### Unit 3 group C: the destruction model (2026-12-21)
+
+**Owner decision of 2026-12-21 (group C, item (c)).** Build a destruction model (owned prefix, each node
+freed exactly once) as a Verus model on the same projection, under `local-induction@projection`,
+`K = V = ()`. The unwind question is decided as follows: trust the Rust language unwind rules and prove
+the rest.
+
+**Trusted item `+lang-unwind`** (owner decision of 2026-12-21). "Rust language unwind and ownership rules:
+a K/V `Drop` (or clone closure) that unwinds has consumed only its own item; since the tree is
+exclusively owned by the destroying code, safe user code cannot reach it; a second panic during
+unwinding aborts." It is a separate label, recorded on each contract that uses it. It is not on the
+fixed trust-boundary list and is not counted as solver-proved. User unsafe code that reaches the tree
+through raw pointers is outside it; that case is the public unsafe caller promise, which is already on
+the list.
+
+**Contracts and rows.**
+
+| Contract | Row | Site | Premise | Disposition |
+| --- | --- | --- | --- | --- |
+| `btree_destroy_caller` | `btree_map.rs:85` | `clear`, `self.len = Checked::new(0)` | map-word reset | candidate |
+| `btree_destroy_caller` | `btree_map.rs:89` | `clear` → `node::destroy(root, h, ..)` | the detached root is a complete subtree of height `h` | candidate |
+| `btree_destroy_caller` | `node.rs:532` | `unsafe fn destroy` | its callers give a uniquely owned complete subtree | candidate |
+| `btree_destroy_caller` | `node.rs:538` | `destroy` → `len(node)` | live node, initialized count `<= 11` | candidate |
+| `btree_drain_caller` | `node.rs:500` | `drain` → `destroy(child(node, c - 1), h - 1, ..)` | owned child, complete subtree one level down, not yet consumed | candidate |
+| `btree_drain_caller` | `node.rs:511` | `drain` → `drop_pair(node, p - 1)` | owned pair, not yet dropped, node not yet freed | candidate |
+| `btree_cleanup_prefix` | `btree_map.rs:394` | `InsertPlan::drop` → `node::free` | `free` premise including "of this policy" | stays stated: ledger/policy side, condition (d) |
+| `btree_cleanup_prefix` | `node.rs:458` | `Spares::drop` → `free` | same | stays stated: condition (d) |
+| `btree_cleanup_prefix` | `node.rs:522` | `Cleanup::drop` → `free` | same | stays stated: condition (d) |
+| `btree_cleanup_prefix` | `node.rs:484` | `ValueDrop::drop` → `drop_in_place` | the value slot is live and undropped | stays stated: `drop_pair` is also called from `iter.rs:973`, held as not modelled |
+
+The coordinator listed 484 as a candidate. It stays: `ValueDrop` lives inside `drop_pair`, and
+`drop_pair`'s callers are `drain` (511, covered) and `drop_next` at `iter.rs:973`. That second caller is
+the held row "drop_pair on a possibly deferred node is not modelled". Because 484 is reached through
+both callers, it stays stated as part of `btree_cleanup_prefix`, and the whole contract stays.
+
+Rows 394, 458 and 522 stay by condition (d). For the record: earlier contracts moved even though their
+blocks call `free` (`btree_actual_merge` `node.rs:323`, `btree_shrink_caller` `btree_map.rs:256`,
+`btree_actual_drop_skip` `iter.rs:953`). The free-caller rule here follows the coordinator's condition
+(d) for this group. Nothing was changed for those earlier rows.
+
+**Destruction model (part L of `tools/direct-verus/btree-tree-model.rs`).** Paths of the tree `x` being
+destroyed name nodes. `fr` is a ghost set of freed node paths; `dr` is a ghost set of dropped pairs
+`(node path, index)`, kept separate from the node paths. `shape(x, hx)` describes the top of an owned
+subtree: closed count, at most `count + 1` children, children only above the leaf level, and every child
+a complete (`loose`) subtree. This covers both a whole node from `destroy` and the partial node of
+`clone_node`'s error return (count = pairs written, children = subtrees attached).
+`gok(x, hx, q, p, c, fr, dr)` says the guard of the node at `q` owns exactly the pairs below `p` and the
+children below `c`; every pair and child past the prefix is consumed; the node itself is not freed.
+
+| Lemma | Statement |
+| --- | --- |
+| `node_shape` | the node at a path of an owned subtree has a closed count, at most `count + 1` children, children only above the leaf level, and complete children one level down |
+| `guard_start` | an untouched node starts its guard owning exactly its pairs and children, with `children = if height == 0 { 0 } else { len + 1 }` for a complete node (`destroy`) |
+| `drain_child` | with `c > 0` the node is internal and child `c - 1` is an initialized edge to an untouched complete subtree at height `h - 1`: the premise of `destroy` at 500 |
+| `drain_child_after` | after that child's subtree is consumed, with nothing outside it changed, the guard owns exactly the shorter prefix |
+| `drain_pair` | with no child left and `p > 0`, pair `p - 1` is initialized and undropped and the node is not freed: the premise of `drop_pair` at 511; afterwards the guard owns the shorter prefix |
+| `cleanup_free` | with no pair and no child left, every pair is dropped and every child consumed, and the node is not yet freed; freeing it consumes the whole subtree exactly once |
+
+Helpers `ext_push`, `ext_trans` and `ext_push_of` handle path prefixes.
+
+The resume path is covered like this. `drain` records each decrement before the call (pinned body). So
+the state after a step that unwound is the state after a step that returned, provided the unwound call
+consumed its item. That proviso is `+lang-unwind`. Given it, the resume path makes the same transitions
+(`drain_child_after`, `drain_pair`), and `Cleanup` frees the node through `cleanup_free`.
+
+**Verus controls** (each run alone, each detected):
+
+| Control | Lemma | Defect |
+| --- | --- | --- |
+| `guard-owns-past-the-pairs` | `guard_start` | the guard starts owning `count + 1` pairs |
+| `child-subtree-at-the-parent-height` | `node_shape` | a child is complete at the parent's height |
+| `disjoint-children-without-the-second-path` | `ext_push` | two children's subtrees overlap |
+| `below-without-the-middle-path` | `ext_trans` | the prefix relation without its middle step |
+| `child-path-is-its-parent` | `ext_push_of` | a child path counted as an ancestor of its parent |
+| `destroy-the-wrong-child` | `drain_child` | the child step destroys child `c` instead of `c - 1` |
+| `child-destroy-touches-the-parent` | `drain_child_after` | the child's destroy may change state outside its subtree |
+| `drop-the-wrong-pair` | `drain_pair` | the pair step drops pair `p` instead of `p - 1` |
+| `free-before-the-last-pair` | `cleanup_free` | the node is freed while pair 0 is still owned |
+| `guard-node-may-already-be-freed` | `gok` (double free) | the guard's node may already be freed |
+| `cleanup-with-a-skipped-child` | `gok` (skipped child) | child `c` is neither owned nor consumed |
+
+**Pinned bodies** (under the widened-projection exception `4544dd6`), each with a text control:
+
+| Body | Text control | Defect |
+| --- | --- | --- |
+| `BTreeMap::clear` | `projected-clear-body-changed` | the root is read, not taken (not detached) |
+| `node::destroy` | `projected-destroy-body-changed` | `children: .. add(n, 2)` |
+| `NodeGuard::drain` | `projected-node-guard-drain-body-changed` | `while self.children > 1`: child 0 is skipped |
+| `NodeGuard::drop` (with `Cleanup`) | `projected-node-guard-drop-body-changed` | `Cleanup` frees without draining first |
+
+**Entry-use scan.** The destruction contracts name the entries `destroy`, `drain` and `NodeGuard {`.
+`entry_calls` now reads a name ending in `{` as a struct literal: only constructions count, not type
+positions such as `NodeGuard<'_, ..>`. On the current source:
+
+| Entry | Uses (all inside pinned bodies) |
+| --- | --- |
+| `destroy` | `btree_map.rs:89` (`clear`), `node.rs:501` (`drain`) |
+| `drain` | `node.rs:520` (`Cleanup::drop`), `node.rs:526` (`NodeGuard::drop`) |
+| `NodeGuard {` | `node.rs:539` (`destroy`), `operations.rs:437` (`clone_node`) |
+
+New checker controls, each inserting an unpinned use in `append_plan`: `unpinned-call-of-destroy`,
+`unpinned-call-of-drain`, `unpinned-node-guard-construction`.
+
+**Twin controls.** With `NodeGuard::drop` pinned, `Spares::drop` (`node.rs:458`) and `ValueDrop::drop`
+(`node.rs:484`) are natural twins: unpinned bodies with the same name in the same file. The twin
+controls now use those, following the fallback rule (a synthetic twin only when no natural twin exists).
+The receipt records `kind: natural`. The test still checks the synthetic case separately, for
+`commit_fit`.
+
+**A checker control that stopped testing its defect.** Chain 28 (git checkout at `c330262`) ran to the
+end, but `btree_rowcheck.py --controls` exited 1: 162 of 163 controls were detected. The undetected one,
+`unprojected-caller-of-the-kernel`, injected a kernel call into `clear`. This group pins `clear`, so the
+injected caller lay inside a projected body and was not refused. `214539f` moves the injection into the
+unpinned `is_empty`; nothing else changed. `run()` issues no certificate unless every control is
+detected, so chain 28 certified 0 rows. Chain 28 is not used; chain 29 reran every step on the new commit.
+
+**Receipts (chain 29, git checkout at `214539f`, not counted).** No receipt is reused from chain 28.
+
+| Check | Result |
+| --- | --- |
+| `btree_local.py --kani --verus --controls` | exit 0; Verus model 283 verified, 0 errors; 9/9 local Kani harnesses pass; 83/83 solver controls detected (73 Verus, 10 Kani); 67/67 text controls refused; complete |
+| `btree_local.py --samples` | exit 0; 8/8 samples pass; sampled, not complete, as before |
+| `btree_rowcheck.py --controls` | exit 0; iterator-state closure closed; map-word closure closed (49 model-theorem, 5 not-owner-word); view builders closed; 161 rows in 39 contracts would move (142 `local-induction@projection`, 19 `model-projection@sampled-kani`); 1 held (`iter.rs:973`); 60 stay, including `btree_cleanup_prefix` with the reasons above; 163/163 controls detected; both twin controls record `kind: natural`, `node.rs:458` (`drop`) |
+| `btree_rowcheck.run()` | certificate rows 161 = checker rows 161; 40 tokens |
+| `test_verify.py` | 172 tests OK |
+| `bash scripts/verify.sh` (quick, `RUSTUP_TOOLCHAIN=1.95.0`, same checkout) | PASS (replay `20261221-180346`) |
+| `verify_btree.py` | not run (no `rust-src` for 1.95.0 in this container, as before) |
+
+The rows that would move are `btree_destroy_caller` (`btree_map.rs:85`, `btree_map.rs:89`, `node.rs:532`,
+`node.rs:538`) and `btree_drain_caller` (`node.rs:500`, `node.rs:511`), both with the `+lang-unwind`
+label. If the certificate counts this checkpoint, `premise-stated-not-proved` would go 268 → 262 and
+`local-induction@projection` 136 → 142 (computed from the checker and the certificate's own disposition,
+not from a full `source_certificate.py` run). `src/` is unchanged against `a57a2f2`.

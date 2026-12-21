@@ -18764,7 +18764,8 @@ returns natural twins (`node.rs:458`, `Spares::drop`; and `node.rs:484`,
 **Earlier moved rows whose blocks call `free` (session note, recorded only).**
 The session noted that some rows moved earlier sit in blocks that also call
 `free`: merge `node.rs:323`, shrink `btree_map.rs:256`, and drop_skip
-`iter.rs:953`. Their moved premises are tree words, not the ledger. Nothing
+`iter.rs:953`. The session states that their moved premises are tree words,
+not the ledger; the coordinator did not re-review those rows here. Nothing
 was changed for this checkpoint. The ledger/deallocate question is open with
 the owner.
 

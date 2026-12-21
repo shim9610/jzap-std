@@ -539,9 +539,11 @@ def controls(local_receipt, samples_receipt, map_words, view_builders=None, iter
     shutil.copytree(ROOT / 'src', work / 'src')
     path = work / 'src/collections/btree_map.rs'
     text = path.read_text()
-    anchor = '        self.height = Checked::new(0);\n        if let Some(root) = root {'
+    # The anchor is an unpinned body (`is_empty`); `clear` is pinned since the destruction model.
+    anchor = '    pub fn is_empty(&self) -> bool {\n'
     assert text.count(anchor) == 1, 'control anchor'
-    path.write_text(text.replace(anchor, anchor + '\n            if false { let _ = node::' + kernel + '(root); }'))
+    path.write_text(text.replace(anchor, anchor + '        if let Some(root) = self.root { if false { let _ = node::'
+                                 + kernel + '(root); } }\n'))
     try:
         refused('unprojected-caller-of-the-kernel', root=work)
     finally:

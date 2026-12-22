@@ -18773,3 +18773,69 @@ the owner.
 link profiles, and `verify_btree.py --kani --mutations`. The counts above come
 from the checker and the certificate's own disposition, not from a full
 certificate run.
+
+### Coordinator run of the checks listed as not run (tree `d36fc7d`)
+
+The owner asked for the checks listed above as "not run on this tree". The
+coordinator ran them on `d36fc7d` (no `src` or script change against
+`43f1a73`; only this document differs), one verification job at a time. This
+section records what each run returned. It moves no certificate row: the
+counts stay `premise-stated-not-proved` 262, `local-induction@projection`
+142, `model-projection@sampled-kani` 19, `unproved` 0.
+
+| Check (`RUSTUP_TOOLCHAIN=1.95.0` unless a nightly is named) | Result |
+| --- | --- |
+| `verify.sh --check loom` | PASSED (replay `20261222-043749`); 12 + 6 = 18 tests ok |
+| `verify.sh --check link-bplus-consumer` | PASSED; its controls detected |
+| `verify.sh --check link-seed` | PASSED; its controls detected |
+| `verify.sh --check link` (four profiles) | **exit 1**, status `retained-exit-edge`: release 6, release-lto 9, release-checked 6, debug 81 retained edges; 8/8 exit controls detected; 65 seeds and 73,445 diagnostic runtime cases per profile |
+| `verify_btree.py --kani --mutations` | exit 0; `complete=True`; 38 results; 21 Kani harnesses pass; 1 native control, 9 phase controls, 53 caller controls and 14 direct controls detected (about 29 minutes) |
+| Miri, strict provenance, x86-64 | 453 passed, 0 failed, 0 ignored, **assembled from three runs**, see below |
+| Miri, strict provenance, i686 | in progress: 427 passed, 0 failed so far; `box_properties`, `vec_properties` and `panic_callbacks` (26 tests) not yet run |
+| Miri, Tree Borrows | not yet run |
+| `source_certificate.py` | not yet run |
+
+**The link check did not pass.** `check_link_exits.py` returns 1 whenever a
+product retains a panic edge, and `verify.sh` reports that as FAILED. Earlier
+runs returned the same status for the same reason. With addresses stripped,
+the retained edges (function, target, location) are identical in all four
+profiles to the reference run kept from `a1af8a5`. The edges are matched to
+proofs only inside the full `source_certificate.py`, which has not been run on
+this tree, so this row is recorded as "retained edges unchanged against the
+reference", not as a pass.
+
+**Miri x86-64 is not one uninterrupted run.** `verify.sh --check miri`
+(nightly-2026-10-30, Miri 0.1.0 of 2026-10-29) was stopped by the two-hour
+job limit of this environment while `panic_callbacks` was running; the
+runner's summary records the check as `running`, not as passed. The
+coordinator then ran the remaining targets one cargo invocation per test
+target with the runner's exact command, `MIRIFLAGS` and proptest settings
+(`-Zmiri-strict-provenance`, the three forwarded `PROPTEST_*` variables, seed
+1, XorShift), adding only `--no-fail-fast` and the target selection.
+
+| Run on `d36fc7d` | Targets | Passed |
+| --- | --- | --- |
+| `verify.sh --check miri`, stopped by the job limit (replay `20261222-051702`) | library unit tests and the 16 integration targets from `arc_headroom` to `owned_budget` that finished before the stop | 269 |
+| separate run | `panic_callbacks` (2,681 s) | 20 |
+| separate runs | `reallocation_budget`, `scratch_slice`, `shared`, `string`, `unsafe_paths`, `unsafe_reach`, `vec`, `wrapping_memory`, `properties`, `vec_properties` | 138 |
+| separate run | doc tests | 26 |
+
+The 16 targets of the stopped run were not rerun for x86-64. The i686 and
+Tree Borrows configurations are split from the start for the same reason.
+Slowest targets under strict provenance: `vec_properties` 2,720 s,
+`panic_callbacks` 2,681 s, `box_properties` 1,492 s.
+
+**What these Miri counts do not include.** Items under `#[cfg(not(miri))]`
+are compiled out, so they do not appear as ignored: the std-differential
+proptest blocks of `deque`, `hash_set`, `binary_heap`, `shared`, `string` and
+`hash_map`, the every-scalar `string` test, the device read in
+`hash_map/entropy.rs`, and `scratch_slice`'s
+`destructor_unwind_retires_suffix_before_cleanup`. Several tests also use
+smaller sizes or round counts under `cfg!(miri)`. Miri checks the executed
+paths only.
+
+**Raw logs.** The cloud container was replaced during the i686 run. The logs
+of every run in this section up to that point (`target/verification/`, not
+tracked) were lost with it; the figures above were read from those logs
+before the replacement. The pinned tools were reinstalled and the remaining
+runs continue on the same commit.

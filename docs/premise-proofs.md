@@ -18791,8 +18791,8 @@ counts stay `premise-stated-not-proved` 262, `local-induction@projection`
 | `verify.sh --check link` (four profiles) | **exit 1**, status `retained-exit-edge`: release 6, release-lto 9, release-checked 6, debug 81 retained edges; 8/8 exit controls detected; 65 seeds and 73,445 diagnostic runtime cases per profile |
 | `verify_btree.py --kani --mutations` | exit 0; `complete=True`; 38 results; 21 Kani harnesses pass; 1 native control, 9 phase controls, 53 caller controls and 14 direct controls detected (about 29 minutes) |
 | Miri, strict provenance, x86-64 | 453 passed, 0 failed, 0 ignored, **assembled from three runs**, see below |
-| Miri, strict provenance, i686 | in progress: 427 passed, 0 failed so far; `box_properties`, `vec_properties` and `panic_callbacks` (26 tests) not yet run |
-| Miri, Tree Borrows | not yet run |
+| Miri, strict provenance, i686 | 453 passed, 0 failed, 0 ignored, assembled from per-target runs, see below |
+| Miri, strict provenance with Tree Borrows, x86-64 | 453 passed, 0 failed, 0 ignored, assembled from per-target runs, see below |
 | `source_certificate.py` | not yet run |
 
 **The link check did not pass.** `check_link_exits.py` returns 1 whenever a
@@ -18821,7 +18821,23 @@ target with the runner's exact command, `MIRIFLAGS` and proptest settings
 | separate run | doc tests | 26 |
 
 The 16 targets of the stopped run were not rerun for x86-64. The i686 and
-Tree Borrows configurations are split from the start for the same reason.
+Tree Borrows configurations were split from the start for the same reason:
+one cargo invocation per test target, plus `--doc` and `--lib`, with the same
+command and environment (`--target i686-unknown-linux-gnu`, or
+`-Zmiri-tree-borrows` added to `MIRIFLAGS`). Neither is a single
+`verify.sh --check miri-32` or `--check miri-tree` run, and neither has a
+runner receipt.
+
+| Configuration | Group | Passed |
+| --- | --- | --- |
+| i686 | 24 integration targets, doc tests, library unit tests (26 invocations, all exit 0; tree `d36fc7d`) | 427 |
+| i686 | `box_properties` (tree `d36fc7d`), `vec_properties` (tree `cafda4b`) | 6 |
+| i686 | `panic_callbacks` (3,099 s; tree `cafda4b`) | 20 |
+| Tree Borrows | `panic_callbacks` (2,680 s; tree `cafda4b`) | 20 |
+| Tree Borrows | 24 integration targets, doc tests, library unit tests (26 invocations, all exit 0; tree `cafda4b`) | 427 |
+| Tree Borrows | `box_properties`, `vec_properties` (tree `cafda4b`) | 6 |
+
+`cafda4b` differs from `d36fc7d` only in this document.
 Slowest targets under strict provenance: `vec_properties` 2,720 s,
 `panic_callbacks` 2,681 s, `box_properties` 1,492 s.
 
@@ -18834,8 +18850,11 @@ proptest blocks of `deque`, `hash_set`, `binary_heap`, `shared`, `string` and
 smaller sizes or round counts under `cfg!(miri)`. Miri checks the executed
 paths only.
 
-**Raw logs.** The cloud container was replaced during the i686 run. The logs
-of every run in this section up to that point (`target/verification/`, not
-tracked) were lost with it; the figures above were read from those logs
-before the replacement. The pinned tools were reinstalled and the remaining
-runs continue on the same commit.
+**Raw logs.** The cloud container was replaced during the i686 run, after
+its first group. The logs of every run in this section up to that point
+(`target/verification/`, not tracked) were lost with it; the figures above
+were read from those logs before the replacement. The run in progress
+(`box_properties`, `vec_properties` on i686) was lost and repeated from its
+start. The pinned tools were reinstalled at the same versions (the Verus
+archive checksum was verified by `setup_verus.py`), and the later runs have
+their logs in the new container.

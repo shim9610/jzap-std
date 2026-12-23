@@ -20,6 +20,8 @@ ZERO = ("core::alloc::global::GlobalAlloc::alloc_zeroed", "__rustc::__rust_alloc
 VEC_SLICE = ("core::slice::raw::from_raw_parts", "jzap::vec::Vec<T,P,L>::as_slice")
 CAPACITY = (LAYOUT + "from_size_align_unchecked", "jzap::capacity::Capacity<T>::layout")
 RESERVE = "jzap::budget::concurrent::ConcurrentMemoryBudget::reserve"
+# The one ledger word forwards to AtomicUsize (src/budget/concurrent/ledger_atomic.rs).
+LEDGER = "jzap::budget::concurrent::ledger_atomic::LedgerAtomic::"
 SEARCH = {
     (SLICE + "binary_search_by", SLICE + "binary_search",
      "jzap_consumer_audit::consumer::check_width"),
@@ -99,10 +101,10 @@ CALLERS = {
     "core::slice::raw::from_raw_parts" + GUARD: {VEC_SLICE},
     "core::slice::raw::from_raw_parts_mut" + GUARD: {SPLIT, SPARE},
     "core::sync::atomic::atomic_load": {
-        ("core::sync::atomic::AtomicUsize::load", RESERVE),
+        ("core::sync::atomic::AtomicUsize::load", LEDGER + "load", RESERVE),
     },
     "core::sync::atomic::atomic_compare_exchange": {
-        ("core::sync::atomic::AtomicUsize::compare_exchange", RESERVE),
+        ("core::sync::atomic::AtomicUsize::compare_exchange", LEDGER + "compare_exchange", RESERVE),
     },
 }
 PANICKING = "core::panicking::"

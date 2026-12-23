@@ -9,10 +9,15 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 POOL = ROOT / "tools/throughput-analysis/src/bplus_pool.rs"
-# Path and content digest of the 29 reviewed files. Renewed after the src/vec/edit.rs
+# Path and content digest of the 34 reviewed files. Renewed after the src/vec/edit.rs
 # retain/dedup change, the src/storage.rs reallocate inlining attribute and the
 # value-passing push growth in src/vec.rs; none touches constructors.
-VEC_SOURCE_SHA256 = "405b6953642fb890b7b30189fe67af74ee6d0145fc7db3cc693ebdef3645a4e3"
+# Renewed again after the issue #16 changes (c29786f to e0f64b2): cfg(kani) proof
+# modules and loop-invariant attributes, cfg(verus_keep_ghost) ghost parameters,
+# the from_raw_parts safety text, and the LedgerCell/LedgerAtomic forwarding
+# wrappers of the budget ledger. try_with_capacity, try_push, len, get and
+# as_slice are textually unchanged.
+VEC_SOURCE_SHA256 = "9a62fcf168355d56d896bc825ce7ddf5bff8f9b21f474b8d9d3b1b3d81d1fbd2"
 VEC_SOURCES = (
     "src/vec.rs", "src/vec", "src/buffer.rs", "src/buffer",
     "src/arithmetic", "src/layout", "src/error.rs",

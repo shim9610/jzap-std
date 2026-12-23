@@ -18793,7 +18793,7 @@ counts stay `premise-stated-not-proved` 262, `local-induction@projection`
 | Miri, strict provenance, x86-64 | 453 passed, 0 failed, 0 ignored, **assembled from three runs**, see below |
 | Miri, strict provenance, i686 | 453 passed, 0 failed, 0 ignored, assembled from per-target runs, see below |
 | Miri, strict provenance with Tree Borrows, x86-64 | 453 passed, 0 failed, 0 ignored, assembled from per-target runs, see below |
-| `source_certificate.py` | not yet run |
+| `source_certificate.py` | campaign not completed; its stages run one by one (see "Source certificate stages" below) |
 
 **The link check did not pass.** `check_link_exits.py` returns 1 whenever a
 product retains a panic edge, and `verify.sh` reports that as FAILED. Earlier
@@ -18858,3 +18858,80 @@ were read from those logs before the replacement. The run in progress
 start. The pinned tools were reinstalled at the same versions (the Verus
 archive checksum was verified by `setup_verus.py`), and the later runs have
 their logs in the new container.
+
+#### Source certificate stages (trees `8544c18` and `e0f64b2`)
+
+**The campaign did not complete and no certificate was assembled.**
+`python3 scripts/source_certificate.py --resume` on `8544c18`: a first
+invocation stopped at `source-routing-build` (exit 101, the tool crates'
+dependencies were not yet fetched in the new container; fixed with the
+documented `cargo fetch --locked` commands). The second invocation passed
+`link-fixture-build`, `source-routing-build` and `budget-native` (exit 0,
+92 Kani harnesses, about 40 min) and was stopped by the session's 2-hour
+background limit about 80 minutes into `direct-foundation`. That step is one
+command and cannot finish inside the limit here, so the campaign was not
+resumed. A certificate could not be complete in any case while 262
+`premise-stated-not-proved` rows remain.
+
+**The same stage commands were then run one at a time**, each taken from
+`source_certificate.commands()`. These are separate runs, not campaign steps,
+and they are not an assembled certificate.
+
+`direct-foundation` (`verify_source.py --mutations`) was split by `--group`
+into five invocations with separate output directories. The union is the 24
+`FOUNDATION_GROUPS` and the 214 pinned controls, each once; all five report
+the same input fingerprint and `source_unchanged`.
+
+| Invocation | Groups | Controls detected | Time |
+| --- | --- | ---: | ---: |
+| 1 | `arithmetic` to `init-prefix` (10) | 40 of 40 | 96 min |
+| 2 | `owner-metadata` | 39 of 39 | 36 min |
+| 3 | `buffer`, `vec-cursors` | 22 of 22 | 9 min |
+| 4 | `vec-layout-growth` to `vec-element-loops` (8) | 60 of 60 | 110 min |
+| 5 | `deque-closure`, `heap-closure`, `scratch-closure` | 53 of 53 | 52 min |
+
+| Stage | Result | Time |
+| --- | --- | ---: |
+| `direct-verus` | exit 0; 141 controls detected | 30 min |
+| `shared` (`--mutations --kani --loom`), tree `8544c18` | **exit 1**: stale anchor of the `missing-refund` Loom control (below) | 27 min |
+| `shared`, tree `e0f64b2` (anchor repaired) | exit 0; 187 bindings; Loom 12 + 6 passed; both Loom controls detected | 24 min |
+| `string` | exit 0 | 7 min |
+| `btree` | not repeated; the same command ran on `d36fc7d` (table above) | |
+| `btree-set` | exit 0, `complete=True` | 2 min |
+| `hash-map` | exit 0, `complete=True` | 32 min |
+| `hash-local` | exit 0 | 2 min |
+| `hash-trial` | exit 0 | 17 min |
+| `hash-set` | exit 0, `complete=True` | 10 min |
+| `binary-heap` | exit 0, `complete=True` | 19 min |
+| `deque` | exit 0, `complete=True` | 17 min |
+| `scratch-slice` | exit 0, `complete=True` | 5 min |
+| `owner-protocol` | exit 0 | 25 min |
+| `utf8-native` | exit 0; 1 of 1 harness | 8 s |
+| `arithmetic-policy` | exit 0 | 5 s |
+| `bplus-debug` | **exit 1** (below) | under 1 s |
+| `link` | not repeated; ran on `d36fc7d` with exit 1 and unchanged retained edges (table above) | |
+
+The checks that the campaign itself makes on these outputs after each step
+(counts, receipts, matching link edges to proofs) were not run. The stages
+other than `shared` ran on `8544c18`; `e0f64b2` differs from it only in
+`scripts/verify_shared.py`. The container restarted twice during these runs;
+each interrupted stage was repeated from its start and the interrupted run
+is not counted.
+
+**`missing-refund` anchor (repaired, owner instruction 2026-12-23).** The
+Loom control replaced `self.used.fetch_sub(bytes, Ordering::Relaxed)` in
+`src/budget/concurrent.rs`. `5b1e87a` moved that call into the `LedgerAtomic`
+wrapper, so the anchor matched nothing and the script raised before running
+the control. `e0f64b2` points it at `self.0.fetch_sub(value,
+Ordering::Relaxed)` in `src/budget/concurrent/ledger_atomic.rs` (one
+occurrence), with the same defect (refund of 0) and the same Loom test. The
+mutant fails that test on an assertion. `python3 scripts/test_verify.py`
+after the change: 172 tests OK. No product file changed.
+
+**`bplus-debug` (open).** `tools/consumer-audit/check_bplus_prefix.py`
+stopped with "Vec constructor dependencies differ from the reviewed prefix
+proof baseline": `VEC_SOURCE_SHA256` was last renewed in `c29786f`
+(2026-11-22), and 27 later commits changed files under `VEC_SOURCES`. The
+Verus run of `bplus_prefix.rs` that follows the comparison did not start, so
+the B+ prefix proof is not checked against the current source. The pin
+records a review; it was not renewed here.

@@ -168,7 +168,7 @@ def main():
         if a.mutations:
             for name,file,old,new,test in [
               ('missing-release','src/shared/count.rs','if self.0.fetch_sub(1, Ordering::Release) != 1','if self.0.fetch_sub(1, Ordering::Relaxed) != 1','last_release_acquires_previous_owner_writes'),
-              ('missing-refund','src/budget/concurrent.rs','self.used.fetch_sub(bytes, Ordering::Relaxed)','self.used.fetch_sub(0, Ordering::Relaxed)','budget_reservation_commit_cancellation')]:
+              ('missing-refund','src/budget/concurrent/ledger_atomic.rs','self.0.fetch_sub(value, Ordering::Relaxed)','self.0.fetch_sub(0, Ordering::Relaxed)','budget_reservation_commit_cancellation')]:
                 with tempfile.TemporaryDirectory(prefix='shared-loom-',dir=OUT)as temporary:
                     root=Path(temporary);shutil.copytree(ROOT/'src',root/'src')
                     shutil.copytree(ROOT/'tools/shared-loom',root/'tools/shared-loom',ignore=shutil.ignore_patterns('target'))

@@ -18908,7 +18908,8 @@ the same input fingerprint and `source_unchanged`.
 | `owner-protocol` | exit 0 | 25 min |
 | `utf8-native` | exit 0; 1 of 1 harness | 8 s |
 | `arithmetic-policy` | exit 0 | 5 s |
-| `bplus-debug` | **exit 1** (below) | under 1 s |
+| `bplus-debug`, tree `8544c18` | **exit 1** (below) | under 1 s |
+| `bplus-debug`, tree `b33d125` (two bindings renewed) | exit 0; prefix lemmas 5, 11 and 15 verified; 22 panic edges, 17 guard kinds bound; caller mutation rejected; 264 consumer runs | 5 s (build cached) |
 | `link` | not repeated; ran on `d36fc7d` with exit 1 and unchanged retained edges (table above) | |
 
 The checks that the campaign itself makes on these outputs after each step
@@ -18928,10 +18929,34 @@ occurrence), with the same defect (refund of 0) and the same Loom test. The
 mutant fails that test on an assertion. `python3 scripts/test_verify.py`
 after the change: 172 tests OK. No product file changed.
 
-**`bplus-debug` (open).** `tools/consumer-audit/check_bplus_prefix.py`
+**`bplus-debug` (first failure).** `tools/consumer-audit/check_bplus_prefix.py`
 stopped with "Vec constructor dependencies differ from the reviewed prefix
 proof baseline": `VEC_SOURCE_SHA256` was last renewed in `c29786f`
 (2026-11-22), and 27 later commits changed files under `VEC_SOURCES`. The
 Verus run of `bplus_prefix.rs` that follows the comparison did not start, so
 the B+ prefix proof is not checked against the current source. The pin
 records a review; it was not renewed here.
+
+**`bplus-debug` bindings renewed (owner instruction 2026-12-23, `b33d125`).**
+Review of `git diff c29786f e0f64b2` over `VEC_SOURCES` (18 files changed,
+27 commits): new `cfg(kani)` proof modules; `cfg(kani)` loop-invariant
+attributes on loops in `src/vec.rs` and `src/vec/convenience.rs`;
+`cfg(verus_keep_ghost)` ghost parameters and specifications in
+`src/storage.rs`, `src/vec.rs`, `src/vec/ownership.rs` and `src/budget`; the
+`from_raw_parts` safety text; and the `LedgerCell` and `LedgerAtomic`
+forwarding wrappers of the two ledgers. `src/buffer`, `src/capacity`,
+`src/arithmetic`, `src/error.rs` and the non-proof files of `src/layout` are
+unchanged. In `src/vec.rs` the changed hunks start at lines 531, 615, 663 and
+794; `try_with_capacity`, `len`, `is_empty`, `as_slice` and `try_push` (lines
+110 to 345) are textually unchanged. This is a text review; it did not
+compare machine code. `VEC_SOURCE_SHA256` was renewed on that basis.
+
+With the pin renewed the stage reached its debug-build caller audit, which
+failed on a second stale binding: `AtomicUsize::load` and
+`AtomicUsize::compare_exchange` are now called from
+`LedgerAtomic::load` and `LedgerAtomic::compare_exchange` (separate functions
+at opt-level 0), not directly from `ConcurrentMemoryBudget::reserve`. The two
+expected paths in `tools/consumer-audit/check_bplus_debug.py` gained that
+frame; they still end at `reserve`. This follows the wrapper the owner
+approved on 2026-11-30 and was done before reporting (rule A).
+`python3 scripts/test_verify.py` after both changes: 172 tests OK.
